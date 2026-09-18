@@ -1,6 +1,9 @@
+export type ModelChoice = "qwen" | "claude";
+
 export type Project = {
   id: string;
   name: string;
+  model: ModelChoice;
   created_at: number;
   updated_at: number;
 };

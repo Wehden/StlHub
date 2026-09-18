@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { generateDesign } from "@/lib/claude";
+import { generateDesign } from "@/lib/design";
 import { renderScad } from "@/lib/openscad";
 import {
   addGeneration,
@@ -30,12 +30,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   let result;
   try {
-    result = await generateDesign(history, userText, {
+    result = await generateDesign(project.model, history, userText, {
       previousScad: previousGeneration?.scad_code ?? null,
       previousError: previousGeneration?.error ?? null,
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to reach Claude.";
+    const message = err instanceof Error ? err.message : "Failed to reach the design model.";
     return NextResponse.json({ error: message }, { status: 502 });
   }
 

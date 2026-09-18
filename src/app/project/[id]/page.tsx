@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ModelViewer } from "@/components/ModelViewer";
 import type { Generation, Message, Project } from "@/lib/types";
+import { MODEL_CHOICES } from "@/lib/modelChoices";
 
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>();
@@ -110,6 +111,11 @@ export default function ProjectPage() {
           ← Gallery
         </button>
         <h1 className="truncate text-lg font-medium">{project?.name ?? "Loading…"}</h1>
+        {project && (
+          <span className="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-neutral-400">
+            {MODEL_CHOICES.find((c) => c.value === project.model)?.label ?? project.model}
+          </span>
+        )}
       </header>
 
       <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-[1.2fr_1fr]">

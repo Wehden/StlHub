@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { db, type GenerationRow, type MessageRow, type ProjectRow } from "./db";
+import { DEFAULT_MODEL, type ModelChoice } from "./modelChoices";
 
-export function createProject(name: string): ProjectRow {
+export function createProject(name: string, model: ModelChoice = DEFAULT_MODEL): ProjectRow {
   const now = Date.now();
-  const project: ProjectRow = { id: randomUUID(), name, created_at: now, updated_at: now };
+  const project: ProjectRow = { id: randomUUID(), name, model, created_at: now, updated_at: now };
   db.prepare(
-    "INSERT INTO projects (id, name, created_at, updated_at) VALUES (@id, @name, @created_at, @updated_at)"
+    "INSERT INTO projects (id, name, model, created_at, updated_at) VALUES (@id, @name, @model, @created_at, @updated_at)"
   ).run(project);
   return project;
 }

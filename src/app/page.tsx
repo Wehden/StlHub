@@ -2,12 +2,14 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { ProjectSummary } from "@/lib/types";
+import type { ModelChoice, ProjectSummary } from "@/lib/types";
+import { MODEL_CHOICES } from "@/lib/modelChoices";
 
 export default function GalleryPage() {
   const router = useRouter();
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [creating, setCreating] = useState(false);
+  const [model, setModel] = useState<ModelChoice>("qwen");
 
   useEffect(() => {
     fetch("/api/projects")
@@ -22,7 +24,7 @@ export default function GalleryPage() {
       const res = await fetch("/api/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "Untitled model" }),
+        body: JSON.stringify({ name: "Untitled model", model }),
       });
       const data = await res.json();
       router.push(`/project/${data.project.id}`);
@@ -40,13 +42,26 @@ export default function GalleryPage() {
             Design 3D-printable parts by chatting, and keep every model in one place.
           </p>
         </div>
-        <button
-          onClick={createProject}
-          disabled={creating}
-          className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white transition hover:opacity-90 disabled:opacity-50"
-        >
-          {creating ? "Creating…" : "+ New model"}
-        </button>
+        <div className="flex items-center gap-2">
+          <select
+            value={model}
+            onChange={(e) => setModel(e.target.value as ModelChoice)}
+            className="rounded-lg border border-border bg-surface-2 px-2 py-2 text-sm outline-none focus:border-accent"
+          >
+            {MODEL_CHOICES.map((choice) => (
+              <option key={choice.value} value={choice.value}>
+                {choice.label}
+              </option>
+            ))}
+          </select>
+          <button
+            onClick={createProject}
+            disabled={creating}
+            className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+          >
+            {creating ? "Creating…" : "+ New model"}
+          </button>
+        </div>
       </header>
 
       {projects === null && (

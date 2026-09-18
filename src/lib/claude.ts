@@ -110,7 +110,7 @@ function runClaudeCli(prompt: string): Promise<string> {
   });
 }
 
-export async function generateDesign(
+export async function generateDesignWithClaude(
   history: MessageRow[],
   latestUserMessage: string,
   context: { previousScad?: string | null; previousError?: string | null }

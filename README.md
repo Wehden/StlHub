@@ -2,28 +2,28 @@
 
 Design 3D-printable parts by chatting, store them, and see every model in one gallery.
 
-STL.Hub is a self-hosted Next.js app. You describe a part in a chat interface, Claude
+STL.Hub is a self-hosted Next.js app. You describe a part in a chat interface, an LLM
 writes an [OpenSCAD](https://openscad.org/) script for it, and the app compiles that
 script to an STL (and a preview thumbnail) with the OpenSCAD CLI. Every model lives in
 its own chat thread so you can keep refining it, and every version is kept in local
 storage.
 
-The chat is powered by shelling out to the [Claude Code](https://claude.com/claude-code)
-CLI (`claude -p ...`) rather than calling the Anthropic API directly, so it reuses
-whatever Claude Code login already exists on this machine — **no separate API key is
-required**.
+The chat is powered by a self-hosted [Ollama](https://ollama.com/) instance running
+`qwen2.5:7b`, called over its OpenAI-compatible `/v1/chat/completions` endpoint.
 
 ## Requirements
 
 - [Node.js](https://nodejs.org/) 20+
 - [OpenSCAD](https://openscad.org/) CLI (`openscad` must be on your `PATH`)
-- [Claude Code](https://claude.com/claude-code) installed and logged in (`claude` must
-  be on your `PATH`; run `claude auth` if you haven't logged in yet)
+- Access to an Ollama endpoint serving `qwen2.5:7b`, and its API key
 
 ## Setup
 
 ```bash
 npm install
+cp .env.local.example .env.local
+# edit .env.local and set LAMINAR_KEY (and OLLAMA_BASE_URL/OLLAMA_MODEL if not using
+# the defaults, which point at https://ollama.wehden.com running qwen2.5:7b)
 npm run dev
 ```
 
@@ -38,7 +38,7 @@ Open http://localhost:3000.
   `.scad` source, the compiled `.stl`, and a `.png` thumbnail, stored under `storage/`
   (gitignored) and tracked in a local SQLite database (`storage/app.db`).
 - If the generated OpenSCAD fails to compile, the error is shown in the chat and fed
-  back to Claude on the next message so it can fix it.
+  back to the model on the next message so it can fix it.
 
 ## Data
 

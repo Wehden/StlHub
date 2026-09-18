@@ -16,6 +16,7 @@ function createDb() {
     CREATE TABLE IF NOT EXISTS projects (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
+      model TEXT NOT NULL DEFAULT 'qwen',
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
@@ -41,6 +42,12 @@ function createDb() {
     CREATE INDEX IF NOT EXISTS idx_messages_project ON messages(project_id);
     CREATE INDEX IF NOT EXISTS idx_generations_project ON generations(project_id);
   `);
+
+  const projectColumns = db.prepare("PRAGMA table_info(projects)").all() as { name: string }[];
+  if (!projectColumns.some((c) => c.name === "model")) {
+    db.exec("ALTER TABLE projects ADD COLUMN model TEXT NOT NULL DEFAULT 'qwen'");
+  }
+
   return db;
 }
 
@@ -52,6 +59,7 @@ if (process.env.NODE_ENV !== "production") {
 export type ProjectRow = {
   id: string;
   name: string;
+  model: "qwen" | "claude";
   created_at: number;
   updated_at: number;
 };
