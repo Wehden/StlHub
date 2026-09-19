@@ -1,18 +1,24 @@
 name: CI
 
-# Lane routing copied from CFDPlayground's ci.yml: a hosted job decides whether a
-# self-hosted lane is usable, so forks and untrusted PRs never reach the LAN
-# runner, and the workflow still runs (hosted) when the runner is offline.
+# Lane routing follows CFDPlayground's ci.yml: a hosted job decides whether the
+# self-hosted lane is usable, so forks never reach the LAN runner and the
+# workflow still runs when standpunkt is offline.
 #
-# STL.Hub's checks need neither GPU nor cluster access, so both lanes run the
-# same commands. The local lane exists to run them on standpunkt, next to the
-# cluster, on the same node CFDPlayground uses.
+# The local lane runs inside a prebuilt CI image rather than installing a
+# toolchain per run: Node, Python 3.12 and the whole mesh dependency set are
+# baked in, with a warm npm cache. Same reason CFDPlayground pins a ci-shadow
+# image with a wheelhouse.
 
 on:
   pull_request:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      integration:
+        description: Also run integration checks against live cluster endpoints
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,6 +26,9 @@ permissions:
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  CI_IMAGE: laminarflow:30500/stlhub/ci@sha256:80b447bec8b3d44a5661ee372987fe36e119154547d7da2dc9b63177ed50ef1e
 
 jobs:
   route:
@@ -39,7 +48,8 @@ jobs:
           same_repo_pr = (kind == 'pull_request' and
               event['pull_request']['head']['repo']['full_name'] == os.environ['GITHUB_REPOSITORY'])
           main_push = kind == 'push' and os.environ['GITHUB_REF'] == 'refs/heads/main'
-          lane = 'local' if os.environ.get('LOCAL_ENABLED') == 'true' and (same_repo_pr or main_push) else 'hosted'
+          dispatch = kind == 'workflow_dispatch'
+          lane = 'local' if os.environ.get('LOCAL_ENABLED') == 'true' and (same_repo_pr or main_push or dispatch) else 'hosted'
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write(f'lane={lane}\n')
           PYTHON
@@ -50,21 +60,34 @@ jobs:
     if: needs.route.outputs.lane == 'local'
     runs-on: [self-hosted, Linux, X64, stlhub-local, standpunkt]
     timeout-minutes: 30
+    container:
+      # Everything is preinstalled here; no setup-node / setup-python needed.
+      image: laminarflow:30500/stlhub/ci@sha256:80b447bec8b3d44a5661ee372987fe36e119154547d7da2dc9b63177ed50ef1e
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - name: App — install, lint, typecheck, build
         run: bash scripts/ci/app-checks.sh
       - name: Mesh — conditioning ladder regression tests
         run: bash scripts/ci/mesh-checks.sh
+
+  integration:
+    name: Standpunkt / live endpoints
+    needs: [route, local]
+    # Opt-in only. These reach the cluster, and the endpoints they touch are
+    # shared with every other tenant.
+    if: needs.route.outputs.lane == 'local' && github.event_name == 'workflow_dispatch' && inputs.integration
+    runs-on: [self-hosted, Linux, X64, stlhub-local, standpunkt]
+    timeout-minutes: 15
+    container:
+      image: laminarflow:30500/stlhub/ci@sha256:80b447bec8b3d44a5661ee372987fe36e119154547d7da2dc9b63177ed50ef1e
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Endpoints — models present and mesh service healthy
+        run: "$MESH_CI_VENV/bin/python" scripts/ci/integration_checks.py
 
   hosted:
     name: GitHub-hosted / app + mesh
