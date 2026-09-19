@@ -9,6 +9,7 @@ import { vlmConfig } from "@/lib/vlm";
 import { meshConfig } from "@/lib/mesh";
 import { modelAvailability } from "@/lib/design";
 import { ensureWatcher } from "@/lib/trellisJob";
+import { authState, isAuthorized } from "@/lib/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,7 +23,7 @@ export const dynamic = "force-dynamic";
  * a readiness probe that fails when a shared GPU is busy would restart this pod
  * for someone else's problem.
  */
-export async function GET() {
+export async function GET(request: Request) {
   // Keep the TRELLIS job watcher alive. It lives in-process, so a pod restart
   // orphans any in-flight job until something re-attaches — and until then the
   // job sits at "running" forever, because the deadline check only runs inside
@@ -46,10 +47,22 @@ export async function GET() {
 
   const ok = Object.values(checks).every((c) => c.ok);
 
+  // This route is exempt from the login (the kubelet cannot log in), so when a
+  // login is required it answers anonymous callers with health only — the config
+  // dump names internal endpoints and is for whoever operates the app.
+  const auth = authState();
+  if (auth !== "disabled" && !isAuthorized(request.headers.get("authorization"))) {
+    return NextResponse.json(
+      { status: ok ? "ok" : "degraded", checks, auth },
+      { status: ok ? 200 : 503 }
+    );
+  }
+
   return NextResponse.json(
     {
       status: ok ? "ok" : "degraded",
       checks,
+      auth,
       config: {
         text: ollamaConfig(),
         openrouter: openRouterConfig(),

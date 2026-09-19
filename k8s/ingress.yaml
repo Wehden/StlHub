@@ -2,6 +2,13 @@
 # certificate for that hostname — same order as filament.wehden.com.
 #
 # Traefik is the cluster LoadBalancer on 192.168.1.112 / 192.168.1.94.
+#
+# ACCESS CONTROL: this ingress forwards everything, and authentication is the
+# app's job, not Traefik's — see src/proxy.ts and the stlhub-auth secret in
+# app.yaml. It lives in the app so that in-cluster callers of the Service are
+# covered too, which an ingress middleware would not do. stl.wehden.com resolves
+# to a private address and is reachable from the LAN only; do not publish this
+# host any wider without creating that secret first.
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:

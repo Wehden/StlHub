@@ -86,6 +86,11 @@ version is an attempt at the same brief, so you can build it by more than one
 method and compare the results in the same place. Open a model and use **Try
 another method** to run the same brief a different way.
 
+The brief stays current. Each refinement you make in the chat that produces a new
+version is appended to it, so trying another method rebuilds the design as it
+stands now — hole and all — not as it was first described, and the visual check
+judges each render against the whole brief rather than the last message alone.
+
 ## The three build methods
 
 Method is the primary choice, because it decides what you end up holding, how
@@ -152,6 +157,10 @@ docker push laminarflow:30500/stlhub/mesh:0.1.0
 kubectl -n stlhub create secret generic stlhub-openrouter \
   --from-literal=api-key="$STL_HUB_KEY"
 
+# Optional: a login for the whole app (HTTP Basic). See "Access control" below.
+kubectl -n stlhub create secret generic stlhub-auth \
+  --from-literal=user=<name> --from-literal=password=<password>
+
 kubectl apply -f k8s/app.yaml
 kubectl apply -f k8s/mesh.yaml
 kubectl apply -f k8s/backup.yaml
@@ -168,7 +177,31 @@ single.
 
 Served at `https://stl.wehden.com/`.
 
+### Access control
+
+STL.Hub has no user accounts. **Without the `stlhub-auth` secret, anyone who can
+reach it can list and delete every model and spend the server's OpenRouter and
+OpenAI credit and the shared TRELLIS GPU.** `stl.wehden.com` resolves to a private
+address, so today that means the LAN — which is a decision, not a safeguard.
+
+Creating the secret (above) and restarting the deployment puts every page and API
+route behind an HTTP Basic login (`src/proxy.ts`, `src/lib/auth.ts`). It is
+enforced in the app rather than at the ingress so that in-cluster callers of the
+Service are covered as well. `/api/health` stays open for the kubelet's probes but
+answers anonymous callers with health only, not the configuration dump. Setting
+only one of the two values fails closed with a 503. Source-IP allowlisting is not
+an alternative on this cluster: klipper's service load balancer masquerades
+client addresses.
+
+`next.config.ts` raises `experimental.proxyClientMaxBodySize` to 20MB because of
+that proxy: with one present, Next buffers request bodies and silently truncates
+them at 10MB by default, below the 16MB image upload limit.
+
+### Backups
+
 The data volume is backed up daily at 02:30 America/Los_Angeles to the
 Standpunkt NFS destination. Each archive contains a consistent SQLite backup,
 generated model files, a manifest, and a SHA-256 checksum. The backup PV uses
-the `Retain` reclaim policy.
+the `Retain` reclaim policy. The newest 14 archives are kept (`BACKUP_KEEP`);
+older ones are pruned only after that night's archive has been written and its
+checksum verified, so a run of failing backups never deletes the good ones.

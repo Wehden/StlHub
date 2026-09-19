@@ -68,7 +68,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: app
-          image: laminarflow:30500/stlhub/app@sha256:64c1c9d0c25c470c8981e894c022c39da1c84dbe0b07c0063db83ea4b2bc7f19
+          image: laminarflow:30500/stlhub/app@sha256:497d970aceda30e79265a913319997ed5bece0cf785e98d74979ba63b417fdd2
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -127,6 +127,30 @@ spec:
                 secretKeyRef:
                   name: stlhub-openai
                   key: api-key
+                  optional: true
+            # Login for the whole app (HTTP Basic, src/lib/auth.ts). Optional, and
+            # OFF until the secret exists: nothing else in the app authenticates
+            # anyone, so without it whoever can reach the ingress can delete
+            # models and spend the OpenRouter/OpenAI credit and the TRELLIS GPU.
+            # Acceptable on a trusted LAN only. To turn it on:
+            #
+            #   kubectl -n stlhub create secret generic stlhub-auth \
+            #     --from-literal=user=<name> --from-literal=password=<password>
+            #   kubectl -n stlhub rollout restart deploy/stlhub
+            #
+            # IP allowlisting is not a substitute here — klipper's service LB
+            # masquerades client addresses. /api/health stays open for probes.
+            - name: STLHUB_AUTH_USER
+              valueFrom:
+                secretKeyRef:
+                  name: stlhub-auth
+                  key: user
+                  optional: true
+            - name: STLHUB_AUTH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: stlhub-auth
+                  key: password
                   optional: true
           resources:
             requests:
