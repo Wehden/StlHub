@@ -1,0 +1,89 @@
+name: CI
+
+# Lane routing copied from CFDPlayground's ci.yml: a hosted job decides whether a
+# self-hosted lane is usable, so forks and untrusted PRs never reach the LAN
+# runner, and the workflow still runs (hosted) when the runner is offline.
+#
+# STL.Hub's checks need neither GPU nor cluster access, so both lanes run the
+# same commands. The local lane exists to run them on standpunkt, next to the
+# cluster, on the same node CFDPlayground uses.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  route:
+    name: Choose CI lane
+    runs-on: ubuntu-24.04
+    outputs:
+      lane: ${{ steps.choose.outputs.lane }}
+    steps:
+      - id: choose
+        env:
+          LOCAL_ENABLED: ${{ vars.STLHUB_LOCAL_CI_ENABLED }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          event = json.load(open(os.environ['GITHUB_EVENT_PATH']))
+          kind = os.environ['GITHUB_EVENT_NAME']
+          same_repo_pr = (kind == 'pull_request' and
+              event['pull_request']['head']['repo']['full_name'] == os.environ['GITHUB_REPOSITORY'])
+          main_push = kind == 'push' and os.environ['GITHUB_REF'] == 'refs/heads/main'
+          lane = 'local' if os.environ.get('LOCAL_ENABLED') == 'true' and (same_repo_pr or main_push) else 'hosted'
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'lane={lane}\n')
+          PYTHON
+
+  local:
+    name: Standpunkt / app + mesh
+    needs: route
+    if: needs.route.outputs.lane == 'local'
+    runs-on: [self-hosted, Linux, X64, stlhub-local, standpunkt]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: App — install, lint, typecheck, build
+        run: bash scripts/ci/app-checks.sh
+      - name: Mesh — conditioning ladder regression tests
+        run: bash scripts/ci/mesh-checks.sh
+
+  hosted:
+    name: GitHub-hosted / app + mesh
+    needs: route
+    if: needs.route.outputs.lane == 'hosted'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: App — install, lint, typecheck, build
+        run: bash scripts/ci/app-checks.sh
+      - name: Mesh — conditioning ladder regression tests
+        run: bash scripts/ci/mesh-checks.sh

@@ -514,6 +514,19 @@ def rung_voxel_remesh(mesh: trimesh.Trimesh, target_max_mm: float) -> tuple[trim
         )
 
     after_bodies = count_components(remeshed)
+
+    # Same acceptance rule the mender is held to: a rung that hands back more
+    # bodies than it was given has not repaired anything. Measured on a torn
+    # icosphere, filling a thin tattered shell marches out 12 closed fragments
+    # from 1 coherent surface — watertight, and worse than the input.
+    if after_bodies > before_bodies:
+        return mesh, Rung(
+            "voxel remesh",
+            "refused",
+            f"remesh returned {after_bodies} bodies for {before_bodies} in; "
+            "filling a thin shell fragmented it rather than closing it",
+        )
+
     detail = (
         f"{before_bodies} bodies -> {after_bodies} watertight at {pitch:.2f}mm pitch "
         f"({len(mesh.faces)} -> {len(remeshed.faces)} faces, {got:.0f}mm3)"

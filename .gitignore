@@ -51,3 +51,5 @@ next-env.d.ts
 # Python bytecode from the mesh service
 __pycache__/
 *.py[cod]
+# Mesh CI virtualenv
+mesh/.venv-ci/
