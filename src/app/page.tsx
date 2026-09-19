@@ -137,12 +137,16 @@ export default function HomePage() {
     );
   }, [projects, query]);
 
+  // What a method needs before it can start: an upload needs its image (text is
+  // optional there), every other method needs text. One rule, used by both the
+  // button and the handler, so they cannot disagree.
+  const ready = active?.needsUpload ? file !== null : prompt.trim().length > 0;
+
   async function start() {
     const text = prompt.trim();
     if (starting || !model) return;
-    if (!text && !file) return;
-    if (active?.needsUpload && !file) {
-      setError("Choose an image for this method.");
+    if (!ready) {
+      setError(active?.needsUpload ? "Choose an image for this method." : "Describe the part first.");
       return;
     }
     setError(null);
@@ -159,7 +163,13 @@ export default function HomePage() {
           brief: text || null,
         }),
       });
-      const { project } = await res.json();
+      const created = await res.json().catch(() => ({}));
+      if (!res.ok || !created.project) {
+        setError(created.error ?? "Could not create that model.");
+        setStarting(false);
+        return;
+      }
+      const { project } = created;
 
       if (active?.needsUpload && file) {
         // Uploads must be sent from here — the file cannot survive navigation.
@@ -167,7 +177,21 @@ export default function HomePage() {
         form.append("image", file);
         form.append("mode", "auto");
         if (text) form.append("message", text);
-        await fetch(`/api/projects/${project.id}/image`, { method: "POST", body: form });
+        const upload = await fetch(`/api/projects/${project.id}/image`, {
+          method: "POST",
+          body: form,
+        });
+        if (!upload.ok) {
+          // Rejected (too large, unreadable, TRELLIS refused it): nothing was
+          // built, so do not navigate into an empty model that explains nothing.
+          // Remove the shell we just made and say why, here, where the file
+          // can still be changed.
+          const failure = await upload.json().catch(() => ({}));
+          await fetch(`/api/projects/${project.id}`, { method: "DELETE" }).catch(() => {});
+          setError(failure.error ?? `The image was rejected (HTTP ${upload.status}).`);
+          setStarting(false);
+          return;
+        }
         router.push(`/project/${project.id}`);
         return;
       }
@@ -224,6 +248,10 @@ export default function HomePage() {
                       onClick={() => {
                         setMethod(m.value);
                         setError(null);
+                        // The file input unmounts with the upload method. Left in
+                        // state, a hidden file would count as input for a method
+                        // that never sends it.
+                        if (!m.needsUpload) setFile(null);
                       }}
                       disabled={!m.available}
                       title={m.unavailableReason ?? m.tagline}
@@ -349,7 +377,7 @@ export default function HomePage() {
                     disabled={
                       starting ||
                       model === null ||
-                      (!prompt.trim() && !file) ||
+                      !ready ||
                       (active ? !active.available : false)
                     }
                     className="ml-auto rounded-lg bg-accent px-4 py-1.5 text-sm font-medium text-white disabled:opacity-40"

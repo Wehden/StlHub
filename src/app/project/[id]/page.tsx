@@ -68,6 +68,9 @@ export default function ProjectPage() {
   // build takes over; picking one pins it so methods can be compared.
   const [pinnedGenerationId, setPinnedGenerationId] = useState<string | null>(null);
   const [retrying, setRetrying] = useState<BuildMethod | null>(null);
+  // A build whose visual check outlived the response. The check still finishes
+  // server-side; this is how long the page keeps looking for its verdict.
+  const [reviewWatch, setReviewWatch] = useState<{ id: string; until: number } | null>(null);
   // Advice from the route check, when a brief looks better suited to another
   // method. Held rather than auto-applied — the method was an explicit choice.
   const [recommendation, setRecommendation] = useState<{
@@ -157,6 +160,27 @@ export default function ProjectPage() {
     return () => clearInterval(timer);
   }, [activeJobs, load]);
 
+  useEffect(() => {
+    if (!reviewWatch) return;
+    const timer = setInterval(async () => {
+      const data = await fetchProject().catch(() => null);
+      if (!data) return;
+      apply(data);
+      const watched = (data.generations as Generation[]).find((g) => g.id === reviewWatch.id);
+      if (!watched || watched.review_json !== null || Date.now() > reviewWatch.until) {
+        setReviewWatch(null);
+      }
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [reviewWatch, fetchProject, apply]);
+
+  /** Seven minutes covers the vision client's worst case: three endpoints at 120s. */
+  function watchForReview(data: { reviewPending?: boolean; generation?: Generation | null }) {
+    if (data.reviewPending && data.generation) {
+      setReviewWatch({ id: data.generation.id, until: Date.now() + 7 * 60 * 1000 });
+    }
+  }
+
   const latestGeneration = useMemo(() => {
     if (pinnedGenerationId) {
       const pinned = generations.find((g) => g.id === pinnedGenerationId);
@@ -181,6 +205,15 @@ export default function ProjectPage() {
   }, [methods, generations]);
 
   const lastGeneration = generations[generations.length - 1] ?? null;
+
+  // The job that produced the selected version. Its card leaves the thread once
+  // the job is done, and the reference image and conditioning report on it are
+  // exactly what you need when the finished reconstruction looks wrong — so they
+  // stay reachable here, attached to the version they explain.
+  const sourceJob = latestGeneration
+    ? (jobs.find((j) => j.generation_id === latestGeneration.id) ?? null)
+    : null;
+  const sourceReport = parseJson<MeshReport>(sourceJob?.report_json ?? null);
 
   const review = parseJson<RenderReview>(latestGeneration?.review_json ?? null);
   const printability = parseJson<PrintabilityCritique>(
@@ -253,6 +286,7 @@ export default function ProjectPage() {
       }
       setMessages((prev) => [...prev, data.assistantMessage]);
       if (data.generation) setGenerations((prev) => [...prev, data.generation]);
+      watchForReview(data);
       if (data.modelFellBackFrom) {
         setError(
           `The ${data.modelFellBackFrom} model is unavailable here; used ${data.modelUsed} instead.`
@@ -274,7 +308,15 @@ export default function ProjectPage() {
    * The brief is the project's, not the thread's, so every method is answering
    * the same question and the results are comparable.
    */
-  async function runMethod(m: BuildMethod, promptOverride?: string, force = false) {
+  async function runMethod(
+    m: BuildMethod,
+    promptOverride?: string,
+    force = false,
+    // Passed explicitly by the landing-page handover: `setImageModel` only
+    // schedules an update, so a call made in the same tick still closes over the
+    // previous value and the server would fall back to its default.
+    imageModelOverride?: string
+  ) {
     if (m === "uploaded-image") {
       fileRef.current?.click();
       return;
@@ -291,7 +333,7 @@ export default function ProjectPage() {
           method: m,
           message: promptOverride ?? undefined,
           model: project?.model,
-          imageModel: m === "generated-image" ? imageModel : undefined,
+          imageModel: m === "generated-image" ? imageModelOverride || imageModel : undefined,
           force,
         }),
       });
@@ -304,6 +346,7 @@ export default function ProjectPage() {
       if (!res.ok) {
         setError(data.error ?? "That build could not be started.");
       }
+      watchForReview(data);
       setPinnedGenerationId(null);
       await load();
       if (promptOverride) renameIfFirstTurn(promptOverride);
@@ -337,7 +380,7 @@ export default function ProjectPage() {
     router.replace(`/project/${id}`);
     Promise.resolve().then(() => {
       if (chosenImageModel) setImageModel(chosenImageModel);
-      void runMethod(m, q ?? undefined);
+      void runMethod(m, q ?? undefined, false, chosenImageModel ?? undefined);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, id, router]);
@@ -361,6 +404,7 @@ export default function ProjectPage() {
         return;
       }
       // Either path may have added messages, a generation, or a job.
+      watchForReview(data);
       await load();
       renameIfFirstTurn(instruction || file.name);
     } catch {
@@ -492,7 +536,7 @@ export default function ProjectPage() {
             <div className="flex gap-3">
               <button
                 onClick={() => setShowCode((v) => !v)}
-                disabled={!lastGeneration?.scad_code}
+                disabled={!latestGeneration?.scad_code}
                 className="text-xs text-neutral-400 hover:text-neutral-200 disabled:opacity-40"
               >
                 {showCode ? "Hide code" : "View code"}
@@ -507,10 +551,61 @@ export default function ProjectPage() {
               )}
             </div>
           </div>
-          {showCode && lastGeneration?.scad_code && (
+          {/* The SELECTED version's source, like the viewer and the download
+              beside it — not the newest generation's, which may be a mesh with
+              no source at all while an older scripted version is on screen. */}
+          {showCode && latestGeneration?.scad_code && (
             <pre className="max-h-64 overflow-auto border-t border-border bg-black/30 p-4 text-xs text-neutral-300">
-              {lastGeneration.scad_code}
+              {latestGeneration.scad_code}
             </pre>
+          )}
+
+          {sourceJob && (
+            <details className="border-t border-border px-4 py-3 text-xs">
+              <summary className="cursor-pointer font-medium text-neutral-300">
+                Reconstruction details
+              </summary>
+              <p className="mt-2 text-neutral-500">
+                {sourceJob.reference_source === "generated"
+                  ? `Reference drawn by ${sourceJob.reference_model ?? "an image model"}`
+                  : "Reference uploaded"}
+                {" — this is what TRELLIS actually saw."}
+              </p>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={`/api/jobs/${sourceJob.id}/reference`}
+                alt="reference this version was reconstructed from"
+                className="mt-2 max-h-48 rounded border border-border object-contain"
+                onError={(e) => {
+                  e.currentTarget.style.display = "none";
+                }}
+              />
+              {sourceReport ? (
+                <div className="mt-2 space-y-1 text-neutral-400">
+                  <p>
+                    {sourceReport.watertight ? "Watertight" : "Not watertight"} ·{" "}
+                    {sourceReport.bodies_in} → {sourceReport.bodies_out} bodies ·{" "}
+                    {sourceReport.faces_in.toLocaleString()} →{" "}
+                    {sourceReport.faces_out.toLocaleString()} faces
+                    {sourceReport.volume_drift_pct !== null &&
+                      ` · volume ${sourceReport.volume_drift_pct >= 0 ? "+" : ""}${sourceReport.volume_drift_pct.toFixed(1)}%`}
+                  </p>
+                  <ul className="space-y-0.5">
+                    {sourceReport.rungs.map((rung, i) => (
+                      <li key={`${rung.name}-${i}`}>
+                        <span className="text-neutral-300">{rung.name}</span>: {rung.result}
+                        {rung.detail ? ` — ${rung.detail}` : ""}
+                      </li>
+                    ))}
+                  </ul>
+                  {sourceReport.refused && (
+                    <p className="text-amber-400">Ladder refused: {sourceReport.refused}</p>
+                  )}
+                </div>
+              ) : (
+                <p className="mt-2 text-neutral-500">No conditioning report was kept.</p>
+              )}
+            </details>
           )}
 
           {(review || printability) && (
