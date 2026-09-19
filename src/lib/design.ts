@@ -64,7 +64,10 @@ export function resolveModel(requested: ModelChoice): {
   fellBackFrom: ModelChoice | null;
 } {
   const info = modelAvailability().find((m) => m.value === requested);
-  if (info && !info.available) {
+  // Unknown counts as unavailable. A stored value nothing serves used to pass
+  // straight through and fall to the default inside generateDesign — silently,
+  // with the response still naming the model that was never used.
+  if (!info || !info.available) {
     return { model: "qwen", fellBackFrom: requested };
   }
   return { model: requested, fellBackFrom: null };

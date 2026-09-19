@@ -9,10 +9,12 @@ import {
   addMessage,
   getGeneration,
   getProject,
+  setProjectBrief,
   touchProject,
 } from "@/lib/queries";
 import { describeReferenceImage, type ReferenceReading } from "@/lib/vlm";
-import { enrichInBackground, reviewGeneration } from "@/lib/enrich";
+import { reviewWithinBudget } from "@/lib/enrich";
+import { imageBrief } from "@/lib/brief";
 import { startTrellisJob } from "@/lib/trellisJob";
 
 export const runtime = "nodejs";
@@ -64,53 +66,79 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const mode: Mode = isMode(rawMode) ? rawMode : "auto";
   const instruction = typeof form.get("message") === "string" ? String(form.get("message")).trim() : "";
 
-  const referenceId = randomUUID();
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const refFile = referencePath(referenceId);
-  fs.writeFileSync(refFile, bytes);
 
   // Read the image first in every mode: the brief seeds the OpenSCAD path, and on
   // the TRELLIS path it is what the chat thread shows for an otherwise opaque job.
+  //
+  // The vision client reads from a path, so the upload touches disk — but only
+  // for the length of the read. Nothing records this id: a TRELLIS job keeps its
+  // own copy under the job id and a parametric build keeps none, so a file left
+  // here is up to 16MB that project deletion can never find.
+  const scratchFile = referencePath(`upload-${randomUUID()}`);
   let reading: ReferenceReading | null = null;
+  let readError: string | null = null;
   try {
-    reading = (await describeReferenceImage(refFile)).value;
+    fs.writeFileSync(scratchFile, bytes);
+    reading = (await describeReferenceImage(scratchFile)).value;
   } catch (err) {
-    if (mode === "openscad") {
-      return NextResponse.json(
-        { error: `No vision endpoint could read the image: ${(err as Error).message}` },
-        { status: 502 }
-      );
-    }
-    // On the TRELLIS path the brief is a nicety; the reconstruction needs the
-    // pixels, not our description of them.
+    readError = (err as Error).message;
+  } finally {
+    fs.rmSync(scratchFile, { force: true });
   }
 
-  const userLabel = instruction || "Build this part from the attached reference image.";
-  addMessage(id, "user", reading ? `${userLabel}\n\n[image read as]\n${briefText(reading)}` : userLabel);
+  // With vision down the text model would be handed "build the attached image"
+  // and no image — it cannot see pixels, so it would invent an unrelated part.
+  // TRELLIS needs only the pixels, so `auto` goes there; an explicit `openscad`
+  // has no honest way to proceed.
+  if (!reading && mode === "openscad") {
+    return NextResponse.json(
+      { error: `No vision endpoint could read the image: ${readError ?? "unknown error"}` },
+      { status: 502 }
+    );
+  }
+  const useTrellis = mode === "trellis" || !reading || !reading.printable_as_openscad;
 
-  const useTrellis =
-    mode === "trellis" || (mode === "auto" && reading !== null && !reading.printable_as_openscad);
+  const readingText = reading ? briefText(reading) : null;
+  const userLabel = instruction || "Build this part from the attached reference image.";
+  addMessage(id, "user", readingText ? `${userLabel}\n\n[image read as]\n${readingText}` : userLabel);
+
+  // What this build is an attempt AT: the typed instruction plus what was read
+  // off the picture. The placeholder label above is not intent — judging a render
+  // against "build this part from the attached image" tells the judge nothing.
+  const intent = imageBrief(instruction, readingText);
+
+  // An instruction revises the group's brief, as it does in ../generate; without
+  // one, an upload into a group that already has a brief is another attempt at
+  // that brief and leaves it alone.
+  if (intent && (instruction || !project.brief) && intent !== project.brief) {
+    setProjectBrief(id, intent);
+  }
+  const reviewIntent = intent ?? project.brief;
 
   if (useTrellis) {
     const job = await startTrellisJob(id, bytes, file.name || "reference.png", {
-      referenceBrief: reading ? briefText(reading) : null,
-      prompt: userLabel,
+      referenceBrief: readingText,
+      // Null rather than the placeholder: the watcher reviews the finished mesh
+      // against this, and skips the review when there is no real intent.
+      prompt: reviewIntent,
       referenceSource: "upload",
     });
     touchProject(id);
     if (job.status === "error") {
       return NextResponse.json({ error: job.error, job, brief: reading }, { status: 502 });
     }
-    return NextResponse.json({ path: "trellis", job, brief: reading }, { status: 202 });
+    return NextResponse.json(
+      { path: "trellis", job, brief: reading, visionUnavailable: !reading },
+      { status: 202 }
+    );
   }
 
   // Parametric path: hand the brief to the text model and compile as usual.
   const { model, fellBackFrom } = resolveModel(project.model);
   let result;
   try {
-    result = await generateDesign(model, [], userLabel, {
-      referenceBrief: reading ? briefText(reading) : null,
-    });
+    result = await generateDesign(model, [], userLabel, { referenceBrief: readingText });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to reach the design model.";
     return NextResponse.json({ error: message }, { status: 502 });
@@ -120,6 +148,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   let generation = null;
   let review = null;
+  let reviewPending = false;
   if (result.scadCode) {
     const generationId = randomUUID();
     const rendered = renderScad(generationId, result.scadCode);
@@ -133,11 +162,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       "openscad",
       "uploaded-image"
     );
-    if (rendered.stlOk && rendered.thumbnailOk) {
-      await reviewGeneration(generationId, userLabel);
+    if (rendered.stlOk && rendered.thumbnailOk && reviewIntent) {
+      ({ pending: reviewPending } = await reviewWithinBudget(generationId, reviewIntent));
       generation = getGeneration(generationId) ?? generation;
       review = generation.review_json ? JSON.parse(generation.review_json) : null;
-      enrichInBackground(generationId);
     }
   }
 
@@ -148,6 +176,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     assistantMessage,
     generation,
     review,
+    reviewPending,
     brief: reading,
     modelUsed: model,
     modelFellBackFrom: fellBackFrom,

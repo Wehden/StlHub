@@ -8,9 +8,11 @@ import {
   getLatestGeneration,
   getMessages,
   getProject,
+  setProjectBrief,
   touchProject,
 } from "@/lib/queries";
-import { enrichInBackground, reviewGeneration } from "@/lib/enrich";
+import { reviewWithinBudget } from "@/lib/enrich";
+import { withRefinement } from "@/lib/brief";
 
 export const runtime = "nodejs";
 
@@ -81,6 +83,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   let generation = null;
   let review = null;
+  let reviewPending = false;
   if (result.scadCode) {
     const generationId = crypto.randomUUID();
     const rendered = renderScad(generationId, result.scadCode);
@@ -93,13 +96,20 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       generationId
     );
 
-    // Visual QA runs inline: it is ~1s on the GPU vision endpoint and the verdict
-    // belongs in this response. Caption and printability do not, so they run after.
+    // The turn produced a new version, so the refinement is now part of what the
+    // group is for. Only on a version: a question ("how thick is the wall?") gets
+    // a text answer and changes nothing about the brief. This also gives a brief
+    // to a project that never had one.
+    const brief = withRefinement(project.brief, userText);
+    if (brief !== project.brief) setProjectBrief(id, brief);
+
     if (rendered.stlOk && rendered.thumbnailOk) {
-      await reviewGeneration(generationId, userText);
+      // Judged against the WHOLE brief, not this message. "Make the hole larger"
+      // names neither the object nor its other features, and the judge never sees
+      // the thread — on the fragment alone it can pass a render of the wrong part.
+      ({ pending: reviewPending } = await reviewWithinBudget(generationId, brief));
       generation = getGeneration(generationId) ?? generation;
       review = generation.review_json ? JSON.parse(generation.review_json) : null;
-      enrichInBackground(generationId);
     }
   }
 
@@ -109,6 +119,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     assistantMessage,
     generation,
     review,
+    reviewPending,
     modelUsed: model,
     modelFellBackFrom: fellBackFrom,
   });

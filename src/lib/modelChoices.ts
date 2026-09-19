@@ -1,4 +1,5 @@
 import type { ModelChoice } from "./types";
+import { OLLAMA_MODEL } from "./ollamaConfig";
 
 export type { ModelChoice };
 
@@ -36,9 +37,9 @@ export type ModelChoiceInfo = {
 export const MODEL_CHOICES: ModelChoiceInfo[] = [
   {
     value: "qwen",
-    // Labelled from the env so the menu names the model actually configured;
-    // this choice has outlived being "the qwen one".
-    label: `${process.env.OLLAMA_MODEL ?? "gpt-oss:20B"} (cluster)`,
+    // Named from the SAME constant llm.ts sends, so the menu cannot claim one
+    // model while requests go to another.
+    label: `${OLLAMA_MODEL} (cluster)`,
     description: "Self-hosted on the cluster GPU. Free, no egress.",
   },
   {

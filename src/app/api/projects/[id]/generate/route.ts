@@ -14,7 +14,7 @@ import {
 import { isModelChoice } from "@/lib/modelChoices";
 import { generateReferenceImage, isImageGenConfigured } from "@/lib/imagegen";
 import { classifyBriefShape } from "@/lib/llm";
-import { enrichInBackground, reviewGeneration } from "@/lib/enrich";
+import { reviewWithinBudget } from "@/lib/enrich";
 import { startTrellisJob } from "@/lib/trellisJob";
 import type { BuildMethod } from "@/lib/types";
 
@@ -166,6 +166,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   let generation = null;
   let review = null;
+  let reviewPending = false;
   if (result.scadCode) {
     const generationId = randomUUID();
     const rendered = renderScad(generationId, result.scadCode);
@@ -180,10 +181,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       "parametric"
     );
     if (rendered.stlOk && rendered.thumbnailOk) {
-      await reviewGeneration(generationId, prompt);
+      ({ pending: reviewPending } = await reviewWithinBudget(generationId, prompt));
       generation = getGeneration(generationId) ?? generation;
       review = generation.review_json ? JSON.parse(generation.review_json) : null;
-      enrichInBackground(generationId);
     }
   }
 
@@ -194,6 +194,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     assistantMessage,
     generation,
     review,
+    reviewPending,
     modelUsed: model,
     modelFellBackFrom: fellBackFrom,
   });

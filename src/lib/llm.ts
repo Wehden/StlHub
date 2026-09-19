@@ -6,6 +6,7 @@ import {
   type ChatResult,
   type DesignContext,
 } from "./designPrompt";
+import { OLLAMA_BASE_URL, OLLAMA_MODEL } from "./ollamaConfig";
 
 /**
  * Text generation against the laminarflow qwen pool.
@@ -19,10 +20,8 @@ import {
  * See docs/cluster-integration.md and src/lib/vlm.ts.
  */
 
-const BASE_URL = (
-  process.env.OLLAMA_BASE_URL ?? "http://ollama-qwen-pool.ollama.svc.cluster.local:11434/v1"
-).replace(/\/+$/, "");
-const MODEL = process.env.OLLAMA_MODEL ?? "qwen2.5:7b";
+const BASE_URL = OLLAMA_BASE_URL;
+const MODEL = OLLAMA_MODEL;
 // LAMINAR_KEY is the historical name for the gateway bearer key; both work.
 const API_KEY = process.env.OLLAMA_API_KEY ?? process.env.LAMINAR_KEY;
 const TIMEOUT_MS = Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000);
