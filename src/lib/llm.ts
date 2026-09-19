@@ -1,33 +1,32 @@
 import type { MessageRow } from "./db";
+import {
+  SYSTEM_PROMPT,
+  buildUserContent,
+  extractScadCode,
+  type ChatResult,
+  type DesignContext,
+} from "./designPrompt";
+import { OLLAMA_BASE_URL, OLLAMA_MODEL } from "./ollamaConfig";
 
-const BASE_URL = process.env.OLLAMA_BASE_URL ?? "https://ollama.wehden.com/v1";
-const MODEL = process.env.OLLAMA_MODEL ?? "qwen2.5:7b";
-const API_KEY = process.env.LAMINAR_KEY;
-const TIMEOUT_MS = 120_000;
+/**
+ * Text generation against the laminarflow qwen pool.
+ *
+ * In-cluster the pool ClusterIP is keyless, so the default needs no secret and
+ * never leaves the cluster. The LAN/public doors (`:11435`, ollama.wehden.com)
+ * require `Authorization: Bearer <key>`; set OLLAMA_API_KEY for those.
+ *
+ * The pool round-robins over four Ollama members and `qwen2.5:7b` is the only
+ * model present on all of them — do not point this at a VLM or a larger model.
+ * See docs/cluster-integration.md and src/lib/vlm.ts.
+ */
 
-const SYSTEM_PROMPT = `You are the design assistant inside STL.Hub, a tool that turns chat requests into 3D-printable STL files.
+const BASE_URL = OLLAMA_BASE_URL;
+const MODEL = OLLAMA_MODEL;
+// LAMINAR_KEY is the historical name for the gateway bearer key; both work.
+const API_KEY = process.env.OLLAMA_API_KEY ?? process.env.LAMINAR_KEY;
+const TIMEOUT_MS = Number(process.env.OLLAMA_TIMEOUT_MS ?? 120_000);
 
-You design parts by writing OpenSCAD source code. Every reply MUST follow this exact format:
-1. A short (1-3 sentence) plain-English summary of the design or the change you made.
-2. Exactly one fenced code block that starts with the line \`\`\`openscad and ends with \`\`\`, containing the COMPLETE, self-contained, current OpenSCAD source for the model. Always emit the full script (never a diff/patch) — it fully replaces the previous version.
-
-Rules for the OpenSCAD code:
-- Use millimeters as the unit.
-- Set a reasonable $fn (e.g. 32-64) on round shapes so renders stay fast; avoid values above 200.
-- Keep the design manifold/printable (no self-intersections or zero-thickness walls) and reasonably sized (roughly 1mm-500mm per dimension) unless the user asks otherwise.
-- When the user asks to change an existing design, start from the previous script (given in the conversation) and modify it, keeping parts they didn't ask to change.
-- If a previous attempt failed to compile and the error message is shown to you, fix the reported issue.
-- Never include more than one code block, and never wrap the explanation text in the code block.`;
-
-export type ChatResult = {
-  assistantText: string;
-  scadCode: string | null;
-};
-
-function extractScadCode(text: string): string | null {
-  const match = text.match(/```openscad\s*\n([\s\S]*?)```/i) ?? text.match(/```\s*\n([\s\S]*?)```/);
-  return match ? match[1].trim() : null;
-}
+export type { ChatResult };
 
 type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
@@ -76,22 +75,156 @@ async function callOllama(messages: ChatMessage[]): Promise<string> {
 export async function generateDesignWithQwen(
   history: MessageRow[],
   latestUserMessage: string,
-  context: { previousScad?: string | null; previousError?: string | null }
+  context: DesignContext
 ): Promise<ChatResult> {
   const messages: ChatMessage[] = [
     { role: "system", content: SYSTEM_PROMPT },
     ...history.map((m) => ({ role: m.role, content: m.content })),
+    { role: "user", content: buildUserContent(latestUserMessage, context) },
   ];
 
-  let userContent = latestUserMessage;
-  if (context.previousError) {
-    userContent += `\n\n(The previous OpenSCAD script failed to compile with this error — please fix it:\n${context.previousError}\n\nPrevious script:\n${context.previousScad ?? ""})`;
-  }
-  messages.push({ role: "user", content: userContent });
-
   const assistantText = await callOllama(messages);
+  return { assistantText, scadCode: extractScadCode(assistantText) };
+}
+
+export function ollamaConfig() {
+  return { baseUrl: BASE_URL, model: MODEL, keyed: Boolean(API_KEY) };
+}
+
+// ── Visual-QA judge (step 2) ─────────────────────────────────────────────────
+
+export type RequestVerdict = {
+  matches: boolean;
+  confidence: "high" | "medium" | "low";
+  observations: string;
+  problems: string[];
+};
+
+/**
+ * Decide whether a render's (unprimed) description satisfies the request.
+ *
+ * Text-only and image-blind on purpose. The VLM that produced `description` was
+ * never told what the part should be, and this judge never sees the render — so
+ * neither stage can confirm a feature that is not there. Splitting them is what
+ * fixes the measured false pass documented in `describeRender`.
+ */
+export async function judgeAgainstRequest(
+  userRequest: string,
+  description: {
+    description: string;
+    shapes: string[];
+    openings: string[];
+    visible_features: string[];
+  }
+): Promise<RequestVerdict> {
+  const prompt = `A user asked for this 3D-printable part:
+
+"${userRequest}"
+
+A vision model then described the rendered result WITHOUT knowing the request:
+
+Description: ${description.description}
+Shapes seen: ${description.shapes.join(", ") || "none listed"}
+Openings seen: ${description.openings.length ? description.openings.join(", ") : "NONE — the object appeared solid"}
+Other features seen: ${description.visible_features.join(", ") || "none listed"}
+
+Decide whether the described object satisfies the request.
+
+Rules:
+- Judge ONLY what is observable from a single still view. These things are NOT
+  observable, and must never be reported as mismatches: how deep a hole goes,
+  whether it passes all the way through, wall thickness, internal structure, and
+  exact dimensions in millimetres. If the request asks for a "hole through" and an
+  opening was seen where it should be, treat that as satisfied.
+- If the request calls for a hole, bore, slot or cutout and NO opening was seen at
+  all, that is a mismatch.
+- If the shapes seen are plainly different from the shape requested, that is a
+  mismatch.
+- A feature could also be hidden on the far side. When a missing feature could
+  plausibly be out of view, report it but set "confidence" to "low".
+- Do not invent defects the description does not support, and do not restate the
+  request as a defect.
+- When in doubt, prefer "matches": true. A false alarm here makes the next attempt
+  change geometry that was already correct, which is worse than saying nothing.
+
+Reply with ONLY a JSON object, no prose and no code fence:
+{"matches": boolean, "confidence": "high"|"medium"|"low", "observations": string, "problems": [string]}`;
+
+  const raw = await callOllama([{ role: "user", content: prompt }]);
+
+  // Strip a code fence if the model added one anyway, then take the outermost
+  // JSON object.
+  const cleaned = raw.replace(/```(?:json)?\s*/gi, "").replace(/```/g, "");
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start === -1 || end <= start) {
+    throw new Error("The judge did not return JSON.");
+  }
+
+  const parsed = JSON.parse(cleaned.slice(start, end + 1)) as Partial<RequestVerdict>;
   return {
-    assistantText,
-    scadCode: extractScadCode(assistantText),
+    matches: Boolean(parsed.matches),
+    confidence:
+      parsed.confidence === "high" || parsed.confidence === "medium" ? parsed.confidence : "low",
+    observations: typeof parsed.observations === "string" ? parsed.observations : "",
+    problems: Array.isArray(parsed.problems)
+      ? parsed.problems.filter((p): p is string => typeof p === "string")
+      : [],
+  };
+}
+
+// ── Method routing ───────────────────────────────────────────────────────────
+
+export type BriefShape = {
+  verdict: "parametric" | "organic" | "unclear";
+  reason: string;
+};
+
+/**
+ * Judge whether a brief describes something scripted CAD can express.
+ *
+ * Not because reconstruction fails — an earlier version of this comment claimed
+ * it did not converge, based on component counts that were measuring UV seams
+ * rather than topology. Correctly measured, TRELLIS returns a coherent surface.
+ *
+ * The reason is simpler and independent: for anything describable geometrically,
+ * the parametric path returns an EDITABLE script with real dimensions, watertight
+ * by construction, in seconds rather than minutes of shared GPU time. That is a
+ * better artefact for a mechanical part regardless of how good reconstruction is.
+ *
+ */
+export async function classifyBriefShape(brief: string): Promise<BriefShape> {
+  const prompt = `A user wants a 3D-printable object. Decide which of two pipelines suits it.
+
+Their request: "${brief}"
+
+"parametric" — the shape can be built from primitives and boolean operations:
+boxes, cylinders, cones, prisms, fillets, holes, slots, threads, flanges. Anything
+dimensioned or mechanical: brackets, clips, mounts, spacers, enclosures, guides,
+adapters, organisers, jigs, knobs, gears.
+
+"organic" — the shape is sculptural, freeform or lifelike, and would be painful or
+impossible to express as a script: figurines, animals, plants, faces, characters,
+ornaments, terrain, artistic or flowing forms.
+
+"unclear" — genuinely could be either, or there is not enough to go on.
+
+Answer with ONLY a JSON object, no prose and no code fence:
+{"verdict": "parametric"|"organic"|"unclear", "reason": "<one short sentence>"}`;
+
+  const raw = await callOllama([{ role: "user", content: prompt }]);
+  const cleaned = raw.replace(/```(?:json)?\s*/gi, "").replace(/```/g, "");
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start === -1 || end <= start) {
+    throw new Error("The classifier did not return JSON.");
+  }
+  const parsed = JSON.parse(cleaned.slice(start, end + 1)) as Partial<BriefShape>;
+  return {
+    verdict:
+      parsed.verdict === "parametric" || parsed.verdict === "organic"
+        ? parsed.verdict
+        : "unclear",
+    reason: typeof parsed.reason === "string" ? parsed.reason : "",
   };
 }

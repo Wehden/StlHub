@@ -2,50 +2,206 @@
 
 Design 3D-printable parts by chatting, store them, and see every model in one gallery.
 
-STL.Hub is a self-hosted Next.js app. You describe a part in a chat interface, an LLM
-writes an [OpenSCAD](https://openscad.org/) script for it, and the app compiles that
-script to an STL (and a preview thumbnail) with the OpenSCAD CLI. Every model lives in
-its own chat thread so you can keep refining it, and every version is kept in local
-storage.
+STL.Hub is a self-hosted Next.js app that runs on the laminarflow K3s cluster. You
+describe a part in a chat interface, an LLM writes an [OpenSCAD](https://openscad.org/)
+script for it, and the app compiles that script to an STL (and a preview thumbnail)
+with the OpenSCAD CLI. Every model lives in its own chat thread so you can keep
+refining it, and every version is kept.
 
-The chat is powered by a self-hosted [Ollama](https://ollama.com/) instance running
-`qwen2.5:7b`, called over its OpenAI-compatible `/v1/chat/completions` endpoint.
+Two things then look at the result: a vision model checks the render and critiques
+its printability, and — for shapes that scripted CAD cannot express — TRELLIS can
+reconstruct a mesh from a photo instead.
+
+## Models it uses
+
+| Role | Model | Where |
+|---|---|---|
+| Design (default) | any OpenRouter slug, default `anthropic/claude-sonnet-5` | OpenRouter, needs a key |
+| Design (fallback) | `qwen2.5:7b` | laminarflow qwen pool, keyless in-cluster |
+| Reference images | `google/gemini-3-pro-image` | OpenRouter, needs a key |
+| Vision | `qwen2.5vl:7b` | eisbox GPU, with two CPU fallbacks |
+| Image → 3D | TRELLIS | thorzero, via the mesh service |
+
+OpenRouter is the default rather than the free local model because qwen2.5:7b does
+not reliably write valid OpenSCAD — measured 2026-09-17, it emitted a
+`difference()` with a single child (a no-op) for a cube with a through-hole, and a
+parse error for a hex prism. It remains the automatic fallback whenever no
+OpenRouter key is set, and `DEFAULT_MODEL_CHOICE` overrides the default per
+deployment without an image rebuild.
+
+Vision deliberately does **not** use the qwen pool: one pool member carries only
+`qwen2.5:7b`, so vision through it 404s about one call in four. See
+[`docs/cluster-integration.md`](docs/cluster-integration.md).
+
+## What the vision model does
+
+1. **Visual QA of every render.** Two stages, and the split matters. The VLM first
+   describes the render *without being told what was requested*; then an
+   image-blind text model judges that description against the request. Measured
+   2026-09-17: shown a plain cube and told the request was "a 30mm cube with a
+   10mm hole through the middle", the single-stage version answered "matches" and
+   volunteered that "the hole is visible and appears to be correctly positioned"
+   — a hole that was not in the image. Split in two, the same render is correctly
+   rejected with "there should be a 10mm hole through the middle, but no opening
+   was seen". A mismatch feeds into the next design turn exactly like a compile
+   error does.
+2. **Gallery captions and tags**, which is what makes the gallery searchable —
+   a thumbnail is not text.
+3. **Image-to-part.** Attach a photo or sketch and the VLM reads it into a
+   geometric brief for the design model. If it judges the shape organic rather
+   than parametric, the request goes to TRELLIS instead.
+4. **Printability critique** — visible overhangs, bridges, thin walls, footprint,
+   and a recommended bed orientation.
+
+All of it is best-effort: a vision endpoint being down never fails a render, it
+just leaves the inspection fields empty.
 
 ## Requirements
 
-- [Node.js](https://nodejs.org/) 20+
-- [OpenSCAD](https://openscad.org/) CLI (`openscad` must be on your `PATH`)
-- Access to an Ollama endpoint serving `qwen2.5:7b`, and its API key
+- [Node.js](https://nodejs.org/) 20.9+ (Next.js 16 minimum)
+- [OpenSCAD](https://openscad.org/) CLI on `PATH`
+- Reachable qwen and vision endpoints (both are on the cluster)
+- Optional: an OpenRouter key, and the [mesh service](mesh/README.md) for image→3D
 
-## Setup
+## Local setup
 
 ```bash
 npm install
 cp .env.local.example .env.local
-# edit .env.local and set LAMINAR_KEY (and OLLAMA_BASE_URL/OLLAMA_MODEL if not using
-# the defaults, which point at https://ollama.wehden.com running qwen2.5:7b)
+# edit .env.local — the defaults target the cluster over the LAN
 npm run dev
 ```
 
-Open http://localhost:3000.
+Open http://localhost:3000. `GET /api/health` reports what this instance is wired
+to and which model choices are actually available.
+
+> `npm` 12 blocks dependency install scripts by default. The allowlist this
+> project needs is committed in `package.json` under `allowScripts`, so a fresh
+> `npm install` works without intervention.
+
+## A model is a group of versions
+
+One **brief** — what you asked for — and as many **versions** as you like. Every
+version is an attempt at the same brief, so you can build it by more than one
+method and compare the results in the same place. Open a model and use **Try
+another method** to run the same brief a different way.
+
+The brief stays current. Each refinement you make in the chat that produces a new
+version is appended to it, so trying another method rebuilds the design as it
+stands now — hole and all — not as it was first described, and the visual check
+judges each render against the whole brief rather than the last message alone.
+
+## The three build methods
+
+Method is the primary choice, because it decides what you end up holding, how
+long it takes, and whether a design model is involved at all. Which model to use
+is a detail inside that.
+
+| Method | How it works | You get | Speed | Best for |
+|---|---|---|---|---|
+| **Parametric** | A model writes OpenSCAD, the app compiles it | STL **plus the script** — editable, re-runnable | Seconds | Geometric parts: brackets, clips, spacers, enclosures |
+| **Generated image → 3D** | An image model draws a clean reference, TRELLIS rebuilds it | Mesh STL, no script | Minutes, queued on one shared GPU | Organic or sculptural shapes scripted CAD cannot express |
+| **Your image → 3D** | You attach a photo or sketch; it is read, then rebuilt | Mesh STL, or a script if the shape turns out parametric | Minutes, queued | Recreating something you can photograph |
+
+Both reconstruction methods keep the reference image they were built from and
+serve it at `/api/jobs/<id>/reference` — when a reconstruction comes out wrong it
+is usually the reference that was wrong, and that is only visible if you can look
+at it.
+
+## What happens to every version
+
+- **Compiled and rendered** — an STL and a preview. A compile error is fed back to
+  the model on your next message.
+- **Visually checked** — see below; a mismatch is fed back like a compile error.
+- **Captioned and tagged**, which is what makes the model zoo searchable.
+- **Critiqued for printing** — visible overhangs, thin walls, footprint, and a
+  suggested bed orientation.
+- **Reconstructions are also conditioned** — split into bodies, re-oriented,
+  repaired and checked watertight, with a report of what changed.
 
 ## How it works
 
-- **Gallery** (`/`) — every model you've created, with its latest render as a thumbnail.
-- **Model page** (`/project/[id]`) — a chat thread on the right, a live 3D viewer of the
-  current STL on the left. Ask for changes and the model updates in place.
-- Each chat turn that produces valid OpenSCAD code becomes a new **generation**: the
-  `.scad` source, the compiled `.stl`, and a `.png` thumbnail, stored under `storage/`
-  (gitignored) and tracked in a local SQLite database (`storage/app.db`).
-- If the generated OpenSCAD fails to compile, the error is shown in the chat and fed
-  back to the model on the next message so it can fix it.
+- **Gallery** (`/`) — every model, its latest render, its caption and tags, with search.
+- **Model page** (`/project/[id]`) — chat on the right, a live 3D viewer on the
+  left, and the inspection panel (visual check + printability) below it.
+- Each chat turn that produces valid OpenSCAD becomes a new **generation**: the
+  `.scad` source, the compiled `.stl`, and a `.png` thumbnail, tracked in SQLite.
+- If the OpenSCAD fails to compile, the error is shown and fed back to the model
+  on the next message. If it compiles but the visual check rejects it, that
+  finding is fed back the same way.
+- Attaching an image creates either a generation (parametric path) or a **job**
+  (TRELLIS path). Jobs are polled, because a reconstruction takes minutes on a
+  single shared Jetson.
 
 ## Data
 
-Everything is stored locally under `./storage/`:
+Everything is stored under `STORAGE_ROOT` (`./storage` locally, a PVC at `/data`
+in the cluster):
 
-- `storage/app.db` — SQLite database (projects, chat messages, generation metadata)
-- `storage/scad/`, `storage/stl/`, `storage/thumbnails/` — generated files per version
+- `app.db` — SQLite (projects, messages, generations, jobs)
+- `scad/`, `stl/`, `thumbnails/`, `references/` — per-version files
 
-Nothing here is synced anywhere else; back up the `storage/` directory if you want to
-keep your models.
+Nothing is synced anywhere else; back this directory up if you want to keep your
+models.
+
+## Deployment
+
+```bash
+# Build and push both images to the cluster registry
+docker build -t laminarflow:30500/stlhub/app:0.1.0 .
+docker push laminarflow:30500/stlhub/app:0.1.0
+docker build -t laminarflow:30500/stlhub/mesh:0.1.0 mesh/
+docker push laminarflow:30500/stlhub/mesh:0.1.0
+
+# Optional: the OpenRouter key. Without it the app runs cluster-only.
+kubectl -n stlhub create secret generic stlhub-openrouter \
+  --from-literal=api-key="$STL_HUB_KEY"
+
+# Optional: a login for the whole app (HTTP Basic). See "Access control" below.
+kubectl -n stlhub create secret generic stlhub-auth \
+  --from-literal=user=<name> --from-literal=password=<password>
+
+kubectl apply -f k8s/app.yaml
+kubectl apply -f k8s/mesh.yaml
+kubectl apply -f k8s/backup.yaml
+kubectl apply -f k8s/monitoring.yaml
+# Apply last, once stl.wehden.com resolves to Traefik and stlhub-tls is valid
+kubectl apply -f k8s/ingress.yaml
+```
+
+The app runs one replica on `pragmatic` with a `Recreate` rollout — state is
+SQLite on a ReadWriteOnce volume and the job watcher is in-process, so a second
+replica would mean two writers on one WAL. The mesh service runs one replica on
+`pragmatic`; see [`mesh/README.md`](mesh/README.md) for why it must stay
+single.
+
+Served at `https://stl.wehden.com/`.
+
+### Access control
+
+STL.Hub has no user accounts. **Without the `stlhub-auth` secret, anyone who can
+reach it can list and delete every model and spend the server's OpenRouter and
+OpenAI credit and the shared TRELLIS GPU.** `stl.wehden.com` resolves to a private
+address, so today that means the LAN — which is a decision, not a safeguard.
+
+Creating the secret (above) and restarting the deployment puts every page and API
+route behind an HTTP Basic login (`src/proxy.ts`, `src/lib/auth.ts`). It is
+enforced in the app rather than at the ingress so that in-cluster callers of the
+Service are covered as well. `/api/health` stays open for the kubelet's probes but
+answers anonymous callers with health only, not the configuration dump. Setting
+only one of the two values fails closed with a 503. Source-IP allowlisting is not
+an alternative on this cluster: klipper's service load balancer masquerades
+client addresses.
+
+`next.config.ts` raises `experimental.proxyClientMaxBodySize` to 20MB because of
+that proxy: with one present, Next buffers request bodies and silently truncates
+them at 10MB by default, below the 16MB image upload limit.
+
+### Backups
+
+The data volume is backed up daily at 02:30 America/Los_Angeles to the
+Standpunkt NFS destination. Each archive contains a consistent SQLite backup,
+generated model files, a manifest, and a SHA-256 checksum. The backup PV uses
+the `Retain` reclaim policy. The newest 14 archives are kept (`BACKUP_KEEP`);
+older ones are pruned only after that night's archive has been written and its
+checksum verified, so a run of failing backups never deletes the good ones.

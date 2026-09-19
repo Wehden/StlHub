@@ -1,32 +1,72 @@
 import { randomUUID } from "node:crypto";
-import { db, type GenerationRow, type MessageRow, type ProjectRow } from "./db";
+import {
+  db,
+  type GenerationRow,
+  type BuildMethod,
+  type GenerationSource,
+  type JobKind,
+  type JobRow,
+  type ReferenceSource,
+  type MessageRow,
+  type ProjectRow,
+} from "./db";
 import { DEFAULT_MODEL, type ModelChoice } from "./modelChoices";
 
-export function createProject(name: string, model: ModelChoice = DEFAULT_MODEL): ProjectRow {
+export function createProject(
+  name: string,
+  model: ModelChoice = DEFAULT_MODEL,
+  brief: string | null = null
+): ProjectRow {
   const now = Date.now();
-  const project: ProjectRow = { id: randomUUID(), name, model, created_at: now, updated_at: now };
+  const project: ProjectRow = {
+    id: randomUUID(),
+    name,
+    model,
+    brief,
+    created_at: now,
+    updated_at: now,
+  };
   db.prepare(
-    "INSERT INTO projects (id, name, model, created_at, updated_at) VALUES (@id, @name, @model, @created_at, @updated_at)"
+    `INSERT INTO projects (id, name, model, brief, created_at, updated_at)
+     VALUES (@id, @name, @model, @brief, @created_at, @updated_at)`
   ).run(project);
   return project;
+}
+
+/** The instruction set every version in this group is an attempt at. */
+export function setProjectBrief(id: string, brief: string) {
+  db.prepare("UPDATE projects SET brief = ?, updated_at = ? WHERE id = ?").run(
+    brief,
+    Date.now(),
+    id
+  );
 }
 
 export type ProjectSummary = ProjectRow & {
   latest_generation_id: string | null;
   has_thumbnail: number;
+  caption: string | null;
+  caption_tags: string | null;
 };
 
+/**
+ * Gallery rows: each project with its newest renderable generation, and that
+ * generation's VLM caption so the gallery can be read and searched.
+ */
 export function listProjects(): ProjectSummary[] {
   return db
     .prepare(
       `SELECT p.*,
-        (SELECT g.id FROM generations g
-         WHERE g.project_id = p.id AND g.has_stl = 1
-         ORDER BY g.created_at DESC LIMIT 1) AS latest_generation_id,
-        (SELECT g.has_thumbnail FROM generations g
-         WHERE g.project_id = p.id AND g.has_stl = 1
-         ORDER BY g.created_at DESC LIMIT 1) AS has_thumbnail
+        g.id AS latest_generation_id,
+        COALESCE(g.has_thumbnail, 0) AS has_thumbnail,
+        g.caption AS caption,
+        g.caption_tags AS caption_tags
        FROM projects p
+       LEFT JOIN generations g ON g.id = (
+         SELECT id FROM generations
+         WHERE project_id = p.id AND has_stl = 1
+         ORDER BY created_at DESC LIMIT 1
+       )
        ORDER BY p.updated_at DESC`
     )
     .all() as ProjectSummary[];
@@ -38,6 +78,14 @@ export function getProject(id: string): ProjectRow | undefined {
 
 export function renameProject(id: string, name: string) {
   db.prepare("UPDATE projects SET name = ?, updated_at = ? WHERE id = ?").run(name, Date.now(), id);
+}
+
+export function setProjectModel(id: string, model: ModelChoice) {
+  db.prepare("UPDATE projects SET model = ?, updated_at = ? WHERE id = ?").run(
+    model,
+    Date.now(),
+    id
+  );
 }
 
 export function touchProject(id: string) {
@@ -54,7 +102,11 @@ export function getMessages(projectId: string): MessageRow[] {
     .all(projectId) as MessageRow[];
 }
 
-export function addMessage(projectId: string, role: "user" | "assistant", content: string): MessageRow {
+export function addMessage(
+  projectId: string,
+  role: "user" | "assistant",
+  content: string
+): MessageRow {
   const message: MessageRow = {
     id: randomUUID(),
     project_id: projectId,
@@ -90,9 +142,16 @@ export function addGeneration(
   hasStl: boolean,
   hasThumbnail: boolean,
   error: string | null,
-  id: string = randomUUID()
+  id: string = randomUUID(),
+  source: GenerationSource = "openscad",
+  method: BuildMethod = "parametric"
 ): GenerationRow {
-  const generation: GenerationRow = {
+  db.prepare(
+    `INSERT INTO generations
+       (id, project_id, scad_code, has_stl, has_thumbnail, error, created_at, source, method)
+     VALUES (@id, @project_id, @scad_code, @has_stl, @has_thumbnail, @error, @created_at,
+             @source, @method)`
+  ).run({
     id,
     project_id: projectId,
     scad_code: scadCode,
@@ -100,10 +159,247 @@ export function addGeneration(
     has_thumbnail: hasThumbnail ? 1 : 0,
     error,
     created_at: Date.now(),
-  };
+    source,
+    method,
+  });
+  return getGeneration(id)!;
+}
+
+const METHOD_LABEL: Record<BuildMethod, string> = {
+  parametric: "Parametric",
+  "generated-image": "Generated image",
+  "uploaded-image": "Your image",
+};
+
+export function methodLabel(method: BuildMethod): string {
+  return METHOD_LABEL[method] ?? method;
+}
+
+// ── VLM results ──────────────────────────────────────────────────────────────
+
+export function setGenerationReview(
+  id: string,
+  matches: boolean,
+  reviewJson: string,
+  endpoint: string
+) {
   db.prepare(
-    `INSERT INTO generations (id, project_id, scad_code, has_stl, has_thumbnail, error, created_at)
-     VALUES (@id, @project_id, @scad_code, @has_stl, @has_thumbnail, @error, @created_at)`
-  ).run(generation);
-  return generation;
+    "UPDATE generations SET review_matches = ?, review_json = ?, vlm_endpoint = ? WHERE id = ?"
+  ).run(matches ? 1 : 0, reviewJson, endpoint, id);
+}
+
+export function setGenerationCaption(id: string, caption: string, tags: string[]) {
+  db.prepare("UPDATE generations SET caption = ?, caption_tags = ? WHERE id = ?").run(
+    caption,
+    JSON.stringify(tags),
+    id
+  );
+}
+
+export function setGenerationPrintability(id: string, critiqueJson: string) {
+  db.prepare("UPDATE generations SET printability_json = ? WHERE id = ?").run(critiqueJson, id);
+}
+
+// ── TRELLIS jobs ─────────────────────────────────────────────────────────────
+
+export function createJob(
+  projectId: string,
+  kind: JobKind,
+  options: {
+    id?: string;
+    prompt?: string | null;
+    referenceSource?: ReferenceSource;
+    referenceModel?: string | null;
+  } = {}
+): JobRow {
+  const now = Date.now();
+  const id = options.id ?? randomUUID();
+  db.prepare(
+    `INSERT INTO jobs
+       (id, project_id, kind, status, stage, progress, created_at, updated_at,
+        prompt, reference_source, reference_model)
+     VALUES (?, ?, ?, 'queued', 'queued', 0, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    projectId,
+    kind,
+    now,
+    now,
+    options.prompt ?? null,
+    options.referenceSource ?? "upload",
+    options.referenceModel ?? null
+  );
+  return getJob(id)!;
+}
+
+export function getJob(id: string): JobRow | undefined {
+  return db.prepare("SELECT * FROM jobs WHERE id = ?").get(id) as JobRow | undefined;
+}
+
+export function listJobs(projectId: string): JobRow[] {
+  return db
+    .prepare("SELECT * FROM jobs WHERE project_id = ? ORDER BY created_at DESC")
+    .all(projectId) as JobRow[];
+}
+
+/** Jobs that a restarted pod should resume watching. */
+export function listActiveJobs(): JobRow[] {
+  return db
+    .prepare("SELECT * FROM jobs WHERE status IN ('queued','running') ORDER BY created_at ASC")
+    .all() as JobRow[];
+}
+
+export function updateJob(
+  id: string,
+  patch: Partial<
+    Pick<
+      JobRow,
+      | "status"
+      | "stage"
+      | "progress"
+      | "error"
+      | "reference_brief"
+      | "generation_id"
+      | "remote_job_id"
+      | "report_json"
+      | "started_at"
+      | "poll_failing_since"
+    >
+  >
+) {
+  const keys = Object.keys(patch) as (keyof typeof patch)[];
+  if (keys.length === 0) return;
+  const assignments = keys.map((k) => `${k} = @${k}`).join(", ");
+  db.prepare(`UPDATE jobs SET ${assignments}, updated_at = @updated_at WHERE id = @id`).run({
+    ...patch,
+    id,
+    updated_at: Date.now(),
+  });
+}
+
+export function failJob(id: string, message: string) {
+  updateJob(id, { status: "error", error: message, stage: "failed" });
+}
+
+// ── Activity feed ────────────────────────────────────────────────────────────
+
+export type ActivityEvent = {
+  at: number;
+  kind: "project" | "generation" | "job";
+  status: "ok" | "warn" | "error" | "info";
+  project_id: string;
+  project_name: string;
+  detail: string;
+  generation_id: string | null;
+};
+
+/**
+ * A merged, newest-first feed of what has happened.
+ *
+ * Derived from the existing tables rather than an events table: every row here
+ * already records a timestamped fact, and a separate log would be a second thing
+ * to keep true. Three cheap queries merged in JS beats a UNION that has to
+ * agree on column shape.
+ */
+export function listActivity(limit = 40): ActivityEvent[] {
+  const events: ActivityEvent[] = [];
+
+  const projects = db
+    .prepare("SELECT id, name, created_at FROM projects ORDER BY created_at DESC LIMIT ?")
+    .all(limit) as { id: string; name: string; created_at: number }[];
+  for (const p of projects) {
+    events.push({
+      at: p.created_at,
+      kind: "project",
+      status: "info",
+      project_id: p.id,
+      project_name: p.name,
+      detail: "Model created",
+      generation_id: null,
+    });
+  }
+
+  const generations = db
+    .prepare(
+      `SELECT g.id, g.project_id, g.created_at, g.error, g.source, g.method, g.has_stl,
+              g.review_matches, g.caption, p.name AS project_name
+         FROM generations g JOIN projects p ON p.id = g.project_id
+        ORDER BY g.created_at DESC LIMIT ?`
+    )
+    .all(limit) as {
+    id: string;
+    project_id: string;
+    created_at: number;
+    error: string | null;
+    source: string;
+    method: string;
+    has_stl: number;
+    review_matches: number | null;
+    caption: string | null;
+    project_name: string;
+  }[];
+  for (const g of generations) {
+    let detail: string;
+    let status: ActivityEvent["status"];
+    if (g.error) {
+      detail = `Failed to compile — ${g.error.split("\n")[0].slice(0, 120)}`;
+      status = "error";
+    } else if (g.review_matches === 0) {
+      detail = g.caption
+        ? `Built "${g.caption}" — visual check flagged a mismatch`
+        : "Built a version — visual check flagged a mismatch";
+      status = "warn";
+    } else {
+      const what = g.source === "trellis" ? "Reconstructed a mesh" : "Built a version";
+      detail = g.caption ? `${what} — ${g.caption}` : what;
+      status = g.has_stl ? "ok" : "warn";
+    }
+    detail = `[${methodLabel((g.method ?? "parametric") as BuildMethod)}] ${detail}`;
+    events.push({
+      at: g.created_at,
+      kind: "generation",
+      status,
+      project_id: g.project_id,
+      project_name: g.project_name,
+      detail,
+      generation_id: g.id,
+    });
+  }
+
+  const jobs = db
+    .prepare(
+      `SELECT j.id, j.project_id, j.updated_at, j.status, j.stage, j.error,
+              j.reference_source, p.name AS project_name
+         FROM jobs j JOIN projects p ON p.id = j.project_id
+        ORDER BY j.updated_at DESC LIMIT ?`
+    )
+    .all(limit) as {
+    id: string;
+    project_id: string;
+    updated_at: number;
+    status: string;
+    stage: string | null;
+    error: string | null;
+    reference_source: string;
+    project_name: string;
+  }[];
+  for (const j of jobs) {
+    const origin = j.reference_source === "generated" ? "Generated image → 3D" : "Image → 3D";
+    events.push({
+      at: j.updated_at,
+      kind: "job",
+      status: j.status === "error" ? "error" : j.status === "done" ? "ok" : "info",
+      project_id: j.project_id,
+      project_name: j.project_name,
+      detail:
+        j.status === "error"
+          ? `${origin} failed — ${(j.error ?? "").slice(0, 120)}`
+          : j.status === "done"
+            ? `${origin} finished`
+            : `${origin} — ${j.stage ?? j.status}`,
+      generation_id: null,
+    });
+  }
+
+  return events.sort((a, b) => b.at - a.at).slice(0, limit);
 }

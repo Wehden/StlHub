@@ -1,0 +1,6 @@
+# Labels of the self-hosted runner in k8s/runner/. Without these actionlint
+# reports every use of them as an unknown label.
+self-hosted-runner:
+  labels:
+    - stlhub-local
+    - standpunkt

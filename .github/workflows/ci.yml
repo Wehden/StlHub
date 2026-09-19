@@ -1,0 +1,178 @@
+name: CI
+
+# Follows CFDPlayground's ci.yml: a GitHub-hosted job picks the lane, and the
+# self-hosted lane DISPATCHES the work into a short-lived pod on standpunkt
+# rather than running it in the runner. The runner has no Docker socket, so
+# `container:` jobs cannot start; dispatching is also how CFD handles that.
+#
+# Results come back to GitHub as step output plus uploaded logs and a cleanup
+# receipt, so a failure is diagnosable from the Actions tab.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      integration:
+        description: Also check live cluster endpoints
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WORKER_IMAGE: laminarflow:30500/stlhub/ci@sha256:80b447bec8b3d44a5661ee372987fe36e119154547d7da2dc9b63177ed50ef1e
+  CI_NAMESPACE: stlhub-ci
+
+jobs:
+  route:
+    name: Choose CI lane
+    runs-on: ubuntu-24.04
+    outputs:
+      lane: ${{ steps.choose.outputs.lane }}
+    steps:
+      - id: choose
+        env:
+          LOCAL_ENABLED: ${{ vars.STLHUB_LOCAL_CI_ENABLED }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          event = json.load(open(os.environ['GITHUB_EVENT_PATH']))
+          kind = os.environ['GITHUB_EVENT_NAME']
+          same_repo_pr = (kind == 'pull_request' and
+              event['pull_request']['head']['repo']['full_name'] == os.environ['GITHUB_REPOSITORY'])
+          main_push = kind == 'push' and os.environ['GITHUB_REF'] == 'refs/heads/main'
+          dispatch = kind == 'workflow_dispatch'
+          enabled = os.environ.get('LOCAL_ENABLED') == 'true'
+          lane = 'local' if enabled and (same_repo_pr or main_push or dispatch) else 'hosted'
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as handle:
+              handle.write('lane=' + lane + chr(10))
+          PYTHON
+
+  local:
+    name: Standpunkt / dispatched checks
+    needs: route
+    if: needs.route.outputs.lane == 'local'
+    runs-on: [self-hosted, Linux, X64, stlhub-local, standpunkt]
+    timeout-minutes: 40
+    env:
+      KUBECONFIG: /runner/kubeconfig
+      POD_NAME: stlhub-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Choose an output directory
+        # $RUNNER_TEMP, not ${{ runner.temp }}: the runner context is not
+        # available in job-level env, which silently invalidates the workflow.
+        run: echo "CI_OUTPUT=$RUNNER_TEMP/stlhub-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+
+      - name: Refuse a checkout that is not the event SHA
+        # $GITHUB_SHA, as CFDPlayground does. For pull_request events checkout
+        # lands on the MERGE commit, which is what GITHUB_SHA names — comparing
+        # against the PR head SHA fails every PR run.
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" \
+            || { echo "checkout $(git rev-parse HEAD) differs from event SHA $GITHUB_SHA"; exit 1; }
+
+      - name: Dispatch checks to a worker pod on standpunkt
+        run: |
+          python3 scripts/ci/dispatch.py \
+            --name "$POD_NAME" \
+            --namespace "$CI_NAMESPACE" \
+            --image "$WORKER_IMAGE" \
+            --node standpunkt \
+            --source "$GITHUB_WORKSPACE" \
+            --output "$CI_OUTPUT" \
+            --step "app=bash scripts/ci/app-checks.sh" \
+            --step "mesh=bash scripts/ci/mesh-checks.sh"
+
+      - name: Confirm the worker pod is gone
+        if: always()
+        timeout-minutes: 3
+        run: |
+          kubectl -n "$CI_NAMESPACE" get pod "$POD_NAME" >/dev/null 2>&1 \
+            && { echo "worker pod still present after cleanup"; exit 1; } \
+            || echo "worker pod removed"
+
+      - name: Upload logs and cleanup receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standpunkt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.CI_OUTPUT }}
+          if-no-files-found: warn
+
+  integration:
+    name: Standpunkt / live endpoints
+    needs: [route, local]
+    # Opt-in: these reach endpoints shared with every other cluster tenant.
+    if: needs.route.outputs.lane == 'local' && github.event_name == 'workflow_dispatch' && github.event.inputs.integration == 'true'
+    runs-on: [self-hosted, Linux, X64, stlhub-local, standpunkt]
+    timeout-minutes: 15
+    env:
+      KUBECONFIG: /runner/kubeconfig
+      POD_NAME: stlhub-int-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Choose an output directory
+        run: echo "CI_OUTPUT=$RUNNER_TEMP/stlhub-int-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+      - name: Dispatch integration checks
+        # Single quotes: $MESH_CI_VENV must expand in the WORKER, where the image
+        # sets it — on the runner it is unset and would expand to nothing.
+        run: |
+          python3 scripts/ci/dispatch.py \
+            --name "$POD_NAME" \
+            --namespace "$CI_NAMESPACE" \
+            --image "$WORKER_IMAGE" \
+            --node standpunkt \
+            --source "$GITHUB_WORKSPACE" \
+            --output "$CI_OUTPUT" \
+            --step 'integration="$MESH_CI_VENV/bin/python" scripts/ci/integration_checks.py'
+      - name: Confirm the worker pod is gone
+        if: always()
+        timeout-minutes: 3
+        run: |
+          kubectl -n "$CI_NAMESPACE" get pod "$POD_NAME" >/dev/null 2>&1 \
+            && { echo "worker pod still present after cleanup"; exit 1; } \
+            || echo "worker pod removed"
+      - name: Upload logs and cleanup receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standpunkt-integration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.CI_OUTPUT }}
+          if-no-files-found: warn
+
+  hosted:
+    name: GitHub-hosted / app + mesh
+    needs: route
+    if: needs.route.outputs.lane == 'hosted'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: App — install, lint, typecheck, build
+        run: bash scripts/ci/app-checks.sh
+      - name: Mesh — conditioning ladder regression tests
+        run: bash scripts/ci/mesh-checks.sh

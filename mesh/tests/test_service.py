@@ -1,0 +1,132 @@
+"""Regression tests for the service around the ladder: the TRELLIS deadline and
+the health endpoints.
+
+Like test_condition.py these need no GPU, network or cluster. TRELLIS is a fake
+client, and TRELLIS_URL points at a closed local port so the background
+reachability probe fails at once instead of waiting on DNS.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import time
+from concurrent.futures import TimeoutError as FutureTimeout
+from pathlib import Path
+
+import pytest
+
+os.environ["TRELLIS_URL"] = "http://127.0.0.1:9"
+os.environ["TRELLIS_REACHABLE_TIMEOUT_S"] = "1"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app import trellis  # noqa: E402
+
+
+class _HungJob:
+    """A Gradio job that never completes — a stalled request on the Jetson."""
+
+    def __init__(self) -> None:
+        self.cancelled = False
+
+    def result(self, timeout: float | None = None):
+        time.sleep(timeout or 0)
+        raise FutureTimeout()
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+
+class _FakeClient:
+    def __init__(self, job) -> None:
+        self.job = job
+        self.submitted: list[str] = []
+
+    def submit(self, api_name: str, **_kwargs):
+        self.submitted.append(api_name)
+        return self.job
+
+
+def test_a_hung_trellis_call_is_cancelled_at_the_deadline() -> None:
+    """TRELLIS_TIMEOUT_S used to be declared and never applied.
+
+    `client.predict` blocks with no timeout, so one stalled request held the only
+    worker forever while /healthz stayed green and the whole queue stopped.
+    """
+    job = _HungJob()
+    client = _FakeClient(job)
+
+    started = time.monotonic()
+    with pytest.raises(trellis.TrellisError, match="cancelled"):
+        trellis._call(client, time.monotonic() + 0.3, "/image_to_3d")
+    elapsed = time.monotonic() - started
+
+    assert 0.25 <= elapsed < 2, f"should give up at the deadline, took {elapsed:.2f}s"
+    assert job.cancelled, "the stalled request must be cancelled, not abandoned running"
+
+
+def test_a_spent_deadline_refuses_to_start_the_next_call() -> None:
+    """The deadline is per reconstruction, not per call: four calls share one
+    budget, so a call must not begin once the budget is gone."""
+    client = _FakeClient(_HungJob())
+    with pytest.raises(trellis.TrellisError, match="not started"):
+        trellis._call(client, time.monotonic() - 1, "/extract_glb")
+    assert client.submitted == [], "nothing may be sent to the GPU after the budget is spent"
+
+
+def test_a_failing_call_surfaces_as_a_trellis_error() -> None:
+    class _Broken:
+        def result(self, timeout=None):
+            raise ValueError("CUDA out of memory")
+
+        def cancel(self) -> None:  # pragma: no cover - not reached
+            pass
+
+    with pytest.raises(trellis.TrellisError, match="CUDA out of memory"):
+        trellis._call(_FakeClient(_Broken()), time.monotonic() + 5, "/image_to_3d")
+
+
+@pytest.fixture()
+def service(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import main
+
+    return main, TestClient(main.app), monkeypatch
+
+
+def test_liveness_never_touches_trellis(service) -> None:
+    """Liveness restarted the pod — and lost its in-memory queue — whenever
+    TRELLIS was slow, because the handler probed TRELLIS inline behind a 1s
+    kubelet timeout. /livez must answer without consulting it at all."""
+    main, client, monkeypatch = service
+
+    def _must_not_be_called() -> bool:
+        raise AssertionError("a probe handler called trellis.reachable() inline")
+
+    monkeypatch.setattr(main.trellis, "reachable", _must_not_be_called)
+
+    started = time.monotonic()
+    assert client.get("/livez").json() == {"status": "ok"}
+    body = client.get("/healthz").json()
+    elapsed = time.monotonic() - started
+
+    assert body["status"] == "ok", "an unreachable TRELLIS must not fail readiness"
+    assert elapsed < 0.5, f"both probes are served from memory; took {elapsed:.2f}s"
+
+
+def test_healthz_reports_the_background_reading(service) -> None:
+    main, client, monkeypatch = service
+    monkeypatch.setitem(main._trellis, "reachable", True)
+    monkeypatch.setitem(main._trellis, "checked_at", time.time() - 4)
+
+    body = client.get("/healthz").json()
+    assert body["trellis_reachable"] is True
+    assert 3 <= body["trellis_checked_age_s"] <= 6, "staleness is reported, not hidden"
+
+
+def test_the_reachability_probe_runs_in_the_background() -> None:
+    from app import main  # noqa: F401
+
+    assert any(t.name == "trellis-probe" and t.daemon for t in threading.enumerate())

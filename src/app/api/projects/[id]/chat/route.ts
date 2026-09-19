@@ -1,14 +1,53 @@
 import { NextResponse } from "next/server";
-import { generateDesign } from "@/lib/design";
+import { generateDesign, resolveModel } from "@/lib/design";
 import { renderScad } from "@/lib/openscad";
 import {
   addGeneration,
   addMessage,
+  getGeneration,
   getLatestGeneration,
   getMessages,
   getProject,
+  setProjectBrief,
   touchProject,
 } from "@/lib/queries";
+import { reviewWithinBudget } from "@/lib/enrich";
+import { withRefinement } from "@/lib/brief";
+
+export const runtime = "nodejs";
+
+/**
+ * Previous-turn feedback for the model: a compile error if the last script failed,
+ * otherwise a visual-QA finding if the render compiled but did not look right.
+ */
+function previousFeedback(generation: ReturnType<typeof getLatestGeneration>) {
+  if (!generation) return { previousScad: null, previousError: null, previousReview: null };
+  if (generation.error) {
+    return {
+      previousScad: generation.scad_code,
+      previousError: generation.error,
+      previousReview: null,
+    };
+  }
+  // review_matches is null when unreviewed, 0 when the VLM saw a mismatch.
+  if (generation.review_matches === 0 && generation.review_json) {
+    try {
+      const review = JSON.parse(generation.review_json) as {
+        observations: string;
+        problems: string[];
+      };
+      const problems = review.problems.map((p) => `- ${p}`).join("\n");
+      return {
+        previousScad: generation.scad_code,
+        previousError: null,
+        previousReview: `${review.observations}${problems ? `\n\nProblems:\n${problems}` : ""}`,
+      };
+    } catch {
+      // A malformed stored review is not worth failing the turn over.
+    }
+  }
+  return { previousScad: generation.scad_code, previousError: null, previousReview: null };
+}
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -28,12 +67,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   addMessage(id, "user", userText);
 
+  // A project may have been created against a model this deployment cannot serve
+  // (a key was removed), so fall back rather than 502.
+  const { model, fellBackFrom } = resolveModel(project.model);
+
   let result;
   try {
-    result = await generateDesign(project.model, history, userText, {
-      previousScad: previousGeneration?.scad_code ?? null,
-      previousError: previousGeneration?.error ?? null,
-    });
+    result = await generateDesign(model, history, userText, previousFeedback(previousGeneration));
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to reach the design model.";
     return NextResponse.json({ error: message }, { status: 502 });
@@ -42,6 +82,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const assistantMessage = addMessage(id, "assistant", result.assistantText);
 
   let generation = null;
+  let review = null;
+  let reviewPending = false;
   if (result.scadCode) {
     const generationId = crypto.randomUUID();
     const rendered = renderScad(generationId, result.scadCode);
@@ -53,9 +95,32 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       rendered.error,
       generationId
     );
+
+    // The turn produced a new version, so the refinement is now part of what the
+    // group is for. Only on a version: a question ("how thick is the wall?") gets
+    // a text answer and changes nothing about the brief. This also gives a brief
+    // to a project that never had one.
+    const brief = withRefinement(project.brief, userText);
+    if (brief !== project.brief) setProjectBrief(id, brief);
+
+    if (rendered.stlOk && rendered.thumbnailOk) {
+      // Judged against the WHOLE brief, not this message. "Make the hole larger"
+      // names neither the object nor its other features, and the judge never sees
+      // the thread — on the fragment alone it can pass a render of the wrong part.
+      ({ pending: reviewPending } = await reviewWithinBudget(generationId, brief));
+      generation = getGeneration(generationId) ?? generation;
+      review = generation.review_json ? JSON.parse(generation.review_json) : null;
+    }
   }
 
   touchProject(id);
 
-  return NextResponse.json({ assistantMessage, generation });
+  return NextResponse.json({
+    assistantMessage,
+    generation,
+    review,
+    reviewPending,
+    modelUsed: model,
+    modelFellBackFrom: fellBackFrom,
+  });
 }
