@@ -1,0 +1,76 @@
+# Availability rules use kube-state-metrics and the pods' existing health
+# probes. The application endpoints return JSON rather than Prometheus text, so
+# they are not scraped with a ServiceMonitor.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: stlhub
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: stlhub
+    app.kubernetes.io/managed-by: stlhub-repo
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: stlhub.availability
+      interval: 30s
+      rules:
+        - alert: StlhubUnavailable
+          expr: kube_deployment_status_replicas_available{namespace="stlhub",deployment="stlhub"} < 1 or absent(kube_deployment_status_replicas_available{namespace="stlhub",deployment="stlhub"})
+          for: 5m
+          labels:
+            severity: warning
+            service: stlhub
+          annotations:
+            summary: "STL.Hub is unavailable"
+            description: "The web application has no available replica. Its readiness probe checks SQLite and OpenSCAD locally."
+
+        - alert: StlhubMeshUnavailable
+          expr: kube_deployment_status_replicas_available{namespace="stlhub",deployment="stlhub-mesh"} < 1 or absent(kube_deployment_status_replicas_available{namespace="stlhub",deployment="stlhub-mesh"})
+          for: 5m
+          labels:
+            severity: warning
+            service: stlhub
+          annotations:
+            summary: "STL.Hub mesh service is unavailable"
+            description: "The mesh-conditioning service has no available replica; image-to-3D jobs cannot progress."
+
+        - alert: StlhubContainerRestarts
+          expr: sum(increase(kube_pod_container_status_restarts_total{namespace="stlhub"}[15m])) > 3
+          for: 5m
+          labels:
+            severity: warning
+            service: stlhub
+          annotations:
+            summary: "STL.Hub containers are repeatedly restarting"
+            description: "More than three STL.Hub container restarts occurred within 15 minutes."
+
+        - alert: StlhubDataVolumeUnavailable
+          expr: kube_persistentvolumeclaim_status_phase{namespace="stlhub",persistentvolumeclaim="stlhub-data",phase="Bound"} != 1 or absent(kube_persistentvolumeclaim_status_phase{namespace="stlhub",persistentvolumeclaim="stlhub-data",phase="Bound"})
+          for: 5m
+          labels:
+            severity: critical
+            service: stlhub
+          annotations:
+            summary: "STL.Hub data volume is unavailable"
+            description: "The persistent volume containing SQLite and generated model history is not Bound."
+
+        - alert: StlhubBackupOverdue
+          expr: time() - max(kube_job_status_completion_time{namespace="stlhub",job_name=~"stlhub-backup-.*"}) > 93600 or absent(max(kube_job_status_completion_time{namespace="stlhub",job_name=~"stlhub-backup-.*"}))
+          for: 30m
+          labels:
+            severity: warning
+            service: stlhub
+          annotations:
+            summary: "STL.Hub has no verified backup in the last 26 hours"
+            description: "The scheduled backup of SQLite and generated model files has not completed recently."
+
+        - alert: StlhubBackupFailed
+          expr: kube_job_status_failed{namespace="stlhub",job_name=~"stlhub-backup-.*"} > 0 and on(namespace,job_name) (time() - kube_job_created{namespace="stlhub",job_name=~"stlhub-backup-.*"} < 3600)
+          for: 5m
+          labels:
+            severity: warning
+            service: stlhub
+          annotations:
+            summary: "The latest STL.Hub backup job failed"
+            description: "Inspect the recent stlhub-backup Job and the NFS destination on standpunkt."

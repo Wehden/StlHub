@@ -1,0 +1,190 @@
+# STL.Hub web app.
+#
+# One replica with a Recreate rollout, deliberately: state is SQLite on a
+# ReadWriteOnce volume, and the TRELLIS job watcher is in-process. Two replicas
+# would mean two writers on one WAL and two watchers polling the same jobs.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: stlhub
+  labels:
+    app.kubernetes.io/name: stlhub
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: stlhub-data
+  namespace: stlhub
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      # app.db plus every generation's .scad/.stl/.png. TRELLIS meshes are the
+      # bulk: a 200k-face binary STL is ~10MB.
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stlhub
+  namespace: stlhub
+  labels:
+    app.kubernetes.io/name: stlhub
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: stlhub
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: stlhub
+    spec:
+      automountServiceAccountToken: false
+      # PLACEMENT IS A DEFAULT, NOT A REQUIREMENT. The cluster owner may move this
+      # to any amd64 node with spare CPU; the workload needs no GPU.
+      #
+      # What it DOES require is that the node stay the same one once chosen:
+      # local-path binds the PVC to the disk of whichever node first schedules
+      # the pod, so changing the hostname below after first deploy orphans the
+      # data and needs a volume migration, not just an edit.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/arch
+                    operator: In
+                    values: ["amd64"]
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: ["pragmatic"]
+      securityContext:
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: app
+          image: laminarflow:30500/stlhub/app@sha256:64c1c9d0c25c470c8981e894c022c39da1c84dbe0b07c0063db83ea4b2bc7f19
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: STORAGE_ROOT
+              value: /data
+            # Local text model. NOT the qwen pool: gpt-oss:20B exists only in
+            # laminarflow's model store, and the pool round-robins over four
+            # members of which only one has it. Same reason vision bypasses the
+            # pool — see docs/cluster-integration.md.
+            #
+            # Tradeoff accepted deliberately: gpt-oss:20B occupies ~14.5GB of
+            # laminarflow's ~16GB card and laminarflow is also a pool member, so
+            # pool traffic for qwen2.5:7b will evict it and back. Measured
+            # 2026-09-17: gpt-oss writes correct OpenSCAD (proper two-child
+            # difference) where qwen2.5:7b emitted a no-op, at 8.6s warm.
+            - name: OLLAMA_BASE_URL
+              value: http://ollama-laminarflow.ollama.svc.cluster.local:11434/v1
+            - name: OLLAMA_MODEL
+              value: gpt-oss:20B
+            # Vision: NOT the pool. The pool's AMD member carries only
+            # qwen2.5:7b, so vision through it 404s about one call in four.
+            # GPU first, then the two CPU fallbacks.
+            - name: VLM_MODEL
+              value: qwen2.5vl:7b
+            - name: VLM_ENDPOINTS
+              value: http://eisbox.localdomain:11434,http://eisbox.localdomain:11435,http://laminarflow.localdomain:11436
+            - name: MESH_SERVICE_URL
+              value: http://stlhub-mesh.stlhub.svc.cluster.local:8000
+            - name: OPENROUTER_MODEL
+              value: anthropic/claude-sonnet-5
+            # Default model for new projects. Explicit here so it can be changed
+            # without rebuilding the image. qwen2.5:7b stays the automatic
+            # per-request fallback whenever the key is missing.
+            - name: DEFAULT_MODEL_CHOICE
+              value: openrouter
+            # Draws the reference image for the text -> image -> TRELLIS path.
+            # Must be an OpenRouter slug whose output modalities include "image".
+            - name: IMAGEGEN_MODEL
+              value: google/gemini-3-pro-image
+            # Optional: without it the OpenRouter choice reports unavailable and
+            # the app still serves everything from the cluster.
+            - name: STL_HUB_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: stlhub-openrouter
+                  key: api-key
+                  optional: true
+            - name: OPENAI_MODEL
+              value: gpt-5.2
+            # Second frontier route, straight to OpenAI. Also optional: without it
+            # the "Frontier (OpenAI direct)" choice reports unavailable.
+            - name: OPENAI_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: stlhub-openai
+                  key: api-key
+                  optional: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              # OpenSCAD renders are the spiky part; two cores is enough for the
+              # serial compile-then-preview path.
+              cpu: "2"
+              memory: 2Gi
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 10001
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            # Xvfb's lock/socket, and OpenSCAD's scratch files.
+            - name: tmp
+              mountPath: /tmp
+            # Next writes its runtime cache here even when every route is dynamic.
+            - name: next-cache
+              mountPath: /app/.next/cache
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: stlhub-data
+        - name: tmp
+          emptyDir: {}
+        - name: next-cache
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stlhub
+  namespace: stlhub
+  labels:
+    app.kubernetes.io/name: stlhub
+spec:
+  selector:
+    app.kubernetes.io/name: stlhub
+  ports:
+    - name: web
+      port: 80
+      targetPort: http

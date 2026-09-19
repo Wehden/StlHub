@@ -1,0 +1,10 @@
+# Build context hygiene: never ship local data or host-built artifacts.
+node_modules
+.next
+storage
+.git
+.env*
+npm-debug.log*
+docs
+mesh
+README.md

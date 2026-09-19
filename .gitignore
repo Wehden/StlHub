@@ -47,3 +47,7 @@ next-env.d.ts
 
 # App-generated STL/OpenSCAD storage
 /storage/
+
+# Python bytecode from the mesh service
+__pycache__/
+*.py[cod]

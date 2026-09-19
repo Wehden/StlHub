@@ -1,0 +1,133 @@
+# stlhub-mesh: TRELLIS image-to-3D driver + mesh conditioning ladder.
+#
+# Separate from the app on purpose:
+#   - the repair stack is Python (trimesh/pymeshfix/manifold3d);
+#   - the GPL mender runs as a child process, never linked into MIT product code;
+#   - TRELLIS is one GPU on thorzero and must be driven one job at a time.
+#
+# ONE replica, and the in-process queue is strictly serial. Scaling this out does
+# not add throughput — there is still a single Jetson behind it — and it would
+# break the per-session state TRELLIS holds between /image_to_3d and /extract_glb.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stlhub-mesh
+  namespace: stlhub
+  labels:
+    app.kubernetes.io/name: stlhub-mesh
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: stlhub-mesh
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: stlhub-mesh
+    spec:
+      automountServiceAccountToken: false
+      # PLACEMENT IS A DEFAULT, NOT A REQUIREMENT. This pod holds no persistent
+      # volume, so it can be moved freely. What the workload actually needs is an
+      # amd64 node with ~12GiB of memory headroom (the mender's own ceiling is
+      # 8GiB) and ~20GiB of scratch disk for the /work emptyDir. It needs no GPU
+      # of its own — the GPU work happens on whichever node runs TRELLIS.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/arch
+                    operator: In
+                    values: ["amd64"]
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: ["pragmatic"]
+      securityContext:
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: mesh
+          image: laminarflow:30500/stlhub/mesh@sha256:8fdcaae2de2e228aaaf2e06738074786b4f4a82336ad3f1680b0d41a502adec1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: TRELLIS_URL
+              value: http://trellis2.trellis2.svc.cluster.local:7860
+            # A cold Jetson reconstruction is minutes; this bounds one whole job.
+            - name: TRELLIS_TIMEOUT_S
+              value: "1800"
+            - name: LOG_LEVEL
+              value: INFO
+          resources:
+            requests:
+              cpu: 500m
+              memory: 4Gi
+            limits:
+              # Conditioning is largely single-threaded (pymeshfix, trimesh), so
+              # a burst ceiling of 4 is ample and leaves headroom for whatever
+              # else shares the node.
+              cpu: "4"
+              # Must satisfy: limit > MEND_MEMORY_BYTES (4Gi) + parent peak.
+              #
+              # The binding constraint turned out to be the PARENT, not the
+              # mender. trimesh.split() built one Trimesh per component and took
+              # the parent to 15.6Gi on a 2,027-component reconstruction,
+              # OOM-killing this service twice (exit 137, 2026-09-18). Components
+              # are now labelled with scipy and only the largest few
+              # materialised: measured parent peak is under 1Gi on the same mesh.
+              memory: 12Gi
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 10001
+          volumeMounts:
+            # Per-job scratch: reference image, GLB, STL. Everything here is
+            # reconstructable and the service reaps finished jobs itself, so an
+            # emptyDir is right — a restart losing in-flight work is expected
+            # and the app treats a stalled job as failed.
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: 20Gi
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stlhub-mesh
+  namespace: stlhub
+  labels:
+    app.kubernetes.io/name: stlhub-mesh
+spec:
+  # ClusterIP only: nothing outside the namespace should reach the mesh service,
+  # and it has no auth of its own.
+  selector:
+    app.kubernetes.io/name: stlhub-mesh
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
