@@ -1,0 +1,69 @@
+import { NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { openscadVersion } from "@/lib/openscad";
+import { ollamaConfig } from "@/lib/llm";
+import { openRouterConfig } from "@/lib/openrouter";
+import { imageGenConfig } from "@/lib/imagegen";
+import { openAIConfig } from "@/lib/openai";
+import { vlmConfig } from "@/lib/vlm";
+import { meshConfig } from "@/lib/mesh";
+import { modelAvailability } from "@/lib/design";
+import { ensureWatcher } from "@/lib/trellisJob";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+/**
+ * Readiness and liveness for the cluster, and a config dump for debugging.
+ *
+ * Deliberately shallow: it reports what this pod is configured to talk to and
+ * that its own local dependencies (SQLite, OpenSCAD) work. It does NOT probe the
+ * inference endpoints — the cluster already has a functional-prober for that, and
+ * a readiness probe that fails when a shared GPU is busy would restart this pod
+ * for someone else's problem.
+ */
+export async function GET() {
+  // Keep the TRELLIS job watcher alive. It lives in-process, so a pod restart
+  // orphans any in-flight job until something re-attaches — and until then the
+  // job sits at "running" forever, because the deadline check only runs inside
+  // the watcher. The readiness probe hits this route every 10s, which makes it
+  // the one thing guaranteed to be called in a healthy pod.
+  ensureWatcher();
+
+  const checks: Record<string, { ok: boolean; detail: string }> = {};
+
+  try {
+    db.prepare("SELECT 1").get();
+    checks.database = { ok: true, detail: "sqlite reachable" };
+  } catch (err) {
+    checks.database = { ok: false, detail: (err as Error).message };
+  }
+
+  const scad = openscadVersion();
+  checks.openscad = scad
+    ? { ok: true, detail: scad.split("\n")[0] }
+    : { ok: false, detail: "openscad binary not runnable" };
+
+  const ok = Object.values(checks).every((c) => c.ok);
+
+  return NextResponse.json(
+    {
+      status: ok ? "ok" : "degraded",
+      checks,
+      config: {
+        text: ollamaConfig(),
+        openrouter: openRouterConfig(),
+        openai: openAIConfig(),
+        imagegen: imageGenConfig(),
+        vlm: vlmConfig(),
+        mesh: meshConfig(),
+        models: modelAvailability().map((m) => ({
+          value: m.value,
+          available: m.available,
+          reason: m.unavailableReason,
+        })),
+      },
+    },
+    { status: ok ? 200 : 503 }
+  );
+}
