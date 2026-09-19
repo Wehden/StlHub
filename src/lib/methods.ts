@@ -1,4 +1,4 @@
-import type { BuildMethod } from "./types";
+import type { MethodInfo } from "./types";
 import { isImageGenConfigured } from "./imagegen";
 import { isMeshServiceConfigured } from "./mesh";
 
@@ -9,24 +9,11 @@ import { isMeshServiceConfigured } from "./mesh";
  * you get (an editable script vs a fixed mesh), how long it takes (seconds vs
  * minutes), and whether a design model is even involved. Which model to use is a
  * detail within that.
+ *
+ * MethodInfo lives in ./types, so the client and this builder cannot drift.
  */
 
-export type MethodInfo = {
-  value: BuildMethod;
-  label: string;
-  tagline: string;
-  /** What the user ends up holding. */
-  output: string;
-  speed: string;
-  bestFor: string;
-  /** Does this method use the design-model selector? */
-  usesDesignModel: boolean;
-  /** Does it use the image-model selector? */
-  usesImageModel: boolean;
-  needsUpload: boolean;
-  available: boolean;
-  unavailableReason: string | null;
-};
+export type { MethodInfo };
 
 export function buildMethods(): MethodInfo[] {
   const imageGen = isImageGenConfigured();
@@ -45,6 +32,7 @@ export function buildMethods(): MethodInfo[] {
       needsUpload: false,
       available: true,
       unavailableReason: null,
+      note: null,
     },
     {
       value: "generated-image",
@@ -62,6 +50,7 @@ export function buildMethods(): MethodInfo[] {
         : !mesh
           ? "Needs the mesh service for reconstruction."
           : null,
+      note: null,
     },
     {
       value: "uploaded-image",
@@ -70,11 +59,22 @@ export function buildMethods(): MethodInfo[] {
       output: "A mesh STL, or a script if the shape turns out to be parametric",
       speed: "Minutes — queued on one shared GPU",
       bestFor: "Recreating something you can photograph, or working from a sketch",
-      usesDesignModel: false,
+      // An upload takes one of TWO paths, chosen by the vision model: a shape it
+      // reads as parametric is written as OpenSCAD by the selected design model
+      // (see api/projects/[id]/image), and only the other path goes to TRELLIS.
+      // So the design selector belongs here — without it the user cannot choose
+      // the model that actually writes their script.
+      usesDesignModel: true,
       usesImageModel: false,
       needsUpload: true,
-      available: mesh,
-      unavailableReason: mesh ? null : "Needs the mesh service for reconstruction.",
+      // Reconstruction needs the mesh service; reading an image into a
+      // parametric brief does not, and .env.local.example promises that path
+      // keeps working without it. Disabling the whole method broke that promise.
+      available: true,
+      unavailableReason: null,
+      note: mesh
+        ? "The design model is used only if the image reads as a parametric shape — a reconstruction ignores it."
+        : "Without the mesh service, only images that read as parametric shapes can be built; anything organic will be refused.",
     },
   ];
 }
