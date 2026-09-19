@@ -493,8 +493,17 @@ def rung_voxel_remesh(mesh: trimesh.Trimesh, target_max_mm: float) -> tuple[trim
     try:
         remeshed = mesh.voxelized(pitch=pitch).fill().marching_cubes
         remeshed.merge_vertices()
-        remeshed.apply_scale(pitch)
-        # marching_cubes works in voxel index space; put it back where it was.
+        # Which space did that come back in? Measured 2026-09-19 on the pinned
+        # trimesh 5.0.0: INDEX space — a 60x40x20mm box returns 171x114x57 with
+        # its corner at -0.5 — so it needs scaling by the pitch. A review claimed
+        # the opposite, and a future trimesh may well apply the grid transform
+        # itself, at which point scaling again would shrink a 60mm part to 21mm.
+        # So test the assumption instead of trusting it: whichever reading lands
+        # nearer the input's size is the space we are in.
+        raw_longest = float(max(remeshed.extents))
+        if abs(raw_longest * pitch - longest) < abs(raw_longest - longest):
+            remeshed.apply_scale(pitch)
+        # Either way the origin is the grid's, not the part's; put it back.
         remeshed.apply_translation(mesh.bounds[0] - remeshed.bounds[0])
     except Exception as exc:  # scikit-image missing, or a grid too large to fill
         return mesh, Rung("voxel remesh", "failed", str(exc)[:160])

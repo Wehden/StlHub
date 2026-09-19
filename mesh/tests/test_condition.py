@@ -179,6 +179,39 @@ def test_voxel_remesh_closes_an_unmendable_mesh() -> None:
     )
 
 
+def test_voxel_remesh_preserves_size_and_position() -> None:
+    """The remesh comes back the size and place it went in.
+
+    trimesh's marching cubes returns voxel INDEX space on the pinned 5.0.0
+    (measured: a 60x40x20mm box comes back 171x114x57 at -0.5), so the rung
+    scales by the pitch. Get that wrong in either direction — skip it, or apply
+    it on top of a trimesh that already did — and a 60mm part ships at 21mm or
+    at 10 metres. The torn-sphere test above cannot catch this: it skips when the
+    rung refuses, before any dimension is looked at.
+
+    A thick open box, placed off-origin: open so the rung runs, solid enough that
+    filling it cannot fragment.
+    """
+    box = trimesh.creation.box(extents=(60, 40, 20))
+    box.apply_translation([100, 200, 300])
+    box.update_faces(np.array([i for i in range(len(box.faces)) if i not in (0, 1)]))
+    assert not box.is_watertight
+
+    remeshed, rung = rung_voxel_remesh(box, target_max_mm=60)
+    if rung.result == "failed":
+        pytest.skip(f"voxel rung unavailable: {rung.detail}")
+    assert rung.result == "applied", rung.detail
+
+    pitch = 60 / 170
+    # Voxelising dilates by up to a cell per side; nothing more is acceptable.
+    assert np.allclose(remeshed.extents, box.extents, atol=2 * pitch), (
+        f"remesh changed the part's size: {remeshed.extents} from {box.extents}"
+    )
+    assert np.allclose(remeshed.bounds[0], box.bounds[0], atol=2 * pitch), (
+        "remesh moved the part"
+    )
+
+
 def test_voxel_remesh_leaves_a_watertight_mesh_alone() -> None:
     """A mesh that is already closed is never rebuilt — it would only lose edges."""
     box = trimesh.creation.box(extents=(20, 20, 20))
