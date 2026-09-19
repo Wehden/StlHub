@@ -1,0 +1,127 @@
+/**
+ * Client for the stlhub-mesh service: TRELLIS image-to-3D plus mesh conditioning.
+ *
+ * Why a separate service rather than in-process work:
+ *
+ *  - TRELLIS runs on thorzero with ONE GPU and ONE replica, and a generation takes
+ *    minutes. Requests must be queued and serialised, never handled inline.
+ *  - The repair ladder is Python (trimesh, pymeshfix, manifold3d) and is modelled
+ *    on ~/projects/CFDPlayground/app/condition, which is already measured against
+ *    real TRELLIS2 hulls.
+ *  - CFDPlayground's REQ-POL-001 keeps MIT-clean product code away from GPL mesh
+ *    tools, invoking them only across a process boundary. STL.Hub is MIT and
+ *    inherits that: the GPL rungs live in the service, never in this app.
+ *
+ * See docs/cluster-integration.md.
+ */
+
+const BASE_URL = (
+  process.env.MESH_SERVICE_URL ?? "http://stlhub-mesh.stlhub.svc.cluster.local:8000"
+).replace(/\/+$/, "");
+const TIMEOUT_MS = Number(process.env.MESH_SERVICE_TIMEOUT_MS ?? 30_000);
+
+export function isMeshServiceConfigured(): boolean {
+  return Boolean(process.env.MESH_SERVICE_URL) || process.env.NODE_ENV === "production";
+}
+
+export type RemoteJobStatus = {
+  job_id: string;
+  status: "queued" | "running" | "done" | "error";
+  stage: string | null;
+  progress: number;
+  error: string | null;
+  report: MeshReport | null;
+};
+
+/** What the conditioning ladder did, surfaced to the user rather than hidden. */
+export type MeshReport = {
+  watertight: boolean;
+  bodies_in: number;
+  bodies_out: number;
+  faces_in: number;
+  faces_out: number;
+  volume_drift_pct: number | null;
+  rungs: { name: string; result: string; detail?: string }[];
+  refused: string | null;
+};
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(`${BASE_URL}${path}`, { ...init, signal: controller.signal });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      throw new Error(`Mesh service ${path} failed (${res.status}): ${body.slice(0, 300)}`);
+    }
+    return (await res.json()) as T;
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(`Mesh service ${path} timed out after ${TIMEOUT_MS}ms.`);
+    }
+    throw new Error(`Failed to reach the mesh service: ${(err as Error).message}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export type TrellisOptions = {
+  seed?: number;
+  resolution?: "512" | "1024" | "1536";
+  /** Passed through to /extract_glb; lower means a lighter mesh to repair. */
+  decimationTarget?: number;
+};
+
+/** Hands the image off and returns immediately with the service's job id. */
+export async function submitTrellisJob(
+  image: Uint8Array,
+  filename: string,
+  options: TrellisOptions = {}
+): Promise<{ job_id: string }> {
+  const form = new FormData();
+  form.append("image", new Blob([image as BlobPart]), filename);
+  if (options.seed !== undefined) form.append("seed", String(options.seed));
+  if (options.resolution) form.append("resolution", options.resolution);
+  if (options.decimationTarget !== undefined) {
+    form.append("decimation_target", String(options.decimationTarget));
+  }
+  return request<{ job_id: string }>("/jobs", { method: "POST", body: form });
+}
+
+export async function getRemoteJob(remoteJobId: string): Promise<RemoteJobStatus> {
+  return request<RemoteJobStatus>(`/jobs/${encodeURIComponent(remoteJobId)}`);
+}
+
+/** The conditioned, printable STL. Only valid once the job reports `done`. */
+export async function fetchJobStl(remoteJobId: string): Promise<Buffer> {
+  const controller = new AbortController();
+  // Mesh transfers are larger than the JSON calls and get their own budget.
+  const timer = setTimeout(() => controller.abort(), Math.max(TIMEOUT_MS, 120_000));
+  try {
+    const res = await fetch(`${BASE_URL}/jobs/${encodeURIComponent(remoteJobId)}/stl`, {
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Mesh service returned ${res.status} fetching the STL.`);
+    }
+    return Buffer.from(await res.arrayBuffer());
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function meshServiceHealth(): Promise<{ ok: boolean; detail: string }> {
+  try {
+    const health = await request<{ status: string; trellis_reachable: boolean }>("/healthz");
+    return {
+      ok: health.status === "ok",
+      detail: health.trellis_reachable ? "TRELLIS reachable" : "TRELLIS unreachable",
+    };
+  } catch (err) {
+    return { ok: false, detail: (err as Error).message };
+  }
+}
+
+export function meshConfig() {
+  return { baseUrl: BASE_URL, timeoutMs: TIMEOUT_MS };
+}

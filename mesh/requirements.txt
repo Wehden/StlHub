@@ -1,0 +1,39 @@
+# Service surface
+fastapi>=0.115
+uvicorn[standard]>=0.32
+python-multipart>=0.0.9
+
+# TRELLIS is a Gradio app; the client handles its session/upload/queue protocol,
+# which is far more fragile to hand-roll than it looks.
+gradio-client>=1.5
+
+# Mesh stack. The trimesh pin is EXACT and inherited from CFDPlayground: its
+# handling of the winding flip from a negative-determinant transform is
+# undocumented and was measured, not assumed. Re-measure before moving it.
+trimesh==5.0.0
+numpy>=2.0
+# trimesh's split/fix_normals/repair paths need scipy's connected components;
+# its absence silently disables them.
+scipy>=1.11
+# trimesh's spatial proximity backend, used by the drift guards.
+rtree>=1.4
+# REQUIRED, not optional: trimesh.split() calls fill_holes() internally, which
+# imports networkx. Without it, splitting ANY mesh with open edges raises
+# ModuleNotFoundError — and open edges are precisely the TRELLIS case. Measured
+# 2026-09-17 against trimesh 5.0.0.
+networkx>=3.0
+# REQUIRED for GLB: trimesh imports PIL to handle the textures TRELLIS bakes in.
+# Without it every mend fails with ModuleNotFoundError and nothing is repaired —
+# observed on the live cluster 2026-09-18, 2063 bodies, 2063 failures.
+Pillow>=10.0
+# Marching cubes for the voxel-remesh rung, via trimesh. BSD-3, so it links in
+# process — no GPL boundary needed. Without it that rung reports "failed" and a
+# fragmented reconstruction stays open.
+scikit-image>=0.22
+# Apache-2.0, so it may link in process where the GPL mesh tools may not.
+manifold3d>=3.5.2
+# GPL (MeshFix). Invoked ONLY as a child process from app/mend_child.py, never
+# imported by the service — see that module's docstring and REQ-POL-001.
+# Floor is 0.18: repair() dropped its `verbose` kwarg there and exposes
+# points/faces. Verified against 0.18.1 on 2026-09-17.
+pymeshfix>=0.18
