@@ -129,6 +129,8 @@ jobs:
       - name: Choose an output directory
         run: echo "CI_OUTPUT=$RUNNER_TEMP/stlhub-int-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - name: Dispatch integration checks
+        # Single quotes: $MESH_CI_VENV must expand in the WORKER, where the image
+        # sets it — on the runner it is unset and would expand to nothing.
         run: |
           python3 scripts/ci/dispatch.py \
             --name "$POD_NAME" \
@@ -137,7 +139,7 @@ jobs:
             --node standpunkt \
             --source "$GITHUB_WORKSPACE" \
             --output "$CI_OUTPUT" \
-            --step "integration=\"$MESH_CI_VENV/bin/python\" scripts/ci/integration_checks.py"
+            --step 'integration="$MESH_CI_VENV/bin/python" scripts/ci/integration_checks.py'
       - name: Confirm the worker pod is gone
         if: always()
         timeout-minutes: 3
