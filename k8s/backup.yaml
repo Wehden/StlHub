@@ -93,7 +93,15 @@ data:
 
     BACKUP_STAGE="${stage}" node <<'NODE'
     // Make the archive internally consistent: every file the snapshot database
-    // references is present in it, or is named in reconcile.json as gone.
+    // references is COPIED AFTER that snapshot, or named in reconcile.json.
+    //
+    // Existence in the stage is not enough. renderScad and startTrellisJob write
+    // straight to the final path, so a file being written while `cp -a` walked
+    // past it lands in the stage truncated, and the snapshot taken afterwards
+    // references the finished artifact. tar and sha256sum would then both pass
+    // on an archive holding a corrupt STL. So every referenced artifact is
+    // recopied here rather than trusted — roughly 38MB today, against a 20GiB
+    // volume, which is a cheap price for not silently archiving a broken STL.
     const fs = require("fs");
     const path = require("path");
     const Database = require("better-sqlite3");
@@ -112,31 +120,72 @@ data:
     }
     db.close();
 
-    let recovered = 0;
-    const missing = [];
-    for (const [directory, name] of wanted) {
-      const staged = path.join(stage, directory, name);
-      if (fs.existsSync(staged)) continue;
-      const live = path.join("/data", directory, name);
-      if (fs.existsSync(live)) {
-        // Written after the copy had passed this directory.
+    /**
+     * Copy, then check the source did not change across the copy, and retry if
+     * it did.
+     *
+     * What actually makes a referenced artifact safe to copy is ordering:
+     * renderScad and advance() finish writing before the row that references
+     * them is inserted, so by snapshot time the file is complete. The one
+     * exception is a job's reference image, which startTrellisJob writes AFTER
+     * creating the row.
+     *
+     * This is the backstop for that exception, and it is best-effort, not a
+     * proof: a writer that pauses between appends can still be caught mid-file
+     * by a copy that sees identical stats either side (measured — a writer
+     * yielding 1ms between 200KB appends slipped through). It catches a source
+     * under continuous write, which is the shape of the case it guards.
+     */
+    function copyStable(live, staged) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const before = fs.statSync(live);
         fs.mkdirSync(path.dirname(staged), {recursive: true});
         fs.copyFileSync(live, staged);
-        recovered += 1;
+        const after = fs.statSync(live);
+        if (
+          before.size === after.size &&
+          before.mtimeMs === after.mtimeMs &&
+          fs.statSync(staged).size === after.size
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    let refreshed = 0;
+    let recovered = 0;
+    const missing = [];
+    const unstable = [];
+    for (const [directory, name] of wanted) {
+      const staged = path.join(stage, directory, name);
+      const live = path.join("/data", directory, name);
+      const hadStaged = fs.existsSync(staged);
+
+      if (!fs.existsSync(live)) {
+        // Deleted since the copy. The staged copy, if any, is all there is.
+        if (!hadStaged) missing.push(directory + "/" + name);
+        continue;
+      }
+      if (copyStable(live, staged)) {
+        if (hadStaged) refreshed += 1;
+        else recovered += 1;
       } else {
-        // Deleted in the window between the copy and the snapshot.
-        missing.push(directory + "/" + name);
+        // Written continuously across three attempts. Keep what we have and say so.
+        unstable.push(directory + "/" + name);
       }
     }
 
     fs.writeFileSync(
       path.join(stage, "reconcile.json"),
-      JSON.stringify({checked: wanted.length, recovered, missing}, null, 2) + "\n"
+      JSON.stringify({checked: wanted.length, refreshed, recovered, missing, unstable}, null, 2) + "\n"
     );
     console.log(
       "reconcile: checked=" + wanted.length +
+      " refreshed=" + refreshed +
       " recovered=" + recovered +
-      " missing=" + missing.length
+      " missing=" + missing.length +
+      " unstable=" + unstable.length
     );
     NODE
 
