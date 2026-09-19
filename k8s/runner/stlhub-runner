@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Register once, then run. Registration state and _work live on the PVC so a pod
-# restart does not re-register and leave a dead runner behind in GitHub.
+# Register once, build a kubeconfig from the projected service-account token,
+# then run. Registration state and _work live on the PVC so a pod restart
+# re-attaches instead of leaving a dead runner in GitHub.
 set -euo pipefail
 
 [[ ${STLHUB_CI_NODE_NAME:-} == standpunkt ]] || {
@@ -8,17 +9,44 @@ set -euo pipefail
   exit 1
 }
 
-# Refresh the pinned runner binaries onto the volume while preserving the
-# registration files and work directory already there.
+# Refresh the pinned runner binaries onto the volume, preserving registration.
 cp -a --no-preserve=ownership /home/runner/. /runner/
 cd /runner
 
+: "${KUBERNETES_SERVICE_HOST:?}" "${KUBERNETES_SERVICE_PORT:?}"
+account=/var/run/secrets/kubernetes.io/serviceaccount
+for file in "$account/ca.crt" "$account/token"; do
+  [[ -r $file ]] || { echo "Missing projected service-account file: $file" >&2; exit 1; }
+done
+
+# Point at the token FILE, not its contents, so kubelet rotation keeps working.
+export KUBECONFIG=/runner/kubeconfig
+umask 077
+python3 - <<'PYTHON'
+import json, os
+host = os.environ['KUBERNETES_SERVICE_HOST']
+if ':' in host:            # IPv6 literal
+    host = f'[{host}]'
+account = '/var/run/secrets/kubernetes.io/serviceaccount'
+config = {
+    'apiVersion': 'v1', 'kind': 'Config',
+    'clusters': [{'name': 'cluster', 'cluster': {
+        'server': f"https://{host}:{os.environ['KUBERNETES_SERVICE_PORT']}",
+        'certificate-authority': account + '/ca.crt'}}],
+    'users': [{'name': 'dispatcher', 'user': {'tokenFile': account + '/token'}}],
+    'contexts': [{'name': 'ci', 'context': {
+        'cluster': 'cluster', 'user': 'dispatcher', 'namespace': 'stlhub-ci'}}],
+    'current-context': 'ci',
+}
+with open(os.environ['KUBECONFIG'], 'w') as handle:
+    json.dump(config, handle)
+os.chmod(os.environ['KUBECONFIG'], 0o600)
+PYTHON
+
 if [[ ! -f .runner ]]; then
   token=${RUNNER_REGISTRATION_TOKEN:-}
-  # Trailing newline/CR survives kubectl create secret --from-literal easily.
   while [[ $token == *$'\r' || $token == *$'\n' ]]; do token=${token%?}; done
   : "${token:?Supply a short-lived repository registration token for first start}"
-
   ./config.sh --unattended \
     --url https://github.com/Wehden/STL.Hub \
     --token "$token" \

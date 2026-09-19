@@ -51,8 +51,9 @@ spec:
       nodeSelector:
         kubernetes.io/hostname: standpunkt
         kubernetes.io/arch: amd64
-      # No API access needed; this runner dispatches nothing.
-      automountServiceAccountToken: false
+      # Dispatches worker pods; RBAC in k8s/runner/rbac.yaml scopes it to that.
+      serviceAccountName: dispatcher
+      automountServiceAccountToken: true
       # Give an in-flight job time to finish before the pod goes.
       terminationGracePeriodSeconds: 120
       securityContext:
@@ -60,7 +61,7 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: volume-owner
-          image: laminarflow:30500/stlhub/actions-runner@sha256:e3fe42fe80d19e7d71266513fecb8b9939fc005cd90acbad17483a5badba192e
+          image: laminarflow:30500/stlhub/actions-runner@sha256:284338b35fb3ebca6c0a6acb7ac83995e55df2bdaacec5d42dbb73d7aee7f51a
           command: [chown, '1001:1001', /runner]
           securityContext:
             runAsUser: 0
@@ -73,7 +74,7 @@ spec:
               mountPath: /runner
       containers:
         - name: runner
-          image: laminarflow:30500/stlhub/actions-runner@sha256:e3fe42fe80d19e7d71266513fecb8b9939fc005cd90acbad17483a5badba192e
+          image: laminarflow:30500/stlhub/actions-runner@sha256:284338b35fb3ebca6c0a6acb7ac83995e55df2bdaacec5d42dbb73d7aee7f51a
           securityContext:
             runAsUser: 1001
             runAsGroup: 1001

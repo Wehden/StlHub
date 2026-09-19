@@ -1,0 +1,52 @@
+# Administrator-applied setup for the CI dispatcher. Never applied by a workflow.
+#
+# Mirrors CFDPlayground's tools/ci/runner-rbac.yaml. The runner does not run the
+# checks itself; it creates a short-lived worker pod on standpunkt, collects the
+# result and deletes it. These are the only permissions that needs.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: stlhub-ci
+  labels:
+    app.kubernetes.io/name: stlhub-ci
+    pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dispatcher
+  namespace: stlhub-ci
+# The runner mounts the projected token explicitly; nothing else should get one.
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: dispatcher
+  namespace: stlhub-ci
+rules:
+  # Create the worker, watch it become ready, read its logs, delete it.
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [create, get, list, watch, delete]
+  - apiGroups: ['']
+    resources: [pods/log]
+    verbs: [get, list]
+  # Source is streamed into the worker over exec, as CFD does.
+  - apiGroups: ['']
+    resources: [pods/exec]
+    verbs: [create, get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dispatcher
+  namespace: stlhub-ci
+subjects:
+  - kind: ServiceAccount
+    name: dispatcher
+    namespace: stlhub-ci
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: dispatcher

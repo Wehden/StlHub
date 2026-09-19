@@ -1,22 +1,22 @@
 name: CI
 
-# Lane routing follows CFDPlayground's ci.yml: a hosted job decides whether the
-# self-hosted lane is usable, so forks never reach the LAN runner and the
-# workflow still runs when standpunkt is offline.
+# Follows CFDPlayground's ci.yml: a GitHub-hosted job picks the lane, and the
+# self-hosted lane DISPATCHES the work into a short-lived pod on standpunkt
+# rather than running it in the runner. The runner has no Docker socket, so
+# `container:` jobs cannot start; dispatching is also how CFD handles that.
 #
-# The local lane runs inside a prebuilt CI image rather than installing a
-# toolchain per run: Node, Python 3.12 and the whole mesh dependency set are
-# baked in, with a warm npm cache. Same reason CFDPlayground pins a ci-shadow
-# image with a wheelhouse.
+# Results come back to GitHub as step output plus uploaded logs and a cleanup
+# receipt, so a failure is diagnosable from the Actions tab.
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
       integration:
-        description: Also run integration checks against live cluster endpoints
+        description: Also check live cluster endpoints
         type: boolean
         default: false
 
@@ -28,7 +28,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CI_IMAGE: laminarflow:30500/stlhub/ci@sha256:80b447bec8b3d44a5661ee372987fe36e119154547d7da2dc9b63177ed50ef1e
+  WORKER_IMAGE: laminarflow:30500/stlhub/ci@sha256:80b447bec8b3d44a5661ee372987fe36e119154547d7da2dc9b63177ed50ef1e
+  CI_NAMESPACE: stlhub-ci
 
 jobs:
   route:
@@ -49,45 +50,99 @@ jobs:
               event['pull_request']['head']['repo']['full_name'] == os.environ['GITHUB_REPOSITORY'])
           main_push = kind == 'push' and os.environ['GITHUB_REF'] == 'refs/heads/main'
           dispatch = kind == 'workflow_dispatch'
-          lane = 'local' if os.environ.get('LOCAL_ENABLED') == 'true' and (same_repo_pr or main_push or dispatch) else 'hosted'
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write(f'lane={lane}\n')
+          enabled = os.environ.get('LOCAL_ENABLED') == 'true'
+          lane = 'local' if enabled and (same_repo_pr or main_push or dispatch) else 'hosted'
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as handle:
+              handle.write('lane=' + lane + chr(10))
           PYTHON
 
   local:
-    name: Standpunkt / app + mesh
+    name: Standpunkt / dispatched checks
     needs: route
     if: needs.route.outputs.lane == 'local'
     runs-on: [self-hosted, Linux, X64, stlhub-local, standpunkt]
-    timeout-minutes: 30
-    container:
-      # Everything is preinstalled here; no setup-node / setup-python needed.
-      image: laminarflow:30500/stlhub/ci@sha256:80b447bec8b3d44a5661ee372987fe36e119154547d7da2dc9b63177ed50ef1e
+    timeout-minutes: 40
+    env:
+      KUBECONFIG: /runner/kubeconfig
+      CI_OUTPUT: ${{ runner.temp }}/stlhub-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      POD_NAME: stlhub-ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: App — install, lint, typecheck, build
-        run: bash scripts/ci/app-checks.sh
-      - name: Mesh — conditioning ladder regression tests
-        run: bash scripts/ci/mesh-checks.sh
+
+      - name: Refuse a checkout that is not the event SHA
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}" \
+            || { echo "checkout differs from the event SHA"; exit 1; }
+
+      - name: Dispatch checks to a worker pod on standpunkt
+        run: |
+          python3 scripts/ci/dispatch.py \
+            --name "$POD_NAME" \
+            --namespace "$CI_NAMESPACE" \
+            --image "$WORKER_IMAGE" \
+            --node standpunkt \
+            --source "$GITHUB_WORKSPACE" \
+            --output "$CI_OUTPUT" \
+            --step "app=bash scripts/ci/app-checks.sh" \
+            --step "mesh=bash scripts/ci/mesh-checks.sh"
+
+      - name: Confirm the worker pod is gone
+        if: always()
+        timeout-minutes: 3
+        run: |
+          kubectl -n "$CI_NAMESPACE" get pod "$POD_NAME" >/dev/null 2>&1 \
+            && { echo "worker pod still present after cleanup"; exit 1; } \
+            || echo "worker pod removed"
+
+      - name: Upload logs and cleanup receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standpunkt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.CI_OUTPUT }}
+          if-no-files-found: warn
 
   integration:
     name: Standpunkt / live endpoints
     needs: [route, local]
-    # Opt-in only. These reach the cluster, and the endpoints they touch are
-    # shared with every other tenant.
-    if: needs.route.outputs.lane == 'local' && github.event_name == 'workflow_dispatch' && inputs.integration
+    # Opt-in: these reach endpoints shared with every other cluster tenant.
+    if: needs.route.outputs.lane == 'local' && github.event_name == 'workflow_dispatch' && github.event.inputs.integration == 'true'
     runs-on: [self-hosted, Linux, X64, stlhub-local, standpunkt]
     timeout-minutes: 15
-    container:
-      image: laminarflow:30500/stlhub/ci@sha256:80b447bec8b3d44a5661ee372987fe36e119154547d7da2dc9b63177ed50ef1e
+    env:
+      KUBECONFIG: /runner/kubeconfig
+      CI_OUTPUT: ${{ runner.temp }}/stlhub-int-${{ github.run_id }}-${{ github.run_attempt }}
+      POD_NAME: stlhub-int-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Endpoints — models present and mesh service healthy
-        run: "$MESH_CI_VENV/bin/python" scripts/ci/integration_checks.py
+      - name: Dispatch integration checks
+        run: |
+          python3 scripts/ci/dispatch.py \
+            --name "$POD_NAME" \
+            --namespace "$CI_NAMESPACE" \
+            --image "$WORKER_IMAGE" \
+            --node standpunkt \
+            --source "$GITHUB_WORKSPACE" \
+            --output "$CI_OUTPUT" \
+            --step "integration=\"$MESH_CI_VENV/bin/python\" scripts/ci/integration_checks.py"
+      - name: Confirm the worker pod is gone
+        if: always()
+        timeout-minutes: 3
+        run: |
+          kubectl -n "$CI_NAMESPACE" get pod "$POD_NAME" >/dev/null 2>&1 \
+            && { echo "worker pod still present after cleanup"; exit 1; } \
+            || echo "worker pod removed"
+      - name: Upload logs and cleanup receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standpunkt-integration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.CI_OUTPUT }}
+          if-no-files-found: warn
 
   hosted:
     name: GitHub-hosted / app + mesh

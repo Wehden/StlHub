@@ -1,28 +1,28 @@
 # Self-hosted GitHub Actions runner for STL.Hub, on standpunkt.
 #
-# Modelled on CFDPlayground's runner (tools/ci/runner.yaml + its image), minus the
-# Kubernetes dispatcher: that exists so CFD can run tests inside a pinned Job with
-# a controlled numerical environment. STL.Hub's checks are npm and pytest with no
-# GPU and no cluster access, so they run directly in the runner.
+# This runner DISPATCHES work; it does not do it. Following CFDPlayground's
+# pattern, the job it runs creates a short-lived worker pod from a pinned image,
+# collects the result and deletes it. So this image carries only kubectl and a
+# Python interpreter for the dispatcher — the toolchain lives in the worker
+# image (k8s/ci-image), which is what actually runs the checks.
+#
+# The runner has no Docker socket, so GitHub `container:` jobs cannot work here;
+# dispatching is also how CFD works around that.
 FROM ghcr.io/actions/actions-runner:latest
 
 USER root
 
-# git/curl for checkout; python3-venv for mesh-checks.sh; the three libs are what
-# trimesh and rtree load at import time (same set as the mesh service image).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        git \
-        curl \
-        ca-certificates \
-        python3 \
-        python3-venv \
-        python3-dev \
-        build-essential \
-        libgl1 \
-        libglib2.0-0 \
-        libspatialindex6 \
+        git curl ca-certificates python3 \
     && rm -rf /var/lib/apt/lists/*
+
+# kubectl, pinned to the cluster's minor version (K3s v1.36).
+ARG KUBECTL_VERSION=v1.36.3
+RUN curl -fsSLo /usr/local/bin/kubectl \
+        "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
+    && chmod 0755 /usr/local/bin/kubectl \
+    && kubectl version --client=true --output=yaml >/dev/null
 
 COPY stlhub-runner /usr/local/bin/stlhub-runner
 RUN chmod 0755 /usr/local/bin/stlhub-runner
