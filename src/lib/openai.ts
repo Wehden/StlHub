@@ -1,7 +1,8 @@
 import type { MessageRow } from "./db";
 import {
   SYSTEM_PROMPT,
-  buildUserContent,
+  type ContentPart,
+  buildUserPayload,
   extractScadCode,
   type ChatResult,
   type DesignContext,
@@ -30,7 +31,12 @@ export function openAIConfig() {
   return { baseUrl: BASE_URL, model: MODEL, configured: isOpenAIConfigured() };
 }
 
-type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
+// Content is a string for a plain turn, or OpenAI-style parts when a reference
+// image rides along. Both providers accept the parts form.
+type ChatMessage = {
+  role: "system" | "user" | "assistant";
+  content: string | ContentPart[];
+};
 
 /**
  * One request, with a single retry that swaps the output-length parameter.
@@ -116,7 +122,7 @@ export async function generateDesignWithOpenAI(
   const messages: ChatMessage[] = [
     { role: "system", content: SYSTEM_PROMPT },
     ...history.map((m) => ({ role: m.role, content: m.content })),
-    { role: "user", content: buildUserContent(latestUserMessage, context) },
+    { role: "user", content: buildUserPayload(latestUserMessage, context) },
   ];
 
   const assistantText = await callOpenAI(messages);

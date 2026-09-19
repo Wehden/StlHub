@@ -30,7 +30,49 @@ export type DesignContext = {
   previousReview?: string | null;
   /** Geometry brief read off a user-supplied reference image by the VLM. */
   referenceBrief?: string | null;
+  /**
+   * The reference image itself, for a design model that can see.
+   *
+   * Prefer this to `referenceBrief` wherever the provider supports it. The brief
+   * is a 7B VLM's prose, and prose is a lossy container for a drawing: a
+   * multi-view CAD sheet uploaded on 2026-09-19 came back as "a stand for a
+   * tablet ... includes a charging coil" with every dimension dropped, and the
+   * design model — Claude Sonnet 5, which reads drawings perfectly well — then
+   * invented a part from that paragraph. It never saw the sheet.
+   */
+  referenceImage?: ReferenceImage | null;
 };
+
+export type ReferenceImage = {
+  /** Raw image bytes, base64-encoded. */
+  base64: string;
+  /** e.g. "image/png". */
+  mediaType: string;
+};
+
+/** An OpenAI-style multimodal content part, which OpenRouter also accepts. */
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
+/**
+ * The user turn as provider content: a plain string, or text + image parts when
+ * a reference image is present and the provider can see.
+ *
+ * The image goes AFTER the text so the instruction frames the picture.
+ */
+export function buildUserPayload(
+  latestUserMessage: string,
+  context: DesignContext
+): string | ContentPart[] {
+  const text = buildUserContent(latestUserMessage, context);
+  const image = context.referenceImage;
+  if (!image) return text;
+  return [
+    { type: "text", text },
+    { type: "image_url", image_url: { url: `data:${image.mediaType};base64,${image.base64}` } },
+  ];
+}
 
 export function extractScadCode(text: string): string | null {
   const match =
@@ -48,7 +90,12 @@ export function extractScadCode(text: string): string | null {
 export function buildUserContent(latestUserMessage: string, context: DesignContext): string {
   let content = latestUserMessage;
 
-  if (context.referenceBrief) {
+  if (context.referenceImage) {
+    // The image is attached as a separate part; say so, and do NOT also paste the
+    // VLM's reading. Two descriptions of one picture, one of them wrong about
+    // "threads" and "riats", is worse than the picture alone.
+    content += `\n\n(The user supplied a reference image, attached to this message. Read it yourself: if it is a technical or multi-view drawing, take the dimensions and proportions from it directly and build to those numbers rather than estimating. If it is a photograph, infer plausible dimensions and say which ones you assumed.)`;
+  } else if (context.referenceBrief) {
     content += `\n\n(The user supplied a reference image. A vision model read it as:\n${context.referenceBrief}\n\nBuild the part from this brief. Treat measurements as approximate unless the user gave real dimensions.)`;
   }
 

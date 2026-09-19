@@ -9,20 +9,41 @@ import { MODEL_CHOICES, type ModelChoiceInfo } from "./modelChoices";
 export type { ModelChoice, ChatResult, DesignContext };
 export { DEFAULT_MODEL, MODEL_CHOICES, isModelChoice } from "./modelChoices";
 
+/**
+ * Which choices can be handed the reference image itself.
+ *
+ * The cluster choice runs gpt-oss:20B, which is text-only, so it keeps getting
+ * the VLM's written brief. The frontier choices default to models that read
+ * images natively (anthropic/claude-sonnet-5, gpt-5.2) — and if OPENROUTER_MODEL
+ * is pointed at a text-only slug, the provider ignores the image part rather
+ * than failing, which is why this is a property of the route and not a probe.
+ */
+const CAN_SEE: ReadonlySet<ModelChoice> = new Set<ModelChoice>(["openrouter", "openai"]);
+
+export function canSeeImages(model: ModelChoice): boolean {
+  return CAN_SEE.has(model);
+}
+
 export function generateDesign(
   model: ModelChoice,
   history: MessageRow[],
   latestUserMessage: string,
   context: DesignContext
 ): Promise<ChatResult> {
+  // A blind model must not be told an image is "attached to this message", so
+  // drop it here and let buildUserContent fall back to the written brief.
+  const scoped: DesignContext = canSeeImages(model)
+    ? context
+    : { ...context, referenceImage: null };
+
   switch (model) {
     case "openrouter":
-      return generateDesignWithOpenRouter(history, latestUserMessage, context);
+      return generateDesignWithOpenRouter(history, latestUserMessage, scoped);
     case "openai":
-      return generateDesignWithOpenAI(history, latestUserMessage, context);
+      return generateDesignWithOpenAI(history, latestUserMessage, scoped);
     case "qwen":
     default:
-      return generateDesignWithQwen(history, latestUserMessage, context);
+      return generateDesignWithQwen(history, latestUserMessage, scoped);
   }
 }
 

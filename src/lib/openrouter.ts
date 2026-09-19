@@ -1,7 +1,8 @@
 import type { MessageRow } from "./db";
 import {
   SYSTEM_PROMPT,
-  buildUserContent,
+  type ContentPart,
+  buildUserPayload,
   extractScadCode,
   type ChatResult,
   type DesignContext,
@@ -33,7 +34,12 @@ export function isOpenRouterConfigured(): boolean {
   return Boolean(API_KEY);
 }
 
-type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
+// Content is a string for a plain turn, or OpenAI-style parts when a reference
+// image rides along. Both providers accept the parts form.
+type ChatMessage = {
+  role: "system" | "user" | "assistant";
+  content: string | ContentPart[];
+};
 
 async function callOpenRouter(messages: ChatMessage[]): Promise<string> {
   if (!API_KEY) {
@@ -97,7 +103,7 @@ export async function generateDesignWithOpenRouter(
   const messages: ChatMessage[] = [
     { role: "system", content: SYSTEM_PROMPT },
     ...history.map((m) => ({ role: m.role, content: m.content })),
-    { role: "user", content: buildUserContent(latestUserMessage, context) },
+    { role: "user", content: buildUserPayload(latestUserMessage, context) },
   ];
 
   const assistantText = await callOpenRouter(messages);

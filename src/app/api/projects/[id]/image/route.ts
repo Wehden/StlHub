@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { generateDesign, resolveModel } from "@/lib/design";
+import { canSeeImages, generateDesign, resolveModel } from "@/lib/design";
 import { renderScad } from "@/lib/openscad";
 import { referencePath } from "@/lib/storage";
 import {
@@ -134,11 +134,24 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     );
   }
 
-  // Parametric path: hand the brief to the text model and compile as usual.
+  // Parametric path: hand the image itself to a model that can see it, and the
+  // VLM's written brief to one that cannot.
+  //
+  // This is the whole point on a technical drawing. Measured 2026-09-19: a
+  // multi-view sheet read as "a stand for a tablet ... includes a charging coil"
+  // with every dimension dropped, and Claude Sonnet 5 — which reads drawings
+  // fine — was handed only that paragraph and invented the part. The visual
+  // check caught it, but the pixels should never have been thrown away.
   const { model, fellBackFrom } = resolveModel(project.model);
+  const seeing = canSeeImages(model);
   let result;
   try {
-    result = await generateDesign(model, [], userLabel, { referenceBrief: readingText });
+    result = await generateDesign(model, [], userLabel, {
+      referenceBrief: readingText,
+      referenceImage: seeing
+        ? { base64: Buffer.from(bytes).toString("base64"), mediaType: file.type || "image/png" }
+        : null,
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to reach the design model.";
     return NextResponse.json({ error: message }, { status: 502 });
@@ -179,6 +192,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     reviewPending,
     brief: reading,
     modelUsed: model,
+    modelSawImage: seeing,
     modelFellBackFrom: fellBackFrom,
   });
 }
