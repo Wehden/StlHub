@@ -68,6 +68,10 @@ export default function HomePage() {
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  // An object URL for the chosen file, so the upload is confirmed by sight and
+  // not just by a filename. Held in state and revoked on replace, because a URL
+  // that is never revoked keeps the whole image alive for the tab's lifetime.
+  const [filePreview, setFilePreview] = useState<string | null>(null);
 
   const fetchAll = useCallback(async () => {
     const [p, a] = await Promise.all([
@@ -136,6 +140,16 @@ export default function HomePage() {
         .includes(needle)
     );
   }, [projects, query]);
+
+  /** The single way the chosen file changes, so the preview cannot get out of step. */
+  function chooseFile(next: File | null) {
+    setFilePreview((previous) => {
+      if (previous) URL.revokeObjectURL(previous);
+      return next ? URL.createObjectURL(next) : null;
+    });
+    setFile(next);
+    if (!next && fileRef.current) fileRef.current.value = "";
+  }
 
   // What a method needs before it can start: an upload needs its image (text is
   // optional there), every other method needs text. One rule, used by both the
@@ -251,7 +265,7 @@ export default function HomePage() {
                         // The file input unmounts with the upload method. Left in
                         // state, a hidden file would count as input for a method
                         // that never sends it.
-                        if (!m.needsUpload) setFile(null);
+                        if (!m.needsUpload) chooseFile(null);
                       }}
                       disabled={!m.available}
                       title={m.unavailableReason ?? m.tagline}
@@ -313,24 +327,59 @@ export default function HomePage() {
                 />
 
                 {active?.needsUpload && (
-                  <div className="mb-2 flex items-center gap-2 px-2">
+                  <div className="mb-2 px-2">
                     <input
                       ref={fileRef}
                       type="file"
                       accept="image/*"
                       className="hidden"
-                      onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                      onChange={(e) => chooseFile(e.target.files?.[0] ?? null)}
                     />
-                    <button
-                      type="button"
-                      onClick={() => fileRef.current?.click()}
-                      className="rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs text-neutral-300 hover:border-accent"
-                    >
-                      {file ? "Change image" : "Choose image"}
-                    </button>
-                    <span className="truncate text-[11px] text-neutral-500">
-                      {file ? file.name : "No image chosen"}
-                    </span>
+                    {file ? (
+                      <div className="flex items-center gap-3 rounded-lg border border-border bg-surface-2 p-2">
+                        {/* The picture that will actually be sent — the only way to
+                            be sure the right file was picked. */}
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={filePreview ?? ""}
+                          alt={`preview of ${file.name}`}
+                          className="h-14 w-14 shrink-0 rounded border border-border bg-black/30 object-contain"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs text-neutral-200" title={file.name}>
+                            {file.name}
+                          </p>
+                          <p className="text-[10px] text-neutral-500">
+                            {file.size < 1024 * 1024
+                              ? `${Math.max(1, Math.round(file.size / 1024))} KB`
+                              : `${(file.size / 1024 / 1024).toFixed(1)} MB`}
+                            {file.type ? ` · ${file.type.replace("image/", "").toUpperCase()}` : ""}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => fileRef.current?.click()}
+                          className="shrink-0 rounded-lg border border-border px-2.5 py-1 text-xs text-neutral-300 hover:border-accent"
+                        >
+                          Change
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => chooseFile(null)}
+                          className="shrink-0 text-xs text-neutral-500 hover:text-neutral-300"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => fileRef.current?.click()}
+                        className="w-full rounded-lg border border-dashed border-border px-3 py-3 text-xs text-neutral-400 hover:border-accent hover:text-neutral-200"
+                      >
+                        Choose an image — a photo, sketch or dimensioned drawing
+                      </button>
+                    )}
                   </div>
                 )}
 
