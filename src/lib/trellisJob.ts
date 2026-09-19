@@ -1,8 +1,15 @@
 import fs from "node:fs";
+import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { referencePath, stlPath } from "./storage";
+import { REFERENCE_DIR, referencePath, stlPath } from "./storage";
 import { renderStlThumbnail } from "./openscad";
-import { fetchJobStl, getRemoteJob, submitTrellisJob, type TrellisOptions } from "./mesh";
+import {
+  MeshTerminalError,
+  fetchJobStl,
+  getRemoteJob,
+  submitTrellisJob,
+  type TrellisOptions,
+} from "./mesh";
 import {
   addGeneration,
   addMessage,
@@ -26,9 +33,16 @@ import type { JobRow } from "./db";
  */
 
 const POLL_INTERVAL_MS = Number(process.env.TRELLIS_POLL_INTERVAL_MS ?? 5_000);
-// A cold TRELLIS generation plus conditioning is minutes; give up well after
-// that rather than watching a dead job forever.
+// How long a job may RUN. Measured from when the mesh service starts it, not from
+// when we queued it: the service is strictly serial, so a job behind two
+// 30-minute reconstructions legitimately waits an hour before it begins.
 const JOB_DEADLINE_MS = Number(process.env.TRELLIS_JOB_DEADLINE_MS ?? 45 * 60_000);
+// How long a job may WAIT in the queue. Generous, and only a backstop against a
+// service that accepted the job and then lost it without answering 404.
+const QUEUE_DEADLINE_MS = Number(process.env.TRELLIS_QUEUE_DEADLINE_MS ?? 6 * 60 * 60_000);
+// How long polls may keep failing before we give up on a job. One dropped poll,
+// a 503 during a rollout, or a slow STL download says nothing about the job.
+const POLL_FAILURE_GRACE_MS = Number(process.env.TRELLIS_POLL_GRACE_MS ?? 10 * 60_000);
 
 declare global {
   var __stlhubJobWatcher: NodeJS.Timeout | undefined;
@@ -69,11 +83,13 @@ export async function startTrellisJob(
 
   try {
     const { job_id } = await submitTrellisJob(image, filename, options.trellis ?? {});
+    // Queued, not running: the service runs one job at a time and this one may
+    // be behind others. `advance` flips it when the service reports it started.
     updateJob(job.id, {
-      status: "running",
-      stage: "submitted to TRELLIS",
+      status: "queued",
+      stage: "queued behind other reconstructions",
       remote_job_id: job_id,
-      progress: 0.05,
+      progress: 0,
     });
   } catch (err) {
     failJob(job.id, err instanceof Error ? err.message : "Failed to submit the TRELLIS job.");
@@ -85,8 +101,36 @@ export async function startTrellisJob(
 }
 
 /** Idempotent: starts the poll loop once per process. */
+/**
+ * Remove reference images no job owns.
+ *
+ * Until 2026-09-19 every upload left a copy under an id nothing recorded, which
+ * project deletion therefore never found. The upload route no longer does that;
+ * this clears what it left behind, and anything a crash strands mid-read later.
+ * Files younger than an hour are left alone — one may belong to a request that
+ * is reading it right now.
+ */
+function sweepOrphanReferences(): void {
+  try {
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    let removed = 0;
+    for (const name of fs.readdirSync(REFERENCE_DIR)) {
+      if (!name.endsWith(".png")) continue;
+      if (getJob(name.slice(0, -4))) continue;
+      const file = path.join(REFERENCE_DIR, name);
+      if (fs.statSync(file).mtimeMs > cutoff) continue;
+      fs.rmSync(file, { force: true });
+      removed += 1;
+    }
+    if (removed) console.log(`[jobs] removed ${removed} orphaned reference image(s)`);
+  } catch (err) {
+    console.warn(`[jobs] reference sweep failed: ${String(err)}`);
+  }
+}
+
 export function ensureWatcher(): void {
   if (globalThis.__stlhubJobWatcher) return;
+  sweepOrphanReferences();
   const timer = setInterval(() => {
     void tick();
   }, POLL_INTERVAL_MS);
@@ -106,8 +150,30 @@ async function tick(): Promise<void> {
     for (const job of active) {
       try {
         await advance(job);
+        // A poll that succeeds ends any failure streak.
+        if (job.poll_failing_since !== null) updateJob(job.id, { poll_failing_since: null });
       } catch (err) {
-        failJob(job.id, err instanceof Error ? err.message : "Job failed while being watched.");
+        const message = err instanceof Error ? err.message : "Job failed while being watched.";
+
+        // The service answered and the job is gone for good.
+        if (err instanceof MeshTerminalError) {
+          failJob(job.id, message);
+          continue;
+        }
+
+        // Anything else is transport: keep the job ACTIVE and retry. Marking it
+        // failed would drop it from listActiveJobs, and a reconstruction that
+        // then finished remotely would leave an STL nobody ever collects.
+        const since = job.poll_failing_since ?? Date.now();
+        if (job.poll_failing_since === null) updateJob(job.id, { poll_failing_since: since });
+        if (Date.now() - since > POLL_FAILURE_GRACE_MS) {
+          failJob(
+            job.id,
+            `Lost contact with the mesh service for ${Math.round(POLL_FAILURE_GRACE_MS / 60_000)} minutes: ${message}`
+          );
+        } else {
+          console.warn(`[trellis] poll failed for job ${job.id}, will retry: ${message}`);
+        }
       }
     }
   } finally {
@@ -116,8 +182,13 @@ async function tick(): Promise<void> {
 }
 
 async function advance(job: JobRow): Promise<void> {
-  if (Date.now() - job.created_at > JOB_DEADLINE_MS) {
-    failJob(job.id, `Gave up after ${Math.round(JOB_DEADLINE_MS / 60_000)} minutes.`);
+  if (job.started_at !== null) {
+    if (Date.now() - job.started_at > JOB_DEADLINE_MS) {
+      failJob(job.id, `Gave up after running for ${Math.round(JOB_DEADLINE_MS / 60_000)} minutes.`);
+      return;
+    }
+  } else if (Date.now() - job.created_at > QUEUE_DEADLINE_MS) {
+    failJob(job.id, `Still queued after ${Math.round(QUEUE_DEADLINE_MS / 3_600_000)} hours.`);
     return;
   }
   if (!job.remote_job_id) {
@@ -131,6 +202,14 @@ async function advance(job: JobRow): Promise<void> {
     failJob(job.id, remote.error ?? "The mesh service reported an error.");
     return;
   }
+
+  if (remote.status === "queued") {
+    updateJob(job.id, { status: "queued", stage: "queued behind other reconstructions" });
+    return;
+  }
+
+  // First poll that sees it running starts the run clock.
+  if (job.started_at === null) updateJob(job.id, { started_at: Date.now() });
 
   if (remote.status !== "done") {
     // Mirror the service's own progress rather than inventing one.

@@ -1,5 +1,6 @@
 import path from "node:path";
 import Database from "better-sqlite3";
+import { withRefinement } from "./brief";
 import { ensureStorageDirs, STORAGE_ROOT } from "./storage";
 import type { ModelChoice } from "./types";
 
@@ -21,6 +22,19 @@ function createDb() {
   const db = new Database(path.join(STORAGE_ROOT, "app.db"));
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
+
+  // The schema work below runs as ONE immediate transaction. `next build` and a
+  // rolling deploy both evaluate this module in several processes at once, and
+  // addColumn is check-then-alter: on a fresh database two of them saw no
+  // `brief` column and both added it, failing the build with "duplicate column
+  // name" (caught by CI's clean filesystem, 2026-09-19). BEGIN IMMEDIATE takes
+  // the write lock up front, so a second process waits — better-sqlite3's 5s
+  // busy timeout — and then finds the work already done.
+  db.transaction(() => migrate(db)).immediate();
+  return db;
+}
+
+function migrate(db: Database.Database) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS projects (
       id TEXT PRIMARY KEY,
@@ -57,6 +71,40 @@ function createDb() {
   // is an attempt at THIS, whichever method produced it — which is what makes
   // "try another method" meaningful rather than a fresh unrelated request.
   addColumn(db, "projects", "brief", "TEXT");
+
+  // Projects made before the Claude CLI provider was removed still say 'claude'.
+  // Nothing serves that value any more, so requests would fall through to the
+  // cluster model while the UI kept calling it Claude. OpenRouter is its direct
+  // successor (it defaults to a Claude model), so migrate rather than guess per
+  // request. Any other unrecognised value gets the same treatment.
+  db.exec(
+    "UPDATE projects SET model = 'openrouter' WHERE model NOT IN ('qwen', 'openrouter', 'openai')"
+  );
+
+  // Pre-upgrade projects have no brief, which disables "try another method" for
+  // them permanently. Their thread IS their brief: the first user message names
+  // the object and each later one refined it — folded in the same way a live
+  // chat turn now does, so the backfilled brief describes the design as it
+  // stands rather than as it started.
+  const briefless = db
+    .prepare(
+      `SELECT id FROM projects p WHERE brief IS NULL
+         AND EXISTS (SELECT 1 FROM messages m WHERE m.project_id = p.id AND m.role = 'user')`
+    )
+    .all() as { id: string }[];
+  if (briefless.length > 0) {
+    const userMessages = db.prepare(
+      "SELECT content FROM messages WHERE project_id = ? AND role = 'user' ORDER BY created_at ASC"
+    );
+    const setBrief = db.prepare("UPDATE projects SET brief = ? WHERE id = ?");
+    db.transaction(() => {
+      for (const { id } of briefless) {
+        const turns = userMessages.all(id) as { content: string }[];
+        const brief = turns.reduce<string | null>((acc, m) => withRefinement(acc, m.content), null);
+        if (brief) setBrief.run(brief, id);
+      }
+    })();
+  }
 
   // Where the geometry came from. TRELLIS generations carry an empty scad_code
   // (the column is NOT NULL from the original schema), so `source` — not the
@@ -107,8 +155,14 @@ function createDb() {
   addColumn(db, "jobs", "reference_source", "TEXT NOT NULL DEFAULT 'upload'");
   // Which image model drew it, when reference_source = 'generated'.
   addColumn(db, "jobs", "reference_model", "TEXT");
+  // When the mesh service actually began work, as opposed to when we queued it.
+  // The service is strictly serial, so time spent waiting behind other jobs must
+  // not count against this job's deadline.
+  addColumn(db, "jobs", "started_at", "INTEGER");
+  // Since when polls have been failing, or null while they succeed. A single
+  // dropped poll must not abandon a reconstruction that is still running.
+  addColumn(db, "jobs", "poll_failing_since", "INTEGER");
 
-  return db;
 }
 
 export const db = globalThis.__stlhubDb ?? createDb();
@@ -175,4 +229,6 @@ export type JobRow = {
   prompt: string | null;
   reference_source: ReferenceSource;
   reference_model: string | null;
+  started_at: number | null;
+  poll_failing_since: number | null;
 };

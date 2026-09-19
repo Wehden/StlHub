@@ -45,6 +45,19 @@ export type MeshReport = {
   refused: string | null;
 };
 
+/**
+ * The mesh service answered, and the answer is final: this job does not exist
+ * (the service restarted and lost its in-memory queue) or cannot be served.
+ * Distinct from a transport failure, which says nothing about the job and must
+ * be retried rather than treated as the job failing.
+ */
+export class MeshTerminalError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MeshTerminalError";
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -52,10 +65,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const res = await fetch(`${BASE_URL}${path}`, { ...init, signal: controller.signal });
     if (!res.ok) {
       const body = await res.text().catch(() => "");
-      throw new Error(`Mesh service ${path} failed (${res.status}): ${body.slice(0, 300)}`);
+      const message = `Mesh service ${path} failed (${res.status}): ${body.slice(0, 300)}`;
+      // 404/410: the job is gone for good. 5xx and 429 are the service having a
+      // bad moment and say nothing about the job.
+      if (res.status === 404 || res.status === 410) throw new MeshTerminalError(message);
+      throw new Error(message);
     }
     return (await res.json()) as T;
   } catch (err) {
+    if (err instanceof MeshTerminalError) throw err;
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error(`Mesh service ${path} timed out after ${TIMEOUT_MS}ms.`);
     }
@@ -102,7 +120,9 @@ export async function fetchJobStl(remoteJobId: string): Promise<Buffer> {
       signal: controller.signal,
     });
     if (!res.ok) {
-      throw new Error(`Mesh service returned ${res.status} fetching the STL.`);
+      const message = `Mesh service returned ${res.status} fetching the STL.`;
+      if (res.status === 404 || res.status === 410) throw new MeshTerminalError(message);
+      throw new Error(message);
     }
     return Buffer.from(await res.arrayBuffer());
   } finally {

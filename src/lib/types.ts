@@ -85,6 +85,9 @@ export type Job = {
   reference_source: "upload" | "generated";
   /** The image model, when the reference was generated. */
   reference_model: string | null;
+  /** When the mesh service began work; null while still queued. */
+  started_at: number | null;
+  poll_failing_since: number | null;
 };
 
 export type MeshReport = {

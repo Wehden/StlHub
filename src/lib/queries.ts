@@ -262,6 +262,8 @@ export function updateJob(
       | "generation_id"
       | "remote_job_id"
       | "report_json"
+      | "started_at"
+      | "poll_failing_since"
     >
   >
 ) {
