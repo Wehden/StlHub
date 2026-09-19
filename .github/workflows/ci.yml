@@ -64,12 +64,16 @@ jobs:
     timeout-minutes: 40
     env:
       KUBECONFIG: /runner/kubeconfig
-      CI_OUTPUT: ${{ runner.temp }}/stlhub-ci-${{ github.run_id }}-${{ github.run_attempt }}
       POD_NAME: stlhub-ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Choose an output directory
+        # $RUNNER_TEMP, not ${{ runner.temp }}: the runner context is not
+        # available in job-level env, which silently invalidates the workflow.
+        run: echo "CI_OUTPUT=$RUNNER_TEMP/stlhub-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
 
       - name: Refuse a checkout that is not the event SHA
         run: |
@@ -113,12 +117,14 @@ jobs:
     timeout-minutes: 15
     env:
       KUBECONFIG: /runner/kubeconfig
-      CI_OUTPUT: ${{ runner.temp }}/stlhub-int-${{ github.run_id }}-${{ github.run_attempt }}
       POD_NAME: stlhub-int-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Choose an output directory
+        run: echo "CI_OUTPUT=$RUNNER_TEMP/stlhub-int-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - name: Dispatch integration checks
         run: |
           python3 scripts/ci/dispatch.py \
