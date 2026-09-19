@@ -76,9 +76,12 @@ jobs:
         run: echo "CI_OUTPUT=$RUNNER_TEMP/stlhub-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
 
       - name: Refuse a checkout that is not the event SHA
+        # $GITHUB_SHA, as CFDPlayground does. For pull_request events checkout
+        # lands on the MERGE commit, which is what GITHUB_SHA names — comparing
+        # against the PR head SHA fails every PR run.
         run: |
-          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}" \
-            || { echo "checkout differs from the event SHA"; exit 1; }
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" \
+            || { echo "checkout $(git rev-parse HEAD) differs from event SHA $GITHUB_SHA"; exit 1; }
 
       - name: Dispatch checks to a worker pod on standpunkt
         run: |
