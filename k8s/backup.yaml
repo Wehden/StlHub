@@ -88,6 +88,27 @@ data:
     mv "${checksum}.partial" "${checksum}"
     sha256sum -c "${checksum}"
     echo "backup=${archive}"
+
+    # Retention. Only reached once tonight's archive exists AND verifies (set -e),
+    # so a run of failing backups never eats into the good ones it cannot replace.
+    # successfulJobsHistoryLimit prunes Job objects, not these files: without this
+    # the volume fills and every later backup fails until someone notices.
+    # Names carry a UTC timestamp, so lexical order is age order.
+    keep="${BACKUP_KEEP:-14}"
+    case "$keep" in ''|*[!0-9]*|0) echo "BACKUP_KEEP must be a positive integer" >&2; exit 1 ;; esac
+    total=$(find /backups -maxdepth 1 -name 'stlhub-*.tar.gz' | wc -l)
+    excess=$((total - keep))
+    if [ "$excess" -gt 0 ]; then
+      find /backups -maxdepth 1 -name 'stlhub-*.tar.gz' | sort | head -n "$excess" |
+        while IFS= read -r old; do
+          [ "$old" = "$archive" ] && continue
+          rm -f "$old" "${old}.sha256"
+          echo "pruned=${old}"
+        done
+    fi
+    # A run killed at activeDeadlineSeconds never reaches its EXIT trap.
+    find /backups -maxdepth 1 -name '.stlhub-*.partial' -mtime +1 -exec rm -f {} +
+    echo "retained=$(find /backups -maxdepth 1 -name 'stlhub-*.tar.gz' | wc -l) keep=${keep}"
 ---
 apiVersion: batch/v1
 kind: CronJob
