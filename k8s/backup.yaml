@@ -62,6 +62,27 @@ data:
     checksum="${archive}.sha256"
     trap 'rm -rf "$stage" "$partial" "${checksum}.partial"' EXIT
 
+    # Files FIRST, database SECOND. /data stays live throughout — the app is a
+    # single replica that cannot be quiesced without taking the site down — so
+    # the two halves are always minutes apart and the order decides which way
+    # they can disagree:
+    #
+    #   db first:    a build finishing mid-copy leaves rows whose files were
+    #                never copied, and nothing left to identify them by.
+    #   files first: the database is the LATER of the two, so anything it
+    #                references that the copy missed is still on the volume and
+    #                can be fetched afterwards. That is the reconcile pass below.
+    #
+    # The residue is rows for files deleted between the copy and the snapshot,
+    # which no ordering can save; the archive records them rather than restoring
+    # a version whose STL does not exist. Files whose project was deleted during
+    # the copy stay in the archive unreferenced, which costs space and nothing else.
+    for directory in scad stl thumbnails references; do
+      if [ -d "/data/${directory}" ]; then
+        cp -a "/data/${directory}" "${stage}/"
+      fi
+    done
+
     BACKUP_DB="${stage}/app.db" node <<'NODE'
     const Database = require("better-sqlite3");
     const source = new Database("/data/app.db", {readonly: true, fileMustExist: true});
@@ -70,15 +91,58 @@ data:
       .catch((error) => { source.close(); console.error(error); process.exit(1); });
     NODE
 
-    for directory in scad stl thumbnails references; do
-      if [ -d "/data/${directory}" ]; then
-        cp -a "/data/${directory}" "${stage}/"
-      fi
-    done
+    BACKUP_STAGE="${stage}" node <<'NODE'
+    // Make the archive internally consistent: every file the snapshot database
+    // references is present in it, or is named in reconcile.json as gone.
+    const fs = require("fs");
+    const path = require("path");
+    const Database = require("better-sqlite3");
+
+    const stage = process.env.BACKUP_STAGE;
+    const db = new Database(path.join(stage, "app.db"), {readonly: true, fileMustExist: true});
+
+    const wanted = [];
+    for (const row of db.prepare("SELECT id, has_stl, has_thumbnail FROM generations").all()) {
+      // scad_code is a column, not a file, so a missing .scad restores fine.
+      if (row.has_stl) wanted.push(["stl", row.id + ".stl"]);
+      if (row.has_thumbnail) wanted.push(["thumbnails", row.id + ".png"]);
+    }
+    for (const row of db.prepare("SELECT id FROM jobs").all()) {
+      wanted.push(["references", row.id + ".png"]);
+    }
+    db.close();
+
+    let recovered = 0;
+    const missing = [];
+    for (const [directory, name] of wanted) {
+      const staged = path.join(stage, directory, name);
+      if (fs.existsSync(staged)) continue;
+      const live = path.join("/data", directory, name);
+      if (fs.existsSync(live)) {
+        // Written after the copy had passed this directory.
+        fs.mkdirSync(path.dirname(staged), {recursive: true});
+        fs.copyFileSync(live, staged);
+        recovered += 1;
+      } else {
+        // Deleted in the window between the copy and the snapshot.
+        missing.push(directory + "/" + name);
+      }
+    }
+
+    fs.writeFileSync(
+      path.join(stage, "reconcile.json"),
+      JSON.stringify({checked: wanted.length, recovered, missing}, null, 2) + "\n"
+    );
+    console.log(
+      "reconcile: checked=" + wanted.length +
+      " recovered=" + recovered +
+      " missing=" + missing.length
+    );
+    NODE
 
     printf '{"createdAt":"%s","source":"stlhub-data","node":"pragmatic","imageDigest":"%s"}\n' \
       "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      'sha256:22062934080e3dac8d63a5fd1a97a524a45235e9aca29a3e778acc6303a19e76' \
+      'sha256:9d98b56d51e13d1e1e59a58e1faf721b5e64ffaaf5efba4c18c8abd89160073c' \
       > "${stage}/manifest.json"
 
     tar -C "${stage}" -czf "${partial}" .
@@ -151,7 +215,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: backup
-              image: laminarflow:30500/stlhub/app@sha256:22062934080e3dac8d63a5fd1a97a524a45235e9aca29a3e778acc6303a19e76
+              image: laminarflow:30500/stlhub/app@sha256:9d98b56d51e13d1e1e59a58e1faf721b5e64ffaaf5efba4c18c8abd89160073c
               imagePullPolicy: IfNotPresent
               command:
                 - /bin/sh
