@@ -10,7 +10,9 @@ const nextConfig: NextConfig = {
   output: "standalone",
   turbopack: {
     // Pin the workspace root: a lockfile in a parent directory outside this repo
-    // would otherwise be picked up and warned about on every build.
+    // would otherwise be picked up and warned about on every build. Arrived on
+    // main independently as path.join(__dirname); same result, since __dirname
+    // is already absolute.
     root: path.resolve(__dirname),
   },
 };
