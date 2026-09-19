@@ -68,7 +68,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: app
-          image: laminarflow:30500/stlhub/app@sha256:497d970aceda30e79265a913319997ed5bece0cf785e98d74979ba63b417fdd2
+          image: laminarflow:30500/stlhub/app@sha256:9d98b56d51e13d1e1e59a58e1faf721b5e64ffaaf5efba4c18c8abd89160073c
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
