@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Register once, then run. Registration state and _work live on the PVC so a pod
+# restart does not re-register and leave a dead runner behind in GitHub.
+set -euo pipefail
+
+[[ ${STLHUB_CI_NODE_NAME:-} == standpunkt ]] || {
+  echo "Runner must be scheduled on standpunkt (got '${STLHUB_CI_NODE_NAME:-unset}')" >&2
+  exit 1
+}
+
+# Refresh the pinned runner binaries onto the volume while preserving the
+# registration files and work directory already there.
+cp -a --no-preserve=ownership /home/runner/. /runner/
+cd /runner
+
+if [[ ! -f .runner ]]; then
+  token=${RUNNER_REGISTRATION_TOKEN:-}
+  # Trailing newline/CR survives kubectl create secret --from-literal easily.
+  while [[ $token == *$'\r' || $token == *$'\n' ]]; do token=${token%?}; done
+  : "${token:?Supply a short-lived repository registration token for first start}"
+
+  ./config.sh --unattended \
+    --url https://github.com/Wehden/STL.Hub \
+    --token "$token" \
+    --name stlhub-standpunkt \
+    --labels stlhub-local,standpunkt \
+    --work /runner/_work \
+    --disableupdate
+fi
+
+# Never leave the registration token in the environment of the job it runs.
+unset RUNNER_REGISTRATION_TOKEN
+exec ./run.sh

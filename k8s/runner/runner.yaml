@@ -1,0 +1,110 @@
+# Self-hosted runner for STL.Hub CI, on standpunkt.
+#
+# Separate namespace from the app so CI has no reach into the workload, and no
+# service account: unlike CFDPlayground's runner this one dispatches nothing into
+# Kubernetes, it just runs npm and pytest.
+#
+# The registration token is short-lived and single-use. Mint one with:
+#   gh api -X POST repos/Wehden/STL.Hub/actions/runners/registration-token --jq .token
+# then:
+#   kubectl -n stlhub-ci create secret generic runner-registration --from-literal=token=<token>
+# It is only read on first start; after that .runner on the PVC carries the
+# registration and the secret can be deleted.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: stlhub-ci
+  labels:
+    app.kubernetes.io/name: stlhub-ci
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: runner
+  namespace: stlhub-ci
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      # Runner binaries, _work checkouts, the npm cache and a python venv per run.
+      storage: 32Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: runner
+  namespace: stlhub-ci
+spec:
+  replicas: 1
+  strategy:
+    # Never two runners on one RWO volume and one registration.
+    type: Recreate
+  selector:
+    matchLabels:
+      app: stlhub-actions-runner
+  template:
+    metadata:
+      labels:
+        app: stlhub-actions-runner
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: standpunkt
+        kubernetes.io/arch: amd64
+      # No API access needed; this runner dispatches nothing.
+      automountServiceAccountToken: false
+      # Give an in-flight job time to finish before the pod goes.
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: volume-owner
+          image: laminarflow:30500/stlhub/actions-runner@sha256:e3fe42fe80d19e7d71266513fecb8b9939fc005cd90acbad17483a5badba192e
+          command: [chown, '1001:1001', /runner]
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN]
+          volumeMounts:
+            - name: runner
+              mountPath: /runner
+      containers:
+        - name: runner
+          image: laminarflow:30500/stlhub/actions-runner@sha256:e3fe42fe80d19e7d71266513fecb8b9939fc005cd90acbad17483a5badba192e
+          securityContext:
+            runAsUser: 1001
+            runAsGroup: 1001
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            # The entrypoint refuses to start anywhere else.
+            - name: STLHUB_CI_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: RUNNER_REGISTRATION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: runner-registration
+                  key: token
+                  optional: true
+          resources:
+            requests:
+              cpu: '1'
+              memory: 1Gi
+            limits:
+              # next build and pytest are the heavy steps; both fit in this.
+              cpu: '4'
+              memory: 6Gi
+          volumeMounts:
+            - name: runner
+              mountPath: /runner
+      volumes:
+        - name: runner
+          persistentVolumeClaim:
+            claimName: runner
