@@ -45,8 +45,8 @@ def healthz() -> dict:
 async def create_job(
     image: UploadFile = File(...),
     seed: int = Form(0),
-    resolution: str = Form("512"),
-    ss_sampling_steps: int = Form(30),
+    resolution: str = Form("1024"),
+    ss_sampling_steps: int = Form(12),
     decimation_target: int = Form(200_000),
     target_max_mm: float = Form(60.0),
 ) -> dict:

@@ -184,20 +184,15 @@ export type BriefShape = {
 /**
  * Judge whether a brief describes something scripted CAD can express.
  *
- * Reconstruction costs minutes of a shared GPU, and on this deployment it does
- * not currently converge on a single solid for EITHER shape class — measured
- * 2026-09-18, a cable guide returned 2,027 components and an owl figurine 2,027,
- * largest bodies holding 11% and 7% of the volume, both from clean reference
- * images and both unrepairable by any rung. Raising the decimation target made it
- * worse (3,418 components), so the fault is upstream in TRELLIS itself.
+ * Not because reconstruction fails — an earlier version of this comment claimed
+ * it did not converge, based on component counts that were measuring UV seams
+ * rather than topology. Correctly measured, TRELLIS returns a coherent surface.
  *
- * Until that is fixed, anything describable geometrically is better off
- * parametric, which is watertight by construction. This check says so before
- * spending the GPU time.
+ * The reason is simpler and independent: for anything describable geometrically,
+ * the parametric path returns an EDITABLE script with real dimensions, watertight
+ * by construction, in seconds rather than minutes of shared GPU time. That is a
+ * better artefact for a mechanical part regardless of how good reconstruction is.
  *
- * So this runs first, and it is advisory: the caller is told, not overruled.
- * Always on the cluster model — it is free, local, and a one-word classification
- * does not need a frontier model.
  */
 export async function classifyBriefShape(brief: string): Promise<BriefShape> {
   const prompt = `A user wants a 3D-printable object. Decide which of two pipelines suits it.

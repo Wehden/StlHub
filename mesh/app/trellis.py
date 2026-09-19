@@ -69,33 +69,25 @@ def reconstruct(
     out_glb: Path,
     *,
     seed: int = 0,
-    resolution: str = "512",
-    ss_sampling_steps: int = 30,
+    resolution: str = "1024",
+    ss_sampling_steps: int = 12,
     decimation_target: int = 200_000,
     texture_size: int = 1024,
     progress=lambda stage, fraction: None,
 ) -> Path:
     """Run one image through TRELLIS and write the extracted GLB to `out_glb`.
 
-    Defaults measured 2026-09-18 by sweeping one reference image, counting
-    connected components in the result (fewer is better — a printable part is one
-    body):
+    Defaults are TRELLIS's own (resolution 1024, 12 sparse-structure steps).
 
-        resolution  ss_steps   components   wall
-        1024        12            1,939      118s   <- the old defaults
-        512         12              587       50s
-        1024        30              667      141s
-        512         30              445       62s   <- these defaults
-        512         50              891      122s
+    An earlier sweep here claimed 512/30 was "4.4x less fragmented and half the
+    wall time". That measurement was wrong: it counted connected components after
+    welding vertices without merge_tex/merge_norm, so it was counting UV seams,
+    not topology. On correct counts the stock defaults give ONE component for a
+    mechanical part and 512/30 gives three — the stock settings are better, and
+    the sweep is void.
 
-    So `resolution=512` with 30 sparse-structure steps is 4.4x less fragmented
-    AND half the wall time. More steps past 30 got worse, and shape-latent steps
-    made no difference (455 components at 30). Rendered side by side, 512 loses no
-    visible detail against 1024 — the sparse structure converges better at the
-    coarser grid rather than resolving more.
-
-    `decimation_target` stays well below the Gradio UI's 500k: raising it to 500k
-    produced 3,418 components, so more faces here buys more fragments, not detail.
+    `decimation_target` stays below the UI's 500k because a smaller mesh is
+    cheaper to condition, not because of any measured fragmentation effect.
     """
     client = _client()
 

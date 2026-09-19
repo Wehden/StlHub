@@ -76,8 +76,8 @@ def submit(
     filename: str,
     *,
     seed: int = 0,
-    resolution: str = "512",
-    ss_sampling_steps: int = 30,
+    resolution: str = "1024",
+    ss_sampling_steps: int = 12,
     decimation_target: int = 200_000,
     target_max_mm: float = 60.0,
 ) -> Job:

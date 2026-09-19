@@ -192,10 +192,17 @@ def load_mesh(path: Path) -> trimesh.Trimesh:
     # make any of them watertight. A 12-face cube reproduces it exactly — 12
     # faces, 12 bodies, not watertight; after merging, 1 body, watertight.
     #
-    # merge_vertices only welds duplicates; it is the one piece of processing
-    # this pipeline wants, which is why it is called explicitly rather than by
-    # letting trimesh process=True do a pile of other things to the mesh.
-    mesh.merge_vertices()
+    # merge_tex/merge_norm are REQUIRED, not tuning. Without them trimesh refuses
+    # to weld vertices that share a position but differ in UV or normal, and a
+    # textured GLB has a seam at every UV island — so `split` reports each side of
+    # every seam as a separate body.
+    #
+    # Measured 2026-09-19 on the same TRELLIS cable guide: plain merge_vertices()
+    # left 544,764 vertices and reported 249 components; with these flags it is
+    # 94,131 vertices and **1 component**. The mesh was never fragmented. Every
+    # earlier fragmentation measurement in this file's history was counting UV
+    # seams.
+    mesh.merge_vertices(merge_tex=True, merge_norm=True)
     return mesh
 
 
@@ -460,9 +467,10 @@ def rung_voxel_remesh(mesh: trimesh.Trimesh, target_max_mm: float) -> tuple[trim
     on its own terms and cannot join them; this discards the topology entirely,
     fills the volume the shells enclose, and marches a new closed surface over it.
 
-    Measured 2026-09-18 on a TRELLIS cable guide: 445 components, not watertight,
-    unrepairable per-body — remeshed to **one watertight body in 2 seconds**, with
-    the body, channel recesses and flange holes all still legible.
+    It is a LAST RESORT, not the normal path. Correctly welded TRELLIS output has
+    so far been a single coherent surface that the mender closes on its own, with
+    sharper edges than this rung can give. This exists for the case where that
+    fails.
 
     The cost is sharpness: edges soften to the voxel pitch. That is why it runs
     LAST, only when the cheaper rungs have left the mesh open. A part that was
@@ -556,16 +564,15 @@ def condition(glb_path: Path, stl_path: Path, target_max_mm: float = 60.0) -> Co
     # Is this a coherent object with defects, or a pile of fragments?
     #
     # The two need opposite responses and "not watertight" cannot tell them
-    # apart. A coherent shell with holes is what a repair ladder is for. A
-    # reconstruction that came back as many comparable shells is not repairable
-    # by any rung: closing each fragment yields many small solids, and
-    # flood-filling them is how you get a watertight model of the wrong object
-    # (CFDPlayground measured ManifoldPlus at -43%, -99.8% and -100% volume
-    # doing exactly that).
+    # apart. A coherent shell with holes is what a repair ladder is for; many
+    # comparable shells cannot be joined by any rung.
     #
-    # Measured 2026-09-18 on a TRELLIS cable guide: 249 bodies, largest holding
-    # 11% of the volume, 24 bodies needed to reach 80%. No dominant shell, from a
-    # clean well-framed reference image — a reconstruction failure, not a defect.
+    # NB the counts this reads are only meaningful because `load_mesh` welds with
+    # merge_tex/merge_norm. Without those it reports one body per UV island —
+    # measured 2026-09-19, a TRELLIS cable guide read as 249 bodies when it is
+    # actually 1, and every "fragmented reconstruction" conclusion drawn from
+    # those numbers was wrong. In practice TRELLIS output so far has been
+    # coherent: one dominant body that pymeshfix repairs to watertight.
     volumes = sorted((abs(float(b.volume)) for b in bodies), reverse=True)
     body_total = sum(volumes)
     if body_total > 0 and volumes:
