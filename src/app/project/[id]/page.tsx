@@ -849,7 +849,7 @@ export default function ProjectPage() {
                   disabled={sending || !project?.brief}
                   title={
                     project?.brief
-                      ? `${m.tagline} · ${m.speed}`
+                      ? `${m.tagline} · ${m.speed}${m.note ? ` · ${m.note}` : ""}`
                       : "This model has no brief yet — send a message first."
                   }
                   className="rounded-lg border border-border bg-surface-2 px-2 py-1 text-[11px] text-neutral-300 hover:border-accent disabled:opacity-40"

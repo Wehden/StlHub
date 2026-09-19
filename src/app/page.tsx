@@ -267,6 +267,9 @@ export default function HomePage() {
                       {!m.available && (
                         <p className="mt-1 text-[10px] text-amber-500">{m.unavailableReason}</p>
                       )}
+                      {m.available && m.note && (
+                        <p className="mt-1 text-[10px] leading-snug text-neutral-500">{m.note}</p>
+                      )}
                     </button>
                   );
                 })}
@@ -557,6 +560,7 @@ function Help({ methods }: { methods: MethodInfo[] }) {
               <br />
               <span className="text-neutral-500">
                 {m.speed}. {m.output}. Best for {m.bestFor.toLowerCase()}.
+                {m.note ? ` ${m.note}` : ""}
               </span>
             </li>
           ))}

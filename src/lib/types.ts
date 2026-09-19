@@ -103,18 +103,34 @@ export type MeshReport = {
   refused: string | null;
 };
 
+/**
+ * One way to build a version, as the UI presents it. Built by
+ * `buildMethods()` in ./methods and sent to the client as-is.
+ *
+ * Defined HERE, not there, because both sides need it: a second copy in
+ * methods.ts drifted from this one, and the client kept compiling against a
+ * shape the server had stopped sending.
+ */
 export type MethodInfo = {
   value: BuildMethod;
   label: string;
   tagline: string;
+  /** What the user ends up holding. */
   output: string;
   speed: string;
   bestFor: string;
+  /** Does this method use the design-model selector? */
   usesDesignModel: boolean;
+  /** Does it use the image-model selector? */
   usesImageModel: boolean;
   needsUpload: boolean;
   available: boolean;
   unavailableReason: string | null;
+  /**
+   * A limitation on a method that IS available — said up front rather than
+   * discovered when the build comes back as something else.
+   */
+  note: string | null;
 };
 
 export type ModelAvailability = {
