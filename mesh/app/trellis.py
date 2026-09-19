@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 import urllib.error
 import urllib.request
+from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 
 from gradio_client import Client, handle_file
@@ -64,6 +66,29 @@ def reachable() -> bool:
         return False
 
 
+def _call(client: Client, deadline: float, api_name: str, **kwargs):
+    """One Gradio call, bounded by what is left of the job's deadline.
+
+    `client.predict` blocks with no timeout at all, so a stalled Gradio request
+    would hold the only worker forever while /healthz kept reporting the service
+    live and every queued job silently stopped. `submit` returns a handle that
+    can be waited on with a timeout and cancelled.
+    """
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TrellisError(f"{api_name} not started: the job's {TRELLIS_TIMEOUT_S:.0f}s budget is spent")
+    job = client.submit(api_name=api_name, **kwargs)
+    try:
+        return job.result(timeout=remaining)
+    except FutureTimeout as exc:
+        job.cancel()
+        raise TrellisError(
+            f"{api_name} exceeded the job's {TRELLIS_TIMEOUT_S:.0f}s budget and was cancelled"
+        ) from exc
+    except Exception as exc:
+        raise TrellisError(f"{api_name} failed: {exc}") from exc
+
+
 def reconstruct(
     image_path: Path,
     out_glb: Path,
@@ -90,43 +115,30 @@ def reconstruct(
     cheaper to condition, not because of any measured fragmentation effect.
     """
     client = _client()
+    # ONE deadline for the whole reconstruction, shared by every call below.
+    deadline = time.monotonic() + TRELLIS_TIMEOUT_S
 
     progress("starting session", 0.05)
-    try:
-        client.predict(api_name="/start_session")
-    except Exception as exc:
-        raise TrellisError(f"/start_session failed: {exc}") from exc
+    _call(client, deadline, "/start_session")
 
     progress("preprocessing image", 0.1)
-    try:
-        prepared = client.predict(
-            image=handle_file(str(image_path)),
-            api_name="/preprocess_image_1",
-        )
-    except Exception as exc:
-        raise TrellisError(f"/preprocess_image_1 failed: {exc}") from exc
+    prepared = _call(client, deadline, "/preprocess_image_1", image=handle_file(str(image_path)))
 
     progress("reconstructing geometry", 0.2)
-    try:
-        client.predict(
-            image=handle_file(prepared),
-            seed=seed,
-            resolution=resolution,
-            ss_sampling_steps=ss_sampling_steps,
-            api_name="/image_to_3d",
-        )
-    except Exception as exc:
-        raise TrellisError(f"/image_to_3d failed: {exc}") from exc
+    _call(
+        client, deadline, "/image_to_3d",
+        image=handle_file(prepared),
+        seed=seed,
+        resolution=resolution,
+        ss_sampling_steps=ss_sampling_steps,
+    )
 
     progress("extracting mesh", 0.7)
-    try:
-        extracted = client.predict(
-            decimation_target=decimation_target,
-            texture_size=texture_size,
-            api_name="/extract_glb",
-        )
-    except Exception as exc:
-        raise TrellisError(f"/extract_glb failed: {exc}") from exc
+    extracted = _call(
+        client, deadline, "/extract_glb",
+        decimation_target=decimation_target,
+        texture_size=texture_size,
+    )
 
     # /extract_glb returns two outputs (the viewer copy and the download copy);
     # either is the same file on disk.

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+import time
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -25,17 +27,45 @@ MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_BYTES", 16 * 1024 * 1024))
 app = FastAPI(title="stlhub-mesh", version="0.1.0")
 
 
+# TRELLIS reachability is sampled in the background and served from memory. The
+# handler used to call trellis.reachable() inline — a network call with a 5s
+# timeout — behind probes whose Kubernetes default timeout is ONE second. A slow
+# TRELLIS therefore failed liveness and restarted this pod, discarding its
+# in-memory queue: precisely the outcome the endpoint was written to avoid.
+_trellis = {"reachable": False, "checked_at": 0.0}
+TRELLIS_PROBE_INTERVAL_S = float(os.environ.get("TRELLIS_PROBE_INTERVAL_S", "15"))
+
+
+def _watch_trellis() -> None:
+    while True:
+        _trellis["reachable"] = trellis.reachable()
+        _trellis["checked_at"] = time.time()
+        time.sleep(TRELLIS_PROBE_INTERVAL_S)
+
+
+threading.Thread(target=_watch_trellis, name="trellis-probe", daemon=True).start()
+
+
+@app.get("/livez")
+def livez() -> dict:
+    """Liveness. Purely local: this process is up and serving. Nothing here may
+    depend on TRELLIS or any other downstream."""
+    return {"status": "ok"}
+
+
 @app.get("/healthz")
 def healthz() -> dict:
-    """Liveness plus a TRELLIS reachability read.
+    """Readiness plus a TRELLIS reachability read, served from memory.
 
-    `status` stays "ok" when TRELLIS is unreachable: this service is up and can
-    still accept and queue work, and a readiness probe that failed whenever a
-    shared Jetson was busy would restart this pod for someone else's problem.
+    `status` stays "ok" when TRELLIS is unreachable: this service can still
+    accept and queue work, and failing readiness whenever a shared Jetson was
+    busy would pull this pod out of service for someone else's problem.
     """
     return {
         "status": "ok",
-        "trellis_reachable": trellis.reachable(),
+        "trellis_reachable": _trellis["reachable"],
+        "trellis_checked_age_s": round(time.time() - _trellis["checked_at"], 1)
+        if _trellis["checked_at"] else None,
         "trellis_url": trellis.TRELLIS_URL,
         "queue_depth": jobs.queue_depth(),
     }

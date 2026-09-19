@@ -49,7 +49,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: mesh
-          image: laminarflow:30500/stlhub/mesh@sha256:19bd533c2c0f83314bcde5d32d8ee3e5c531ff72e4eaa8e82a4c0aa6d4eb6c73
+          image: laminarflow:30500/stlhub/mesh@sha256:33479ae6c8674826da2de554ea0401ce7854939861b09a343cdfa685c9f29482
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -86,12 +86,17 @@ spec:
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10
+            timeoutSeconds: 3
+          # /livez is purely local. Liveness must never depend on TRELLIS: a
+          # restart here discards the in-memory queue and the running job.
           livenessProbe:
             httpGet:
-              path: /healthz
+              path: /livez
               port: http
             initialDelaySeconds: 20
             periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 4
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
