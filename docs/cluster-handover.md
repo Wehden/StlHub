@@ -15,9 +15,10 @@ Deployed to the laminarflow cluster on 2026-09-17:
   digests.
 - The app and mesh deployments are Ready on `pragmatic`. The `stlhub-data` PVC
   is Bound there with 20 GiB allocated.
-- `stl.wehden.com` is a DNS-only A record to `192.168.1.205`. HTTP redirects to
-  HTTPS, and the namespace has a dedicated Let's Encrypt certificate valid
-  through 2026-12-17.
+- At initial deployment, `stl.wehden.com` was a DNS-only A record to
+  `192.168.1.205`. HTTP redirected to HTTPS, and the namespace had a dedicated
+  Let's Encrypt certificate valid through 2026-12-17. See the
+  [LaminarAuth cutover](laminarauth-cutover.md) for the staged replacement.
 - The OpenRouter secret is present. A two-token authenticated request to
   `anthropic/claude-sonnet-5` returned HTTP 200.
 - The deployed Qwen path produced an STL and PNG, then ran the vision review.
@@ -41,8 +42,8 @@ Two containers in one namespace, `stlhub`:
 | `stlhub` | `k8s/app.yaml` | `stlhub/app:0.1.0` (998MB) | 3000 | Next.js web app; compiles OpenSCAD to STL |
 | `stlhub-mesh` | `k8s/mesh.yaml` | `stlhub/mesh:0.1.0` (899MB) | 8000 | Drives TRELLIS image-to-3D; conditions meshes |
 
-`k8s/ingress.yaml` is supplied separately so it can be applied on your schedule
-rather than with the workload.
+`k8s/ingress.yaml` is supplied separately. Apply it only through the
+[LaminarAuth cutover](laminarauth-cutover.md), after its prerequisites pass.
 
 Both images were built on `stepwise`, pushed to the cluster registry, and pinned
 by digest in the deployment manifests.
@@ -79,11 +80,11 @@ mesh service's `/work` is entirely reconstructable and safe to lose on restart.
 
 ### Network
 
-- `stlhub` needs to be reachable by whoever should use it. The supplied ingress
-  requests the hostname **`stl.wehden.com`** over TLS, with an HTTP→HTTPS
-  redirect, using `ingressClassName: traefik` and secret name `stlhub-tls`. The
-  hostname is a request; if you'd rather serve it elsewhere, or LAN-only, only
-  `k8s/ingress.yaml` changes and the workload is unaffected.
+- `stlhub` needs to be reachable by its authorized users. The staged ingress
+  serves **`stl.wehden.com`** on Traefik `web` through LaminarAuth validation;
+  Cloudflare terminates TLS. The previous direct HTTP/HTTPS ingress and redirect
+  are retained in the [rollback manifest](rollback/stlhub-direct-ingress-20260926.yaml).
+  Keep the existing `stlhub-tls` secret for that rollback path.
 - `stlhub-mesh` is `ClusterIP` and should stay that way — **it has no
   authentication of its own.** It only needs to be reachable from `stlhub`.
 
