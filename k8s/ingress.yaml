@@ -1,65 +1,17 @@
-# Apply after stl.wehden.com resolves to Traefik and stlhub-tls holds a valid
-# certificate for that hostname — same order as filament.wehden.com.
-#
-# Traefik is the cluster LoadBalancer on 192.168.1.112 / 192.168.1.94.
-#
-# ACCESS CONTROL: this ingress forwards everything, and authentication is the
-# app's job, not Traefik's — see src/proxy.ts and the stlhub-auth secret in
-# app.yaml. It lives in the app so that in-cluster callers of the Service are
-# covered too, which an ingress middleware would not do. stl.wehden.com resolves
-# to a private address and is reachable from the LAN only; do not publish this
-# host any wider without creating that secret first.
-apiVersion: traefik.io/v1alpha1
-kind: Middleware
-metadata:
-  name: stlhub-https-redirect
-  namespace: stlhub
-  labels:
-    app.kubernetes.io/name: stlhub
-spec:
-  redirectScheme:
-    scheme: https
-    permanent: true
----
+# Cloudflare terminates TLS. The only origin route for stl.wehden.com is
+# Traefik web, with identity headers removed before LaminarAuth validation.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: stlhub-http
+  name: stlhub-protected
   namespace: stlhub
   labels:
     app.kubernetes.io/name: stlhub
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
-    traefik.ingress.kubernetes.io/router.middlewares: stlhub-stlhub-https-redirect@kubernetescrd
+    traefik.ingress.kubernetes.io/router.middlewares: laminarauth-laminarauth-strip-identity@kubernetescrd,laminarauth-laminarauth-forwardauth@kubernetescrd
 spec:
   ingressClassName: traefik
-  rules:
-    - host: stl.wehden.com
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: stlhub
-                port:
-                  name: web
----
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: stlhub-https
-  namespace: stlhub
-  labels:
-    app.kubernetes.io/name: stlhub
-  annotations:
-    traefik.ingress.kubernetes.io/router.entrypoints: websecure
-spec:
-  ingressClassName: traefik
-  tls:
-    - hosts:
-        - stl.wehden.com
-      secretName: stlhub-tls
   rules:
     - host: stl.wehden.com
       http:

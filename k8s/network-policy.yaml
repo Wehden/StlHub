@@ -1,0 +1,156 @@
+# NetworkPolicy ports are destination pod ports, not Service ports.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: stlhub-default-deny
+  namespace: stlhub
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: stlhub-dns
+  namespace: stlhub
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+        - ipBlock:
+            cidr: 10.43.0.10/32
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: stlhub-app
+  namespace: stlhub
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: stlhub
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: DoesNotExist
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - {protocol: TCP, port: 3000}
+    # Kubernetes API port-forward arrives from a node. Keep this path for
+    # break-glass recovery even when Traefik or LaminarAuth is unavailable.
+    - from:
+        - ipBlock: {cidr: 192.168.1.102/32} # backdraft
+        - ipBlock: {cidr: 192.168.1.198/32} # eisbox
+        - ipBlock: {cidr: 192.168.1.205/32} # laminarflow
+        - ipBlock: {cidr: 192.168.1.112/32} # polecat
+        - ipBlock: {cidr: 192.168.1.94/32}  # pragmatic
+        - ipBlock: {cidr: 192.168.1.137/32} # prancingdonkey
+        - ipBlock: {cidr: 192.168.1.58/32}  # puckfair
+        - ipBlock: {cidr: 192.168.1.186/32} # standpunkt
+        - ipBlock: {cidr: 192.168.1.23/32}  # stepwise
+        - ipBlock: {cidr: 192.168.1.207/32} # thorzero
+      ports:
+        - {protocol: TCP, port: 3000}
+  egress:
+    # Text model: ollama-laminarflow. Match its sole current endpoint pod.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ollama
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ollama
+              localk8s.io/ollama-pool: laminarflow
+        - ipBlock: {cidr: 10.43.157.120/32}
+      ports:
+        - {protocol: TCP, port: 11434}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: stlhub-mesh
+        - ipBlock: {cidr: 10.43.93.63/32}
+      ports:
+        - {protocol: TCP, port: 8000}
+    # VLM_ENDPOINTS resolves inside the app pod to eisbox and laminarflow.
+    - to:
+        - ipBlock: {cidr: 192.168.1.198/32}
+        - ipBlock: {cidr: 192.168.1.205/32}
+      ports:
+        - {protocol: TCP, port: 11434}
+        - {protocol: TCP, port: 11435}
+        - {protocol: TCP, port: 11436}
+    # OpenAI, OpenRouter and provider-returned image URLs use public HTTPS.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+      ports:
+        - {protocol: TCP, port: 443}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: stlhub-mesh
+  namespace: stlhub
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: stlhub-mesh
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: stlhub
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: DoesNotExist
+      ports:
+        - {protocol: TCP, port: 8000}
+    # The kubelet's /healthz and /livez probes originate at node addresses.
+    - from:
+        - ipBlock: {cidr: 192.168.1.102/32}
+        - ipBlock: {cidr: 192.168.1.198/32}
+        - ipBlock: {cidr: 192.168.1.205/32}
+        - ipBlock: {cidr: 192.168.1.112/32}
+        - ipBlock: {cidr: 192.168.1.94/32}
+        - ipBlock: {cidr: 192.168.1.137/32}
+        - ipBlock: {cidr: 192.168.1.58/32}
+        - ipBlock: {cidr: 192.168.1.186/32}
+        - ipBlock: {cidr: 192.168.1.23/32}
+        - ipBlock: {cidr: 192.168.1.207/32}
+      ports:
+        - {protocol: TCP, port: 8000}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: trellis2
+          podSelector:
+            matchLabels:
+              app: trellis2
+        - ipBlock: {cidr: 10.43.183.7/32}
+      ports:
+        - {protocol: TCP, port: 7860}
