@@ -16,9 +16,10 @@ Deployed to the laminarflow cluster on 2026-09-17:
 - The app and mesh deployments are Ready on `pragmatic`. The `stlhub-data` PVC
   is Bound there with 20 GiB allocated.
 - At initial deployment, `stl.wehden.com` was a DNS-only A record to
-  `192.168.1.205`. HTTP redirected to HTTPS, and the namespace had a dedicated
-  Let's Encrypt certificate valid through 2026-12-17. See the
-  [LaminarAuth cutover](laminarauth-cutover.md) for the staged replacement.
+  `192.168.1.205`. On 2026-10-03 the [LaminarAuth cutover](laminarauth-cutover.md)
+  replaced it with a proxied tunnel CNAME, the sole protected Traefik route and
+  namespace default-deny policy. The prior Let's Encrypt certificate remains in
+  `stlhub-tls` as rollback material through its 2026-12-17 expiry.
 - The OpenRouter secret is present. A two-token authenticated request to
   `anthropic/claude-sonnet-5` returned HTTP 200.
 - The deployed Qwen path produced an STL and PNG, then ran the vision review.
@@ -42,8 +43,9 @@ Two containers in one namespace, `stlhub`:
 | `stlhub` | `k8s/app.yaml` | `stlhub/app:0.1.0` (998MB) | 3000 | Next.js web app; compiles OpenSCAD to STL |
 | `stlhub-mesh` | `k8s/mesh.yaml` | `stlhub/mesh:0.1.0` (899MB) | 8000 | Drives TRELLIS image-to-3D; conditions meshes |
 
-`k8s/ingress.yaml` is supplied separately. Apply it only through the
-[LaminarAuth cutover](laminarauth-cutover.md), after its prerequisites pass.
+`k8s/ingress.yaml` and `k8s/network-policy.yaml` are live. Treat changes to
+them as changes to the [LaminarAuth cutover](laminarauth-cutover.md) security
+boundary and re-run its verification checks.
 
 Both images were built on `stepwise`, pushed to the cluster registry, and pinned
 by digest in the deployment manifests.
@@ -80,7 +82,7 @@ mesh service's `/work` is entirely reconstructable and safe to lose on restart.
 
 ### Network
 
-- `stlhub` needs to be reachable by its authorized users. The staged ingress
+- `stlhub` needs to be reachable by its authorized users. The live ingress
   serves **`stl.wehden.com`** on Traefik `web` through LaminarAuth validation;
   Cloudflare terminates TLS. The previous direct HTTP/HTTPS ingress and redirect
   are retained in the [rollback manifest](rollback/stlhub-direct-ingress-20260926.yaml).

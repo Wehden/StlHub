@@ -167,11 +167,12 @@ kubectl apply -f k8s/backup.yaml
 kubectl apply -f k8s/monitoring.yaml
 ```
 
-The protected Ingress and NetworkPolicy require the separate
-[LaminarAuth cutover](docs/laminarauth-cutover.md). Remove the old `stlhub-http`
-and `stlhub-https` Ingresses and `stlhub-https-redirect` Middleware before
-applying `k8s/ingress.yaml`; applying the new file alone leaves direct routes
-that bypass validation. Retain the existing `stlhub-tls` Secret for rollback.
+The protected Ingress and NetworkPolicy are live through the separate
+[LaminarAuth cutover](docs/laminarauth-cutover.md). The old `stlhub-http` and
+`stlhub-https` Ingresses and `stlhub-https-redirect` Middleware must remain
+absent; applying `k8s/ingress.yaml` without removing them would restore direct
+routes that bypass validation. Retain the existing `stlhub-tls` Secret for
+rollback.
 
 The app runs one replica on `pragmatic` with a `Recreate` rollout — state is
 SQLite on a ReadWriteOnce volume and the job watcher is in-process, so a second
@@ -184,12 +185,11 @@ Served at `https://stl.wehden.com/`.
 ### Access control
 
 STL.Hub has no user accounts. Before the LaminarAuth cutover,
-`stl.wehden.com` resolves to a private address and anyone with LAN or cluster
-access can list and delete models or spend the server's model-provider credit.
-After cutover, Cloudflare Access and the protected Traefik Ingress gate the
-public route, while the namespace NetworkPolicy restricts direct origin access.
-The current deployment has no `stlhub-auth` Secret, and this cutover does not
-add Basic Auth.
+`stl.wehden.com` resolved to a private address and anyone with LAN or cluster
+access could list and delete models or spend the server's model-provider credit.
+Cloudflare Access and the protected Traefik Ingress now gate the public route,
+while the namespace NetworkPolicy restricts direct origin access. The current
+deployment has no `stlhub-auth` Secret, and the cutover did not add Basic Auth.
 
 Creating the secret (above) and restarting the deployment puts every page and API
 route behind an HTTP Basic login (`src/proxy.ts`, `src/lib/auth.ts`). It is
