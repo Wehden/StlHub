@@ -1,0 +1,18 @@
+{
+  "pod": "stlhub-ci-canary-f3ec28e-20261004",
+  "image": "laminarflow:30500/stlhub/ci@sha256:80b447bec8b3d44a5661ee372987fe36e119154547d7da2dc9b63177ed50ef1e",
+  "node": "standpunkt",
+  "source_commit": "f3ec28e2f99f0ac77bc247e725bd29fdca8afacb",
+  "steps": {
+    "app": 0,
+    "mesh": 0
+  },
+  "exit_code": 0,
+  "cleanup": {
+    "exit_status": 0,
+    "stdout": "pod \"stlhub-ci-canary-f3ec28e-20261004\" deleted from stlhub-ci namespace\n",
+    "stderr": ""
+  },
+  "seconds": 37.917,
+  "passed": true
+}

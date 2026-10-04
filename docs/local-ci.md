@@ -88,10 +88,9 @@ child-process leakage. These tests also run in the existing app-checks script.
 
 The existing GitHub workflow, routing variable, runners, cluster manifests and
 branch protections are unchanged. This work neither registers a runner nor
-changes credentials, access or network policy. The hardened dispatcher has
-mocked local validation; a live Standpunkt dispatch/cancellation canary still
-needs operator approval and is required before treating those changes as
-cluster-qualified. The local command itself needs no Kubernetes access.
+changes credentials, access or network policy. The hardened dispatcher has local failure-injection validation and a successful
+manual Standpunkt app/mesh canary (see below). Live cluster cancellation remains
+unmeasured. The local command itself needs no Kubernetes access.
 
 A read-only GitHub check on 2026-10-04 found the existing `stlhub-standpunkt`
 runner online and idle, with `self-hosted`, `Linux`, `X64`, `stlhub-local` and
@@ -121,3 +120,26 @@ instrument the separate MeshFix child or real TRELLIS, and is not total product
 or UI coverage. No arbitrary percentage gate is introduced. Dependency setup,
 image pulls, hosted queue time and real inference are outside the warm timings.
 There is no matched hosted baseline or statistically established speedup here.
+
+
+## Standpunkt canary, 2026-10-04
+
+The committed integrated source `f3ec28e2f99f0ac77bc247e725bd29fdca8afacb`
+was dispatched directly through the existing namespace and pinned image, without
+publishing the branch or registering anything. The actual worker node was
+`standpunkt`, its image ID matched the configured digest, and its service-account
+token mount was disabled. The existing runner was left untouched.
+
+The worker ran `app-checks.sh` and `mesh-checks.sh`: npm installation, lint,
+17 mocked app regressions, 9 CI failure tests, the normal **Turbopack** production
+build, TypeScript, mesh compilation and 15 passed / 1 skipped mesh tests.
+Both step exits and the worker exit were zero. Dispatch through confirmed
+cleanup took **37.917 seconds**; an independent `kubectl get --ignore-not-found`
+confirmed the exact pod no longer existed. See the [raw receipt](local-ci-standpunkt.json).
+
+This verifies direct dispatch on Standpunkt, not a GitHub-triggered workflow.
+It does not include the additional local standalone HTTP smoke or coverage
+instrumentation, because it deliberately ran the existing workflow's exact
+app/mesh commands. No real inference, production rollout or security changes
+were performed. Npm reported six dependency audit findings (five high, one
+critical); dependency upgrades remain outside this CI/selector change.
