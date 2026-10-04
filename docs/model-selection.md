@@ -59,4 +59,19 @@ Based on upstream `0ed5d16` in an isolated branch. Node v26.3.1 / Python 3.14.6 
 - `git diff --check`: passed.
 - `bash scripts/ci/app-checks.sh`: installation, lint and mocked tests passed; the default Turbopack build could not bind an internal worker port (`Operation not permitted`). The subsequent supported webpack build passed without changing build configuration. The script's final typecheck was therefore run separately.
 
-No live account catalogue or paid model request was used for verification. No browser interaction test was run; selector output was rendered in the regression suite. The Node 22 CI lane still needs its normal run. No push, PR, merge or deployment was performed.
+No live account catalogue or paid model request was used for verification. The Node 22 CI lane still needs its normal run. No push, PR, merge or deployment was performed.
+
+### Browser verification — 2026-10-04
+
+The supported Codex in-app browser exercised the production webpack build against a disposable SQLite database and a fetch interceptor that rejects all unrecognized outbound requests. The test server bound only to loopback, with dummy process-local provider settings. The normal sandbox blocked listening; the standard approved execution escalation allowed the loopback server.
+
+- Created a project with Auto; saw the configured preference and exact returned model revision.
+- Changed to an exact model, reloaded, and sent another request: the choice persisted and the new answer named that exact model. The earlier answer retained its original attribution.
+- Opened an existing fixture project, changed it to Auto and reloaded: the selection persisted and historical attribution remained unchanged.
+- Advanced the fixture clock beyond the refresh interval and simulated HTTP 500: the selector displayed cached eligibility and refresh failure.
+- Advanced beyond the stale limit: Auto became unavailable, kept its saved value, and an attempted request failed without an inference call.
+- Recovered the catalogue without the preferred model: Auto selected the configured alternative and explained the skipped model; a new compatible model remained unranked.
+- Simulated inference HTTP 503: the UI showed an explicit failure; the request log confirmed one inference attempt and no model retry.
+- Removed a saved exact model from the catalogue: its unavailable choice stayed selected, the history stayed intact, and a new request failed without substitution or inference.
+
+The browser run made exactly three mocked inference calls (two successful responses and one simulated 503). Geometry rendering and paid/live inference were not exercised by this smoke test. Screenshot evidence was saved in the task workspace `ui-verification/`; no production data, credentials or CI configuration was changed.
