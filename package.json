@@ -6,7 +6,10 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "ci:local": "python3 scripts/ci/local.py",
+    "ci:quick": "python3 scripts/ci/local.py --quick",
+    "test": "tsc -p tsconfig.tests.json && node --test tests/*.test.cjs"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.8",

@@ -212,3 +212,15 @@ generated model files, a manifest, and a SHA-256 checksum. The backup PV uses
 the `Retain` reclaim policy. The newest 14 archives are kept (`BACKUP_KEEP`);
 older ones are pruned only after that night's archive has been written and its
 checksum verified, so a run of failing backups never deletes the good ones.
+
+### Design model selection
+
+New projects offer **Select best available**, backed by the account-eligible OpenRouter vision catalogue and an explicit ordered preference policy. Exact models can also be selected on the project page. Responses and versions retain the exact model used. See [model selection](docs/model-selection.md) for policy/price caps, cache and outage behavior, migration/rollback notes, and mocked tests. This does not change image generation or the separate visual review service.
+
+### Local CI
+
+Run `npm run ci:local -- --install` once in an isolated checkout, then
+`npm run ci:local` for repeat checks or `npm run ci:quick` for feedback without
+a production build. Logs, timing receipts and mesh coverage land in `.ci/`.
+See [local CI](docs/local-ci.md) for prerequisites, explicit webpack execution,
+coverage boundaries and the existing CFD-style Standpunkt dispatcher.

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { ModelSelector, ModelProvenance } from "@/components/ModelSelector";
 import { ModelViewer } from "@/components/ModelViewer";
 import type {
   BuildMethod,
@@ -11,6 +12,7 @@ import type {
   Message,
   MethodInfo,
   ModelAvailability,
+  ModelChoice,
   PrintabilityCritique,
   Project,
   RenderReview,
@@ -250,6 +252,26 @@ export default function ProjectPage() {
     }
   }
 
+  async function changeModel(model: ModelChoice) {
+    if (sending) return;
+    setSending(true);
+    setError(null);
+    try {
+      const response = await fetch(`/api/projects/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? "Could not save model selection.");
+      setProject(data.project);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not save model selection.");
+    } finally {
+      setSending(false);
+    }
+  }
+
   function sendMessage() {
     const text = input.trim();
     if (!text || sending) return;
@@ -269,6 +291,7 @@ export default function ProjectPage() {
         project_id: id,
         role: "user",
         content: text,
+        model_attribution: null,
         created_at: Date.now(),
       },
     ]);
@@ -480,6 +503,11 @@ export default function ProjectPage() {
           )}
         </div>
       </header>
+      {project && (
+        <div className="mb-4">
+          <ModelSelector models={models} value={project.model} onChange={(value) => void changeModel(value)} disabled={sending} />
+        </div>
+      )}
 
       <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-[1.2fr_1fr]">
         <section className="flex min-h-[420px] flex-col rounded-xl border border-border bg-surface">
@@ -554,6 +582,7 @@ export default function ProjectPage() {
           {/* The SELECTED version's source, like the viewer and the download
               beside it — not the newest generation's, which may be a mesh with
               no source at all while an older scripted version is on screen. */}
+          <ModelProvenance value={latestGeneration?.model_attribution ?? null} />
           {showCode && latestGeneration?.scad_code && (
             <pre className="max-h-64 overflow-auto border-t border-border bg-black/30 p-4 text-xs text-neutral-300">
               {latestGeneration.scad_code}
@@ -684,6 +713,7 @@ export default function ProjectPage() {
                 }`}
               >
                 {m.content}
+                <ModelProvenance value={m.model_attribution} />
               </div>
             ))}
 

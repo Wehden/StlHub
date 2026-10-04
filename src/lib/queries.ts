@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { ModelAttribution } from "./types";
 import {
   db,
   type GenerationRow,
@@ -10,7 +11,7 @@ import {
   type MessageRow,
   type ProjectRow,
 } from "./db";
-import { DEFAULT_MODEL, type ModelChoice } from "./modelChoices";
+import { DEFAULT_MODEL, selectionFields, type ModelChoice } from "./modelChoices";
 
 export function createProject(
   name: string,
@@ -22,13 +23,14 @@ export function createProject(
     id: randomUUID(),
     name,
     model,
+    ...selectionFields(model),
     brief,
     created_at: now,
     updated_at: now,
   };
   db.prepare(
-    `INSERT INTO projects (id, name, model, brief, created_at, updated_at)
-     VALUES (@id, @name, @model, @brief, @created_at, @updated_at)`
+    `INSERT INTO projects (id, name, model, model_policy, model_provider, model_id, brief, created_at, updated_at)
+     VALUES (@id, @name, @model, @model_policy, @model_provider, @model_id, @brief, @created_at, @updated_at)`
   ).run(project);
   return project;
 }
@@ -81,11 +83,8 @@ export function renameProject(id: string, name: string) {
 }
 
 export function setProjectModel(id: string, model: ModelChoice) {
-  db.prepare("UPDATE projects SET model = ?, updated_at = ? WHERE id = ?").run(
-    model,
-    Date.now(),
-    id
-  );
+  db.prepare("UPDATE projects SET model = @model, model_policy = @model_policy, model_provider = @model_provider, model_id = @model_id, updated_at = @now WHERE id = @id")
+    .run({ id, model, now: Date.now(), ...selectionFields(model) });
 }
 
 export function touchProject(id: string) {
@@ -105,17 +104,19 @@ export function getMessages(projectId: string): MessageRow[] {
 export function addMessage(
   projectId: string,
   role: "user" | "assistant",
-  content: string
+  content: string,
+  attribution: ModelAttribution | null = null
 ): MessageRow {
   const message: MessageRow = {
     id: randomUUID(),
     project_id: projectId,
     role,
     content,
+    model_attribution: attribution ? JSON.stringify(attribution) : null,
     created_at: Date.now(),
   };
   db.prepare(
-    "INSERT INTO messages (id, project_id, role, content, created_at) VALUES (@id, @project_id, @role, @content, @created_at)"
+    "INSERT INTO messages (id, project_id, role, content, created_at, model_attribution) VALUES (@id, @project_id, @role, @content, @created_at, @model_attribution)"
   ).run(message);
   return message;
 }
@@ -144,13 +145,14 @@ export function addGeneration(
   error: string | null,
   id: string = randomUUID(),
   source: GenerationSource = "openscad",
-  method: BuildMethod = "parametric"
+  method: BuildMethod = "parametric",
+  attribution: ModelAttribution | null = null
 ): GenerationRow {
   db.prepare(
     `INSERT INTO generations
-       (id, project_id, scad_code, has_stl, has_thumbnail, error, created_at, source, method)
+       (id, project_id, scad_code, has_stl, has_thumbnail, error, created_at, source, method, model_attribution)
      VALUES (@id, @project_id, @scad_code, @has_stl, @has_thumbnail, @error, @created_at,
-             @source, @method)`
+             @source, @method, @model_attribution)`
   ).run({
     id,
     project_id: projectId,
@@ -161,6 +163,7 @@ export function addGeneration(
     created_at: Date.now(),
     source,
     method,
+    model_attribution: attribution ? JSON.stringify(attribution) : null,
   });
   return getGeneration(id)!;
 }
@@ -402,4 +405,16 @@ export function listActivity(limit = 40): ActivityEvent[] {
   }
 
   return events.sort((a, b) => b.at - a.at).slice(0, limit);
+}
+
+export function startDesignRun(projectId: string, attribution: ModelAttribution) {
+  const id = randomUUID();
+  db.prepare("INSERT INTO design_runs (id, project_id, attribution, status, created_at) VALUES (?, ?, ?, 'running', ?)")
+    .run(id, projectId, JSON.stringify(attribution), Date.now());
+  return id;
+}
+
+export function finishDesignRun(id: string, attribution: ModelAttribution, error: string | null = null) {
+  db.prepare("UPDATE design_runs SET attribution = ?, status = ?, error = ? WHERE id = ?")
+    .run(JSON.stringify(attribution), error ? "failed" : "completed", error, id);
 }

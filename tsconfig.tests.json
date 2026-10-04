@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "noEmit": false,
+    "incremental": false,
+    "outDir": ".test-build",
+    "rootDir": "src",
+    "ignoreDeprecations": "5.0"
+  },
+  "include": [
+    "src/lib/**/*.ts",
+    "src/app/api/**/*.ts",
+    "src/components/ModelSelector.tsx"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
+}

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { generateDesign, resolveModel } from "@/lib/design";
+import { runDesign } from "@/lib/design";
 import { renderScad } from "@/lib/openscad";
 import {
   addGeneration,
@@ -67,19 +67,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   addMessage(id, "user", userText);
 
-  // A project may have been created against a model this deployment cannot serve
-  // (a key was removed), so fall back rather than 502.
-  const { model, fellBackFrom } = resolveModel(project.model);
 
   let result;
   try {
-    result = await generateDesign(model, history, userText, previousFeedback(previousGeneration));
+    result = await runDesign(id, project.model, history, userText, previousFeedback(previousGeneration));
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to reach the design model.";
     return NextResponse.json({ error: message }, { status: 502 });
   }
 
-  const assistantMessage = addMessage(id, "assistant", result.assistantText);
+  const assistantMessage = addMessage(id, "assistant", result.assistantText, result.attribution);
 
   let generation = null;
   let review = null;
@@ -93,7 +90,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       rendered.stlOk,
       rendered.thumbnailOk,
       rendered.error,
-      generationId
+      generationId,
+      "openscad",
+      "parametric",
+      result.attribution
     );
 
     // The turn produced a new version, so the refinement is now part of what the
@@ -120,7 +120,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     generation,
     review,
     reviewPending,
-    modelUsed: model,
-    modelFellBackFrom: fellBackFrom,
+    modelUsed: result.attribution.responseModelId ?? result.attribution.modelId,
+    modelAttribution: result.attribution,
+    modelFellBackFrom: null,
   });
 }

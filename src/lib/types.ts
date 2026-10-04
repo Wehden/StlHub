@@ -1,4 +1,15 @@
-export type ModelChoice = "qwen" | "openrouter" | "openai";
+export type ModelChoice = "qwen" | "openrouter" | "openai" | "auto" | `openrouter:${string}`;
+
+export type ModelAttribution = {
+  requested: ModelChoice;
+  provider: "qwen" | "openrouter" | "openai";
+  modelId: string;
+  responseModelId: string | null;
+  policyId: string | null;
+  reason: string;
+  catalogueFetchedAt: number | null;
+  catalogueStale: boolean;
+};
 
 /** How a version was produced. A project can hold versions from all three. */
 export type BuildMethod = "parametric" | "generated-image" | "uploaded-image";
@@ -28,6 +39,7 @@ export type Message = {
   role: "user" | "assistant";
   content: string;
   created_at: number;
+  model_attribution: string | null;
 };
 
 export type GenerationSource = "openscad" | "trellis";
@@ -49,6 +61,7 @@ export type Generation = {
   review_json: string | null;
   printability_json: string | null;
   vlm_endpoint: string | null;
+  model_attribution: string | null;
 };
 
 export type RenderReview = {

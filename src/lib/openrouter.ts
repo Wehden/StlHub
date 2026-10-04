@@ -1,4 +1,5 @@
 import type { MessageRow } from "./db";
+import { routerConfig, type CatalogueModel, type PriceCaps } from "./modelCatalogue";
 import {
   SYSTEM_PROMPT,
   type ContentPart,
@@ -15,23 +16,13 @@ import {
  * cluster's own endpoint — only the host and key differ.
  */
 
-const BASE_URL = (process.env.OPENROUTER_BASE_URL ?? "https://openrouter.ai/api/v1").replace(
-  /\/+$/,
-  ""
-);
-// Any OpenRouter slug works; override with OPENROUTER_MODEL to switch provider
-// or model without touching code.
-const MODEL = process.env.OPENROUTER_MODEL ?? "anthropic/claude-sonnet-5";
-// STL_HUB_KEY is where this deployment keeps its OpenRouter key; OPENROUTER_API_KEY
-// is honoured too so the module works with the conventional name.
-const API_KEY = process.env.STL_HUB_KEY ?? process.env.OPENROUTER_API_KEY;
 const TIMEOUT_MS = Number(process.env.OPENROUTER_TIMEOUT_MS ?? 180_000);
 // OpenRouter attributes traffic with these; both are optional.
 const REFERER = process.env.OPENROUTER_REFERER;
 const TITLE = process.env.OPENROUTER_TITLE ?? "STL.Hub";
 
 export function isOpenRouterConfigured(): boolean {
-  return Boolean(API_KEY);
+  return Boolean(routerConfig().key);
 }
 
 // Content is a string for a plain turn, or OpenAI-style parts when a reference
@@ -41,7 +32,8 @@ type ChatMessage = {
   content: string | ContentPart[];
 };
 
-async function callOpenRouter(messages: ChatMessage[]): Promise<string> {
+async function callOpenRouter(messages: ChatMessage[], model: CatalogueModel, maxPrice: PriceCaps): Promise<{ text: string; responseModelId: string | null }> {
+  const { baseUrl: BASE_URL, key: API_KEY } = routerConfig();
   if (!API_KEY) {
     throw new Error(
       "No OpenRouter key is set (STL_HUB_KEY or OPENROUTER_API_KEY), so the OpenRouter model is unavailable. Use the cluster Qwen model instead."
@@ -62,10 +54,11 @@ async function callOpenRouter(messages: ChatMessage[]): Promise<string> {
         "X-Title": TITLE,
       },
       body: JSON.stringify({
-        model: MODEL,
+        model: model.id,
         messages,
-        temperature: 0.4,
-        max_tokens: 8192,
+        ...(model.parameters.includes("temperature") ? { temperature: 0.4 } : {}),
+        max_tokens: Math.min(8192, model.maxOutput),
+        provider: { require_parameters: true, max_price: maxPrice },
       }),
       signal: controller.signal,
     });
@@ -73,43 +66,45 @@ async function callOpenRouter(messages: ChatMessage[]): Promise<string> {
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error("The OpenRouter request timed out.");
     }
-    throw new Error(`Failed to reach OpenRouter: ${(err as Error).message}`);
+    throw new Error("Failed to reach OpenRouter. No alternate model was called.");
   } finally {
     clearTimeout(timer);
   }
 
   if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`OpenRouter request failed (${res.status}): ${body.slice(0, 300)}`);
+    throw new Error(`OpenRouter request failed (${res.status}). No alternate model was called.`);
   }
 
   const data = await res.json();
   // OpenRouter surfaces upstream provider failures as a 200 with an error body.
   if (data?.error) {
-    throw new Error(`OpenRouter returned an error: ${String(data.error?.message ?? data.error)}`);
+    throw new Error("OpenRouter returned a provider error. No alternate model was called.");
   }
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content !== "string" || !content.trim()) {
     throw new Error("OpenRouter returned an empty response.");
   }
-  return content;
+  return { text: content, responseModelId: typeof data.model === "string" ? data.model : null };
 }
 
 export async function generateDesignWithOpenRouter(
   history: MessageRow[],
   latestUserMessage: string,
-  context: DesignContext
-): Promise<ChatResult> {
+  context: DesignContext,
+  model: CatalogueModel,
+  maxPrice: PriceCaps
+): Promise<ChatResult & { responseModelId: string | null }> {
   const messages: ChatMessage[] = [
     { role: "system", content: SYSTEM_PROMPT },
     ...history.map((m) => ({ role: m.role, content: m.content })),
     { role: "user", content: buildUserPayload(latestUserMessage, context) },
   ];
 
-  const assistantText = await callOpenRouter(messages);
-  return { assistantText, scadCode: extractScadCode(assistantText) };
+  const { text: assistantText, responseModelId } = await callOpenRouter(messages, model, maxPrice);
+  return { assistantText, scadCode: extractScadCode(assistantText), responseModelId };
 }
 
 export function openRouterConfig() {
-  return { baseUrl: BASE_URL, model: MODEL, configured: isOpenRouterConfigured() };
+  const { baseUrl, model } = routerConfig();
+  return { baseUrl, model, configured: isOpenRouterConfigured() };
 }

@@ -7,7 +7,6 @@ import { imageGenConfig } from "@/lib/imagegen";
 import { openAIConfig } from "@/lib/openai";
 import { vlmConfig } from "@/lib/vlm";
 import { meshConfig } from "@/lib/mesh";
-import { modelAvailability } from "@/lib/design";
 import { ensureWatcher } from "@/lib/trellisJob";
 import { authState, isAuthorized } from "@/lib/auth";
 
@@ -70,11 +69,12 @@ export async function GET(request: Request) {
         imagegen: imageGenConfig(),
         vlm: vlmConfig(),
         mesh: meshConfig(),
-        models: modelAvailability().map((m) => ({
-          value: m.value,
-          available: m.available,
-          reason: m.unavailableReason,
-        })),
+        // Readiness remains local; catalogue refreshes belong to the selector.
+        models: [
+          { value: "qwen", available: true, reason: null },
+          { value: "openrouter", available: openRouterConfig().configured, reason: "Account eligibility is checked when selecting a model." },
+          { value: "openai", available: openAIConfig().configured, reason: null },
+        ],
       },
     },
     { status: ok ? 200 : 503 }

@@ -27,11 +27,11 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     messages: getMessages(id),
     generations: getGenerations(id),
     jobs: listJobs(id),
-    models: modelAvailability(),
+    models: await modelAvailability(),
     methods: buildMethods(),
     imageModels: IMAGE_MODELS,
     defaultImageModel: defaultImageModel(),
-  });
+  }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -47,6 +47,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   if (!hasName && !hasModel) {
     return NextResponse.json({ error: "name or model is required" }, { status: 400 });
   }
+  if (hasModel && !isModelChoice(body.model)) {
+    return NextResponse.json({ error: "model is not a known choice" }, { status: 400 });
+  }
 
   if (hasName) {
     const name = String(body.name).trim();
@@ -57,9 +60,6 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   }
 
   if (hasModel) {
-    if (!isModelChoice(body.model)) {
-      return NextResponse.json({ error: "model is not a known choice" }, { status: 400 });
-    }
     setProjectModel(id, body.model);
   }
 

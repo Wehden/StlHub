@@ -38,7 +38,6 @@ import re
 import signal
 import subprocess
 import sys
-import tarfile
 import tempfile
 import threading
 import time
@@ -50,7 +49,7 @@ cancelled = threading.Event()
 
 
 def kubectl(*args: str, **kwargs) -> subprocess.CompletedProcess:
-    return subprocess.run(["kubectl", "-n", NAMESPACE, *args], text=True, **kwargs)
+    return subprocess.run(["kubectl", "--request-timeout=30s", "-n", NAMESPACE, *args], text=True, **kwargs)
 
 
 def worker_script(steps: list[tuple[str, str]]) -> str:
@@ -110,15 +109,14 @@ def worker_manifest(name: str, image: str, node: str, cpu: str, memory: str,
     }
 
 
-def stream_source(pod: str, source: Path) -> None:
+def stream_source(pod: str, source: Path, revision: str = "HEAD") -> None:
     """Send the checkout in over exec, as CFD streams its bundle, then release
     the worker. This is the only thing exec is used for — see the module note."""
     with tempfile.NamedTemporaryFile(suffix=".tar") as archive:
-        with tarfile.open(archive.name, "w") as tar:
-            for entry in sorted(source.iterdir()):
-                if entry.name in {".git", "node_modules", ".next", "storage"}:
-                    continue
-                tar.add(entry, arcname=entry.name)
+        # Only the committed source is transported. Never traverse developer
+        # .env files, virtualenvs, caches, symlink targets or generated data.
+        subprocess.run(["git", "-C", str(source), "archive", "--format=tar",
+                        "--output=" + archive.name, revision], check=True)
         with open(archive.name, "rb") as handle:
             result = subprocess.run(
                 ["kubectl", "-n", NAMESPACE, "exec", "-i", pod, "--",
@@ -127,7 +125,7 @@ def stream_source(pod: str, source: Path) -> None:
                  "sh", "-c",
                  "mkdir -p /workspace && tar xf - --no-same-owner -C /workspace "
                  "&& touch /workspace/.ready"],
-                stdin=handle, text=True, capture_output=True,
+                stdin=handle, text=True, capture_output=True, timeout=120,
             )
     if result.returncode != 0:
         raise RuntimeError(f"streaming the checkout failed: {result.stderr[:400]}")
@@ -138,17 +136,29 @@ def follow_logs(pod: str, log_path: Path) -> None:
     with log_path.open("w") as handle:
         process = subprocess.Popen(
             ["kubectl", "-n", NAMESPACE, "logs", "-f", pod],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            stdout=handle, stderr=subprocess.STDOUT, text=True,
         )
-        assert process.stdout is not None
-        for line in process.stdout:
-            if cancelled.is_set():
+        deadline = time.monotonic() + 2400
+        try:
+            with log_path.open() as reader:
+                while process.poll() is None:
+                    text = reader.read()
+                    if text:
+                        print(text, end="", flush=True)
+                    if cancelled.is_set() or time.monotonic() >= deadline:
+                        raise RuntimeError("log collection cancelled or exceeded its deadline")
+                    time.sleep(0.2)
+                print(reader.read(), end="", flush=True)
+            if process.returncode != 0:
+                raise RuntimeError(f"log collection failed: {process.returncode}")
+        finally:
+            if process.poll() is None:
                 process.terminate()
-                break
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            handle.write(line)
-        process.wait()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
 
 
 def exit_code(pod: str, timeout_s: int = 120) -> int | None:
@@ -170,6 +180,15 @@ def exit_code(pod: str, timeout_s: int = 120) -> int | None:
     return None
 
 
+def successful(receipt: dict, expected: list[str], was_cancelled: bool) -> bool:
+    """A green container is insufficient: require every check and cleanup."""
+    return (not was_cancelled and not receipt.get("error")
+            and receipt.get("exit_code") == 0
+            and receipt.get("cleanup", {}).get("exit_status") == 0
+            and set(receipt.get("steps", {})) == set(expected)
+            and all(code == 0 for code in receipt["steps"].values()))
+
+
 def main() -> int:
     global NAMESPACE
     parser = argparse.ArgumentParser()
@@ -189,9 +208,18 @@ def main() -> int:
     if not steps or any(len(s) != 2 or not re.fullmatch(r"[a-z0-9-]+", s[0]) for s in steps):
         parser.error("--step must be NAME=COMMAND with a lowercase NAME, at least once")
 
-    args.output.mkdir(parents=True, exist_ok=True)
+    if len({name for name, _ in steps}) != len(steps):
+        parser.error("step names must be unique")
+    if not re.fullmatch(r".+@sha256:[0-9a-f]{64}", args.image):
+        parser.error("--image must use an immutable sha256 digest")
+    for diff_args in ([], ["--cached"]):
+        if subprocess.run(["git", "-C", str(args.source), "diff", "--quiet", *diff_args]).returncode:
+            parser.error("commit tracked changes before dispatch; only HEAD is transported")
+    source_commit = subprocess.check_output(
+        ["git", "-C", str(args.source), "rev-parse", "HEAD"], text=True).strip()
+    args.output.mkdir(parents=True, exist_ok=False)
     receipt: dict = {"pod": args.name, "image": args.image, "node": args.node,
-                     "steps": {}, "exit_code": None}
+                     "source_commit": source_commit, "steps": {}, "exit_code": None}
 
     def on_signal(signum, _frame):
         cancelled.set()
@@ -203,48 +231,71 @@ def main() -> int:
     manifest = worker_manifest(args.name, args.image, args.node, args.cpu, args.memory,
                                worker_script(steps))
     code: int | None = None
+    created_here = False
+    started = time.monotonic()
     try:
-        created = kubectl("apply", "-f", "-", input=json.dumps(manifest), capture_output=True)
+        created = kubectl("create", "-f", "-", input=json.dumps(manifest), capture_output=True)
         if created.returncode != 0:
             print(created.stderr, file=sys.stderr)
             return 1
 
-        ready = kubectl("wait", "--for=condition=Ready", f"pod/{args.name}",
-                        "--timeout=300s", capture_output=True)
+        created_here = True
+        readiness_deadline = time.monotonic() + 300
+        while True:
+            if cancelled.is_set():
+                raise RuntimeError("cancelled before readiness")
+            ready = kubectl("wait", "--for=condition=Ready", f"pod/{args.name}",
+                            "--timeout=5s", capture_output=True)
+            if ready.returncode == 0 or time.monotonic() >= readiness_deadline:
+                break
+            cancelled.wait(0.5)
         if ready.returncode != 0:
             print(ready.stderr or ready.stdout, file=sys.stderr)
             described = kubectl("describe", "pod", args.name, capture_output=True)
             (args.output / "describe.txt").write_text(described.stdout)
             return 1
 
-        stream_source(args.name, args.source)
+        stream_source(args.name, args.source, source_commit)
         follow_logs(args.name, args.output / "worker.log")
         code = exit_code(args.name)
         receipt["exit_code"] = code
 
         log_text = (args.output / "worker.log").read_text()
         for match in re.finditer(rf"^{STEP_MARKER} (\S+) exit=(\d+)$", log_text, re.M):
+            if match.group(1) in receipt["steps"]:
+                raise RuntimeError(f"duplicate receipt for step {match.group(1)}")
             receipt["steps"][match.group(1)] = int(match.group(2))
         for name, step_code in receipt["steps"].items():
             print(f"{'ok' if step_code == 0 else 'FAILED'}: {name} (exit {step_code})", flush=True)
         missing = [name for name, _ in steps if name not in receipt["steps"]]
         if missing:
             print(f"steps that never reported: {', '.join(missing)}", flush=True)
+    except Exception as error:
+        receipt["error"] = str(error)
+        code = None
     finally:
-        # Always, including on cancellation: a leaked pod holds the node's CPU.
-        wait = ["--wait=false", "--request-timeout=5s"] if cancelled.is_set() else \
-               ["--wait=true", "--timeout=60s"]
-        deleted = kubectl("delete", "pod", args.name, "--ignore-not-found=true",
-                          *wait, capture_output=True)
-        receipt["cleanup"] = {"exit_status": deleted.returncode,
-                              "stdout": deleted.stdout, "stderr": deleted.stderr}
+        # Only delete the pod this invocation created. A name collision must
+        # never alter or delete another run's pod. Wait for confirmed deletion.
+        if created_here:
+            try:
+                deleted = kubectl("delete", "pod", args.name, "--ignore-not-found=true",
+                                  "--wait=true", "--timeout=60s", "--request-timeout=70s",
+                                  capture_output=True)
+                receipt["cleanup"] = {"exit_status": deleted.returncode,
+                                      "stdout": deleted.stdout, "stderr": deleted.stderr}
+            except OSError as error:
+                receipt["cleanup"] = {"exit_status": None, "error": str(error)}
+        else:
+            receipt["cleanup"] = {"exit_status": None, "reason": "no pod created by this run"}
+        receipt["seconds"] = round(time.monotonic() - started, 3)
+        receipt["passed"] = successful(receipt, [name for name, _ in steps], cancelled.is_set())
         (args.output / "receipt.json").write_text(json.dumps(receipt, indent=2))
-        print(f"cleanup: exit {deleted.returncode} {deleted.stdout.strip()}", flush=True)
+        print(f"cleanup: {receipt['cleanup']}", flush=True)
 
     if cancelled.is_set():
         return 130
     # No exit code means the worker never finished — never report that as a pass.
-    return 0 if code == 0 else 1
+    return 0 if receipt["passed"] else 1
 
 
 if __name__ == "__main__":

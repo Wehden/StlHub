@@ -1,5 +1,6 @@
 "use client";
 
+import { ModelSelector } from "@/components/ModelSelector";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type {
@@ -386,22 +387,7 @@ export default function HomePage() {
                 {/* ── Step 3: model (secondary) ─────────────────────────────── */}
                 <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-border pt-2">
                   {active?.usesDesignModel && (
-                    <label className="flex items-center gap-1.5 text-[11px] text-neutral-500">
-                      Model
-                      <select
-                        value={model ?? ""}
-                        onChange={(e) => setModel(e.target.value as ModelChoice)}
-                        disabled={model === null}
-                        className="rounded-lg border border-border bg-surface-2 px-2 py-1.5 text-xs text-neutral-200 outline-none focus:border-accent"
-                      >
-                        {models.map((c) => (
-                          <option key={c.value} value={c.value} disabled={!c.available}>
-                            {c.label}
-                            {c.available ? "" : " — unavailable"}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    <ModelSelector models={models} value={model} onChange={setModel} disabled={starting} />
                   )}
                   {active?.usesImageModel && (
                     <label className="flex items-center gap-1.5 text-[11px] text-neutral-500">
