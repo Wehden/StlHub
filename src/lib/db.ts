@@ -1,5 +1,6 @@
 import path from "node:path";
 import Database from "better-sqlite3";
+import { enableWal } from "./sqliteStartup";
 import { withRefinement } from "./brief";
 import { ensureStorageDirs, STORAGE_ROOT } from "./storage";
 import type { ModelChoice } from "./types";
@@ -21,18 +22,23 @@ function addColumn(db: Database.Database, table: string, column: string, ddl: st
 
 function createDb() {
   const db = new Database(path.join(STORAGE_ROOT, "app.db"));
-  db.pragma("journal_mode = WAL");
-  db.pragma("foreign_keys = ON");
+  try {
+    enableWal(db);
+    db.pragma("foreign_keys = ON");
 
-  // The schema work below runs as ONE immediate transaction. `next build` and a
-  // rolling deploy both evaluate this module in several processes at once, and
-  // addColumn is check-then-alter: on a fresh database two of them saw no
-  // `brief` column and both added it, failing the build with "duplicate column
-  // name" (caught by CI's clean filesystem, 2026-09-19). BEGIN IMMEDIATE takes
-  // the write lock up front, so a second process waits — better-sqlite3's 5s
-  // busy timeout — and then finds the work already done.
-  db.transaction(() => migrate(db)).immediate();
-  return db;
+    // The schema work below runs as ONE immediate transaction. `next build` and a
+    // rolling deploy both evaluate this module in several processes at once, and
+    // addColumn is check-then-alter: on a fresh database two of them saw no
+    // `brief` column and both added it, failing the build with "duplicate column
+    // name" (caught by CI's clean filesystem, 2026-09-19). BEGIN IMMEDIATE takes
+    // the write lock up front, so a second process waits — better-sqlite3's 5s
+    // busy timeout — and then finds the work already done.
+    db.transaction(() => migrate(db)).immediate();
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 
 function migrate(db: Database.Database) {
