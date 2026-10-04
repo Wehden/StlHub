@@ -54,4 +54,7 @@ __pycache__/
 # Mesh CI virtualenv
 mesh/.venv-ci/
 
+# Local CI receipts, caches and isolated app data
+/.ci/
+
 /.test-build/
