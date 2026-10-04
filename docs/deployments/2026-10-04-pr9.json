@@ -117,9 +117,17 @@
   },
   "rollback": {
     "image": "laminarflow:30500/stlhub/app@sha256:d7a365d6d9faaaf6cb8d4ea6ea20a5f1c0297582bc38b016177b19ff632eecdd",
-    "command": "kubectl -n stlhub set image deployment/stlhub app=laminarflow:30500/stlhub/app@sha256:d7a365d6d9faaaf6cb8d4ea6ea20a5f1c0297582bc38b016177b19ff632eecdd",
-    "verify": "kubectl -n stlhub rollout status deployment/stlhub; verify /api/health",
-    "data": "Schema additions are retained on image rollback. Restore the pre-rollout backup only if needed after assessing writes since the snapshot; never overwrite current data automatically."
+    "image_only_rollback_allowed": false,
+    "reason": "The old image rewrites auto and exact openrouter:<slug> choices to openrouter at startup. Never start it against the upgraded live database; additive schema alone does not make rollback safe.",
+    "required_procedure": [
+      "Prefer a forward fix on the current selector-compatible code when possible.",
+      "Before a legacy rollback, stop application writes and preserve a fresh, consistent copy of the current database and files, including every new model choice and all post-rollout work.",
+      "Restore /backups/stlhub-20261004T124406Z.tar.gz into isolated storage, verify its checksum and database/file consistency, and test that snapshot with the old image without inference.",
+      "Compare post-snapshot writes and agree an explicit reconciliation or data-loss plan with the owner. Keep the current snapshot available for recovery and future roll-forward; do not silently overwrite or discard it.",
+      "Only after a compatible database restore or an explicitly reviewed compatibility migration is prepared and authorized, replace the stopped deployment data/image together. The older app cannot represent Auto or exact choices.",
+      "Resume service and verify health and representative project/file access. On roll-forward, restore preserved selections deliberately; non-null model_policy means the new startup migration will not repair rewritten choices automatically."
+    ],
+    "status": "Rollback not executed. Compatible restore/reconciliation must precede any old-image start."
   },
   "deployment_date_utc": "2026-10-04"
 }
