@@ -86,8 +86,8 @@ Cancellation and log collection are bounded. CI regression tests inject missing,
 duplicate and failed receipts, cleanup failure, name collision, timeout and
 child-process leakage. These tests also run in the existing app-checks script.
 
-The existing GitHub workflow, routing variable, runners, cluster manifests and
-branch protections are unchanged. This work neither registers a runner nor
+GitHub routing conditions and its routing variable, runners, cluster manifests
+and branch protections are unchanged. This work neither registers a runner nor
 changes credentials, access or network policy. The hardened dispatcher has local failure-injection validation and a successful
 manual Standpunkt app/mesh canary (see below). Live cluster cancellation remains
 unmeasured. The local command itself needs no Kubernetes access.
@@ -143,3 +143,27 @@ instrumentation, because it deliberately ran the existing workflow's exact
 app/mesh commands. No real inference, production rollout or security changes
 were performed. Npm reported six dependency audit findings (five high, one
 critical); dependency upgrades remain outside this CI/selector change.
+
+
+## GitHub action runtimes
+
+The CI workflow uses the current Node 24-native release tags:
+`checkout@v7.0.1`, `upload-artifact@v7.0.1`, `setup-node@v7.0.0`, and
+`setup-python@v7.0.0`. Version tags preserve this repository's existing reference
+style while selecting the exact releases inspected on 2026-10-04. All four
+published `action.yml` files declare `runs.using: node24`.
+
+The installed Standpunkt runner was checked directly with
+`/runner/bin/Runner.Listener --version`: **2.337.0**, Linux x64, Ubuntu 24.04.4.
+This exceeds the Node 24 minimum of 2.327.1 documented by checkout/setup-node
+(and the 2.329.0 minimum for authenticated Git inside Docker actions, which this
+workflow does not use). No runner upgrade or credential change was required.
+The hosted application toolchain stays Node 22 / Python 3.12; action runtime
+selection does not change the app's Node version or the worker image.
+
+Official references: [Node 20 retirement](https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/),
+[checkout release](https://github.com/actions/checkout/releases/tag/v7.0.1),
+[checkout compatibility](https://github.com/actions/checkout#whats-new-2),
+[upload-artifact release](https://github.com/actions/upload-artifact/releases/tag/v7.0.1),
+[setup-node release](https://github.com/actions/setup-node/releases/tag/v7.0.0), and
+[setup-python release](https://github.com/actions/setup-python/releases/tag/v7.0.0).
