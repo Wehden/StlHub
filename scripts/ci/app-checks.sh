@@ -18,6 +18,10 @@ echo "::group::eslint"
 npm run lint
 echo "::endgroup::"
 
+echo "::group::mocked model selection regressions"
+npm test
+echo "::endgroup::"
+
 echo "::group::next build"
 # Before tsc, not after: the build generates Next's route types (LayoutProps and
 # friends), and a typecheck that runs first fails on a clean checkout for a

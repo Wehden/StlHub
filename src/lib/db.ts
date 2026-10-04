@@ -3,6 +3,7 @@ import Database from "better-sqlite3";
 import { withRefinement } from "./brief";
 import { ensureStorageDirs, STORAGE_ROOT } from "./storage";
 import type { ModelChoice } from "./types";
+import { isModelChoice, selectionFields } from "./modelChoices";
 
 ensureStorageDirs();
 
@@ -77,9 +78,25 @@ function migrate(db: Database.Database) {
   // cluster model while the UI kept calling it Claude. OpenRouter is its direct
   // successor (it defaults to a Claude model), so migrate rather than guess per
   // request. Any other unrecognised value gets the same treatment.
-  db.exec(
-    "UPDATE projects SET model = 'openrouter' WHERE model NOT IN ('qwen', 'openrouter', 'openai')"
-  );
+  addColumn(db, "projects", "model_policy", "TEXT");
+  addColumn(db, "projects", "model_provider", "TEXT");
+  addColumn(db, "projects", "model_id", "TEXT");
+  const legacyProjects = db.prepare("SELECT id, model FROM projects WHERE model_policy IS NULL").all() as { id: string; model: string }[];
+  const migrateSelection = db.prepare("UPDATE projects SET model = @model, model_policy = @model_policy, model_provider = @model_provider, model_id = @model_id WHERE id = @id");
+  for (const project of legacyProjects) {
+    const model = isModelChoice(project.model) ? project.model : "openrouter";
+    migrateSelection.run({ id: project.id, model, ...selectionFields(model) });
+  }
+  addColumn(db, "messages", "model_attribution", "TEXT");
+  addColumn(db, "generations", "model_attribution", "TEXT");
+  db.exec(`CREATE TABLE IF NOT EXISTS design_runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    attribution TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    error TEXT
+  )`);
 
   // Pre-upgrade projects have no brief, which disables "try another method" for
   // them permanently. Their thread IS their brief: the first user message names
@@ -174,12 +191,16 @@ export type ProjectRow = {
   id: string;
   name: string;
   model: ModelChoice;
+  model_policy: string;
+  model_provider: string;
+  model_id: string | null;
   brief: string | null;
   created_at: number;
   updated_at: number;
 };
 
 export type MessageRow = {
+  model_attribution: string | null;
   id: string;
   project_id: string;
   role: "user" | "assistant";
@@ -191,6 +212,7 @@ export type GenerationSource = "openscad" | "trellis";
 export type BuildMethod = "parametric" | "generated-image" | "uploaded-image";
 
 export type GenerationRow = {
+  model_attribution: string | null;
   id: string;
   project_id: string;
   scad_code: string;

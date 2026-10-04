@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { generateDesign, resolveModel } from "@/lib/design";
+import { runDesign } from "@/lib/design";
 import { renderScad } from "@/lib/openscad";
 import {
   addGeneration,
@@ -43,6 +43,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   }
 
   const body = await request.json().catch(() => ({}));
+  if (body?.model !== undefined && !isModelChoice(body.model)) {
+    return NextResponse.json({ error: "model is not a known choice" }, { status: 400 });
+  }
   const method: BuildMethod = isMethod(body?.method) ? body.method : "parametric";
 
   if (method === "uploaded-image") {
@@ -149,20 +152,19 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   }
 
   // ── Parametric ─────────────────────────────────────────────────────────────
-  const { model, fellBackFrom } = resolveModel(chosen);
   addMessage(id, "user", `[Parametric] ${prompt}`);
 
   let result;
   try {
     // No history: this is a fresh attempt at the brief, not a refinement of the
     // last one. Refinements go through ../chat, which does carry the thread.
-    result = await generateDesign(model, [], prompt, {});
+    result = await runDesign(id, chosen, [], prompt, {});
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to reach the design model.";
     return NextResponse.json({ error: message }, { status: 502 });
   }
 
-  const assistantMessage = addMessage(id, "assistant", result.assistantText);
+  const assistantMessage = addMessage(id, "assistant", result.assistantText, result.attribution);
 
   let generation = null;
   let review = null;
@@ -178,7 +180,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       rendered.error,
       generationId,
       "openscad",
-      "parametric"
+      "parametric",
+      result.attribution
     );
     if (rendered.stlOk && rendered.thumbnailOk) {
       ({ pending: reviewPending } = await reviewWithinBudget(generationId, prompt));
@@ -195,7 +198,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     generation,
     review,
     reviewPending,
-    modelUsed: model,
-    modelFellBackFrom: fellBackFrom,
+    modelUsed: result.attribution.responseModelId ?? result.attribution.modelId,
+    modelAttribution: result.attribution,
+    modelFellBackFrom: null,
   });
 }

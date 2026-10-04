@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { canSeeImages, generateDesign, resolveModel } from "@/lib/design";
+import { runDesign } from "@/lib/design";
 import { renderScad } from "@/lib/openscad";
 import { referencePath } from "@/lib/storage";
 import {
@@ -142,22 +142,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   // with every dimension dropped, and Claude Sonnet 5 — which reads drawings
   // fine — was handed only that paragraph and invented the part. The visual
   // check caught it, but the pixels should never have been thrown away.
-  const { model, fellBackFrom } = resolveModel(project.model);
-  const seeing = canSeeImages(model);
   let result;
   try {
-    result = await generateDesign(model, [], userLabel, {
+    result = await runDesign(id, project.model, [], userLabel, {
       referenceBrief: readingText,
-      referenceImage: seeing
-        ? { base64: Buffer.from(bytes).toString("base64"), mediaType: file.type || "image/png" }
-        : null,
+      referenceImage: { base64: Buffer.from(bytes).toString("base64"), mediaType: file.type || "image/png" },
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to reach the design model.";
     return NextResponse.json({ error: message }, { status: 502 });
   }
 
-  const assistantMessage = addMessage(id, "assistant", result.assistantText);
+  const assistantMessage = addMessage(id, "assistant", result.assistantText, result.attribution);
 
   let generation = null;
   let review = null;
@@ -173,7 +169,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       rendered.error,
       generationId,
       "openscad",
-      "uploaded-image"
+      "uploaded-image",
+      result.attribution
     );
     if (rendered.stlOk && rendered.thumbnailOk && reviewIntent) {
       ({ pending: reviewPending } = await reviewWithinBudget(generationId, reviewIntent));
@@ -191,8 +188,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     review,
     reviewPending,
     brief: reading,
-    modelUsed: model,
-    modelSawImage: seeing,
-    modelFellBackFrom: fellBackFrom,
+    modelUsed: result.attribution.responseModelId ?? result.attribution.modelId,
+    modelAttribution: result.attribution,
+    modelSawImage: result.modelSawImage,
+    modelFellBackFrom: null,
   });
 }
