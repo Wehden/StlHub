@@ -1,0 +1,138 @@
+{
+  "source_commit": "6f8670d67f4a58a21b2bc9d4aaa9fe13f95cfff7",
+  "source_pr": "https://github.com/Wehden/StlHub/pull/9",
+  "main_ci": "https://github.com/Wehden/StlHub/actions/runs/37203003305",
+  "image": "laminarflow:30500/stlhub/app@sha256:5d797aa9aa3f51cddb89606c9f4450ee56301618d7f5e3c57749f496a3b5163c",
+  "build_id": "Oy3DkuKlnq8rvAqMXsHMt",
+  "production_pod": "stlhub-5566b6d677-wrd26",
+  "deployment": "stlhub/stlhub",
+  "changes": "App image only; existing Recreate strategy, placement, storage, credentials and security retained.",
+  "backup": {
+    "job": "stlhub-backup-pr9-6f8670d",
+    "archive": "/backups/stlhub-20261004T124406Z.tar.gz",
+    "checksum": "verified by existing backup job",
+    "missing_files": 0,
+    "unstable_files": 0,
+    "durable_archive": "/backups/rollback-pr9-6f8670d/stlhub-20261004T124406Z.tar.gz",
+    "sha256": "43037723b09bd5a9ab9b977941d06f52a3da025d5a97774c53ba0be6382f8178",
+    "preservation_job": "stlhub-preserve-pr9-6f8670d",
+    "preservation_verified": "Source checksum, byte-for-byte copy comparison and durable copy checksum all passed.",
+    "retention": "The durable copy is in a subdirectory. Existing rotation uses find /backups -maxdepth 1, so it does not prune this rollback copy. Retain it until an owner explicitly retires legacy rollback support."
+  },
+  "verification": {
+    "buildId": "Oy3DkuKlnq8rvAqMXsHMt",
+    "health": 200,
+    "page": 200,
+    "checks": {
+      "database": {
+        "ok": true,
+        "detail": "sqlite reachable"
+      },
+      "openscad": {
+        "ok": true,
+        "detail": "OpenSCAD version 2021.01"
+      }
+    },
+    "models": [
+      {
+        "value": "auto",
+        "label": "Select best available",
+        "available": true,
+        "unavailableReason": null,
+        "description": "Configured preference, not a benchmark ranking. anthropic/claude-sonnet-5 \u2014 First eligible vision model in configured policy deployment-baseline-v1. Account eligibility does not guarantee runtime availability."
+      },
+      {
+        "value": "openrouter",
+        "label": "Deployment default (anthropic/claude-sonnet-5)",
+        "available": true,
+        "unavailableReason": null,
+        "description": "anthropic/claude-sonnet-5 \u2014 Deployment default. Account eligibility does not guarantee runtime availability."
+      },
+      {
+        "value": "openrouter:anthropic/claude-sonnet-5",
+        "label": "Anthropic: Claude Sonnet 5 (anthropic/claude-sonnet-5)",
+        "available": true,
+        "unavailableReason": null,
+        "description": "anthropic/claude-sonnet-5 \u2014 Explicit model choice. Account eligibility does not guarantee runtime availability."
+      }
+    ]
+  },
+  "synthetic_smoke": {
+    "scope": "One direct OpenRouter request from the production pod using existing credit, followed by local OpenSCAD STL validation; no persisted user project or application vision-review call.",
+    "budget": {
+      "stage": "budget-approved",
+      "model": "anthropic/claude-sonnet-5",
+      "provider": "anthropic",
+      "inputBytes": 104,
+      "inputTokenAllowance": 2048,
+      "maxTokens": 128,
+      "ceilingUSD": 0.014924800000000002,
+      "approvedUSD": 0.02,
+      "paidPostCount": 1
+    },
+    "result": {
+      "stage": "result",
+      "httpStatus": 200,
+      "id": "gen-1791118049-MNepQNTzXU1ZF5VYbLDx",
+      "model": "anthropic/claude-sonnet-5",
+      "provider": "Anthropic",
+      "finishReason": "stop",
+      "content": "```openscad\ncube([10, 10, 10], center = true);\n```",
+      "usage": {
+        "prompt_tokens": 46,
+        "completion_tokens": 24,
+        "total_tokens": 70,
+        "cost": 0.000332,
+        "is_byok": false,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 0,
+          "audio_tokens": 0,
+          "video_tokens": 0
+        },
+        "cost_details": {
+          "upstream_inference_cost": 0.000332,
+          "upstream_inference_prompt_cost": 9.2e-05,
+          "upstream_inference_completions_cost": 0.00024
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0,
+          "image_tokens": 0,
+          "audio_tokens": 0
+        }
+      }
+    },
+    "geometry": {
+      "watertight": true,
+      "volume_mm3": 1000.0,
+      "bounds_mm": [
+        [
+          -5.0,
+          -5.0,
+          -5.0
+        ],
+        [
+          5.0,
+          5.0,
+          5.0
+        ]
+      ],
+      "triangles": 12
+    }
+  },
+  "rollback": {
+    "image": "laminarflow:30500/stlhub/app@sha256:d7a365d6d9faaaf6cb8d4ea6ea20a5f1c0297582bc38b016177b19ff632eecdd",
+    "image_only_rollback_allowed": false,
+    "reason": "The old image rewrites auto and exact openrouter:<slug> choices to openrouter at startup. Never start it against the upgraded live database; additive schema alone does not make rollback safe.",
+    "required_procedure": [
+      "Prefer a forward fix on the current selector-compatible code when possible.",
+      "Before a legacy rollback, stop application writes and preserve a fresh, consistent copy of the current database and files, including every new model choice and all post-rollout work.",
+      "Restore /backups/rollback-pr9-6f8670d/stlhub-20261004T124406Z.tar.gz into isolated storage, verify its checksum and database/file consistency, and test that snapshot with the old image without inference.",
+      "Compare post-snapshot writes and agree an explicit reconciliation or data-loss plan with the owner. Keep the current snapshot available for recovery and future roll-forward; do not silently overwrite or discard it.",
+      "Only after a compatible database restore or an explicitly reviewed compatibility migration is prepared and authorized, replace the stopped deployment data/image together. The older app cannot represent Auto or exact choices.",
+      "Resume service and verify health and representative project/file access. On roll-forward, restore preserved selections deliberately; non-null model_policy means the new startup migration will not repair rewritten choices automatically."
+    ],
+    "status": "Rollback not executed. Compatible restore/reconciliation must precede any old-image start."
+  },
+  "deployment_date_utc": "2026-10-04"
+}
