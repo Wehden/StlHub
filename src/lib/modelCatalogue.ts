@@ -29,7 +29,7 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 function price(value: unknown): number | null {
-  if ((typeof value !== "string" && typeof value !== "number") || value === "") return null;
+  if ((typeof value !== "string" && typeof value !== "number") || (typeof value === "string" && value.trim() === "")) return null;
   const number = Number(value);
   return Number.isFinite(number) && number >= 0 ? number : null;
 }
@@ -47,9 +47,13 @@ export function parseCatalogue(body: unknown): CatalogueModel[] {
     const p = record(m.pricing);
     const prompt = price(p.prompt);
     const completion = price(p.completion);
-    const image = price(p.image);
-    const request = price(p.request);
-    // Unknown pricing must never be interpreted as free. Units match provider.max_price.
+    // Token-priced vision models can omit separate image/request surcharges.
+    // A missing surcharge becomes a zero *routing cap*, not a claim that image
+    // tokens are free. provider.max_price still rejects more expensive endpoints.
+    // Explicit invalid/null prices and missing token rates continue to fail closed.
+    const image = p.image === undefined ? 0 : price(p.image);
+    const request = p.request === undefined ? 0 : price(p.request);
+    // Token units match provider.max_price (USD per million tokens).
     let prices = prompt !== null && completion !== null && image !== null && request !== null
       ? { prompt: prompt * 1e6, completion: completion * 1e6, image, request } : null;
     if (prices && !Object.values(prices).every(Number.isFinite)) prices = null;

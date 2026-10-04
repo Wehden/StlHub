@@ -274,3 +274,43 @@ test('provenance shows the stored returned model and reason independently of cur
   assert.match(html, /previous\/model-revision/); assert.match(html, /Original configured preference/);
   assert.match(html, /Requested previous\/model/);
 });
+
+test('live token-priced vision fixture resolves Auto and retains zero surcharge routing caps', async () => {
+  const fixture = require('./fixtures/openrouter-token-priced-vision.json');
+  const snapshot = snap(fixture.data);
+  const baseline = fixture.data[0].id;
+  const expected = { prompt: 2, completion: 10, image: 0, request: 0 };
+  assert.deepEqual(snapshot.models[0].prices, expected);
+  const defaultPolicy = catalog.selectionPolicy(snapshot, baseline, '');
+  assert.equal(catalog.selectPreferred(snapshot, defaultPolicy).model.id, baseline);
+  const originalModel = process.env.OPENROUTER_MODEL;
+  const originalPolicy = process.env.DESIGN_MODEL_POLICY;
+  try {
+    process.env.OPENROUTER_MODEL = baseline;
+    delete process.env.DESIGN_MODEL_POLICY;
+    const selected = await design.resolveModel('auto', snapshot);
+    await design.generateDesign(selected, [], 'cube', { referenceImage: { base64: 'abc', mediaType: 'image/png' } });
+    const sent = JSON.parse(requests.at(-1).options.body);
+    assert.equal(sent.model, baseline);
+    assert.deepEqual(sent.provider.max_price, expected);
+    assert.equal(sent.provider.require_parameters, true);
+  } finally {
+    process.env.OPENROUTER_MODEL = originalModel;
+    process.env.DESIGN_MODEL_POLICY = originalPolicy;
+  }
+});
+
+test('optional surcharge omission does not accept invalid prices or erase explicit surcharges', () => {
+  const tokenPrices = { prompt: '0.000002', completion: '0.00001' };
+  for (const field of ['prompt', 'completion', 'image', 'request']) {
+    for (const invalid of [null, '', ' ', -1, 'NaN', 'Infinity', {}, true]) {
+      assert.equal(snap([raw('invalid/price', { pricing: { ...tokenPrices, [field]: invalid } })]).models[0].prices, null);
+    }
+  }
+  for (const field of ['prompt', 'completion']) {
+    const pricing = { ...tokenPrices }; delete pricing[field];
+    assert.equal(snap([raw('missing/token', { pricing })]).models[0].prices, null);
+  }
+  const surcharge = snap([raw('charged/vision', { pricing: { ...tokenPrices, image: '0.02', request: '0.001' } })]).models[0];
+  assert.equal(catalog.withinBudget(surcharge, { prompt: 2, completion: 10, image: 0, request: 0 }), false);
+});
