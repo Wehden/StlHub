@@ -25,13 +25,13 @@ export function ModelViewer({ url }: { url: string | null }) {
   }
 
   return (
-    <Canvas key={url} shadows camera={{ position: [120, 100, 120], fov: 40 }}>
+    <Canvas key={url} shadows camera={{ position: [120, 100, 120], up: [0, 0, 1], fov: 40 }}>
       <color attach="background" args={["#111318"]} />
       <ambientLight intensity={0.7} />
       <directionalLight position={[80, 120, 60]} intensity={1.1} castShadow />
       <directionalLight position={[-80, -40, -60]} intensity={0.3} />
       <Suspense fallback={null}>
-        <Bounds fit clip observe margin={1.3}>
+        <Bounds fit clip observe margin={1.8}>
           <StlMesh url={url} />
         </Bounds>
       </Suspense>
