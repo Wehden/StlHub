@@ -227,7 +227,7 @@ async function advance(job: JobRow): Promise<void> {
   const stl = await fetchJobStl(job.remote_job_id);
   fs.writeFileSync(stlPath(generationId), stl);
 
-  const thumbnailOk = renderStlThumbnail(generationId);
+  const thumbnailOk = await renderStlThumbnail(generationId);
   const report = remote.report;
 
   // TRELLIS generations carry no OpenSCAD source; `source` is the discriminator.

@@ -324,7 +324,7 @@ export function listActivity(limit = 40): ActivityEvent[] {
 
   const generations = db
     .prepare(
-      `SELECT g.id, g.project_id, g.created_at, g.error, g.source, g.method, g.has_stl,
+      `SELECT g.id, g.project_id, g.created_at, g.error, g.source, g.method, g.has_stl, g.has_thumbnail,
               g.review_matches, g.caption, p.name AS project_name
          FROM generations g JOIN projects p ON p.id = g.project_id
         ORDER BY g.created_at DESC LIMIT ?`
@@ -337,6 +337,7 @@ export function listActivity(limit = 40): ActivityEvent[] {
     source: string;
     method: string;
     has_stl: number;
+    has_thumbnail: number;
     review_matches: number | null;
     caption: string | null;
     project_name: string;
@@ -347,6 +348,9 @@ export function listActivity(limit = 40): ActivityEvent[] {
     if (g.error) {
       detail = `Failed to compile — ${g.error.split("\n")[0].slice(0, 120)}`;
       status = "error";
+    } else if (g.has_stl && !g.has_thumbnail) {
+      detail = "STL ready; preview unavailable and visual checks have not run";
+      status = "warn";
     } else if (g.review_matches === 0) {
       detail = g.caption
         ? `Built "${g.caption}" — visual check flagged a mismatch`

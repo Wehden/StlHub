@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
+import { recoverMissingPreview } from "@/lib/previewRecovery";
 import { db } from "@/lib/db";
-import { openscadVersion } from "@/lib/openscad";
+import { openscadVersion, previewStatus } from "@/lib/openscad";
 import { ollamaConfig } from "@/lib/llm";
 import { openRouterConfig } from "@/lib/openrouter";
 import { imageGenConfig } from "@/lib/imagegen";
@@ -16,8 +17,10 @@ export const dynamic = "force-dynamic";
 /**
  * Readiness and liveness for the cluster, and a config dump for debugging.
  *
- * Deliberately shallow: it reports what this pod is configured to talk to and
- * that its own local dependencies (SQLite, OpenSCAD) work. It does NOT probe the
+ * It reports what this pod is configured to talk to and
+ * that SQLite, OpenSCAD, and a real PNG render work. The render probe is
+ * asynchronous and cached for 30 seconds. Missing previews recover serially.
+ * Health does not depend on
  * inference endpoints — the cluster already has a functional-prober for that, and
  * a readiness probe that fails when a shared GPU is busy would restart this pod
  * for someone else's problem.
@@ -39,7 +42,9 @@ export async function GET(request: Request) {
     checks.database = { ok: false, detail: (err as Error).message };
   }
 
-  const scad = openscadVersion();
+  const scad = await openscadVersion();
+  checks.preview = previewStatus();
+  if (checks.preview.ok && checks.database.ok) recoverMissingPreview();
   checks.openscad = scad
     ? { ok: true, detail: scad.split("\n")[0] }
     : { ok: false, detail: "openscad binary not runnable" };

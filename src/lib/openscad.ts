@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import os from "node:os";
 import { SCAD_DIR, scadPath, stlPath, thumbnailPath } from "./storage";
 
+const execFileAsync = promisify(execFile);
 const TIMEOUT_MS = Number(process.env.OPENSCAD_TIMEOUT_MS ?? 30_000);
 const OPENSCAD_BIN = process.env.OPENSCAD_BIN ?? "openscad";
 
@@ -19,21 +22,30 @@ const THUMBNAIL_ARGS = [
   "--colorscheme=Tomorrow",
 ];
 
-function runOpenscad(args: string[]) {
-  // turbopackIgnore: OPENSCAD_BIN names a system binary on PATH, not a project
-  // file. Without this, the dynamic path makes Turbopack trace the entire
-  // project (including public/) into .next/standalone.
-  return spawnSync(/*turbopackIgnore: true*/ OPENSCAD_BIN, args, {
-    timeout: TIMEOUT_MS,
-    encoding: "utf8",
-  });
+async function runOpenscad(args: string[], timeout = TIMEOUT_MS) {
+  try {
+    const result = await execFileAsync(/*turbopackIgnore: true*/ OPENSCAD_BIN, args, {
+      timeout, encoding: "utf8", maxBuffer: 2 * 1024 * 1024,
+    });
+    return { ...result, error: null, status: 0 };
+  } catch (err) {
+    const error = err as Error & { stderr?: string };
+    return { stdout: "", stderr: error.stderr ?? "", error, status: 1 };
+  }
 }
 
-export function renderScad(generationId: string, scadCode: string): RenderResult {
+function validPng(file: string): boolean {
+  try {
+    const bytes = fs.readFileSync(file);
+    return bytes.length > 32 && bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
+  } catch { return false; }
+}
+
+export async function renderScad(generationId: string, scadCode: string): Promise<RenderResult> {
   const scadFile = scadPath(generationId);
   fs.writeFileSync(scadFile, scadCode, "utf8");
 
-  const stlResult = runOpenscad(["-o", stlPath(generationId), scadFile]);
+  const stlResult = await runOpenscad(["-o", stlPath(generationId), scadFile]);
 
   if (stlResult.error || stlResult.status !== 0) {
     return {
@@ -46,16 +58,17 @@ export function renderScad(generationId: string, scadCode: string): RenderResult
     };
   }
 
-  const pngResult = runOpenscad([
+  const pngResult = await runOpenscad([
     "-o",
     thumbnailPath(generationId),
     ...THUMBNAIL_ARGS,
     scadFile,
   ]);
 
+  if (pngResult.error) console.warn(`[preview] ${generationId}: ${pngResult.stderr || pngResult.error.message}`);
   return {
     stlOk: true,
-    thumbnailOk: !pngResult.error && pngResult.status === 0,
+    thumbnailOk: !pngResult.error && validPng(thumbnailPath(generationId)),
     error: null,
   };
 }
@@ -67,7 +80,7 @@ export function renderScad(generationId: string, scadCode: string): RenderResult
  * Reuses the same renderer and framing as script-authored generations so the two
  * kinds of model look alike in the gallery.
  */
-export function renderStlThumbnail(generationId: string): boolean {
+export async function renderStlThumbnail(generationId: string): Promise<boolean> {
   const stlFile = stlPath(generationId);
   if (!fs.existsSync(stlFile)) return false;
 
@@ -76,23 +89,53 @@ export function renderStlThumbnail(generationId: string): boolean {
   fs.writeFileSync(wrapper, `import(${JSON.stringify(stlFile)});\n`, "utf8");
 
   try {
-    const pngResult = runOpenscad([
+    const pngResult = await runOpenscad([
       "-o",
       thumbnailPath(generationId),
       ...THUMBNAIL_ARGS,
       wrapper,
     ]);
-    return !pngResult.error && pngResult.status === 0;
+    if (pngResult.error) console.warn(`[preview] ${generationId}: ${pngResult.stderr || pngResult.error.message}`);
+    return !pngResult.error && validPng(thumbnailPath(generationId));
   } finally {
     fs.rmSync(wrapper, { force: true });
   }
 }
 
-/** Probe used by the health route: is the renderer actually present? */
-export function openscadVersion(): string | null {
-  const probe = runOpenscad(["--version"]);
+/** A cached, asynchronous render probe keeps kubelet requests fast. */
+let previewHealth = { ok: false, detail: "Preview render check starting" };
+let checkedAt = 0;
+let checking = false;
+export function previewStatus() {
+  if (!checking && Date.now() - checkedAt > 30_000) {
+    checking = true;
+    void (async () => {
+      let dir: string | undefined;
+      try {
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), "stlhub-health-"));
+        const source = path.join(dir, "probe.scad");
+        const target = path.join(dir, "probe.png");
+        fs.writeFileSync(source, "cube(1);");
+        const result = await runOpenscad(["-o", target, ...THUMBNAIL_ARGS, source], 10_000);
+        previewHealth = !result.error && validPng(target)
+          ? { ok: true, detail: "OpenSCAD rendered a PNG successfully" }
+          : { ok: false, detail: "Preview render failed; check the display and renderer logs" };
+        if (!previewHealth.ok) console.warn(`[preview health] ${result.stderr || result.error?.message || "Invalid PNG"}`);
+      } catch (err) {
+        previewHealth = { ok: false, detail: "Preview render check failed" };
+        console.warn("[preview health]", err);
+      } finally {
+        if (dir) fs.rmSync(dir, { recursive: true, force: true });
+        checkedAt = Date.now();
+        checking = false;
+      }
+    })();
+  }
+  return previewHealth;
+}
+
+export async function openscadVersion(): Promise<string | null> {
+  const probe = await runOpenscad(["--version"], 2_000);
   if (probe.error) return null;
-  // OpenSCAD prints its version banner on stderr.
-  const text = `${probe.stderr ?? ""}${probe.stdout ?? ""}`.trim();
-  return text || null;
+  return `${probe.stderr}${probe.stdout}`.trim() || null;
 }
