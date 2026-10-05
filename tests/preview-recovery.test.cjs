@@ -53,3 +53,65 @@ test('failed previews are throttled and never enriched or claimed successful', a
   assert.equal(q.getGeneration(g.id).has_thumbnail, 0);
   assert.deepEqual(calls, [['render', g.id]]);
 });
+
+test('blocked enrichment does not hold local recovery, while enrichment remains serial', async () => {
+  calls.length = 0;
+  const previousReview = enrich.reviewGeneration;
+  let releaseReview;
+  const p = q.createProject('slow vision');
+  q.addMessage(p.id, 'user', 'cube');
+  const first = q.addGeneration(p.id, 'cube(1);', true, false, null);
+  const second = q.addGeneration(p.id, 'cube(2);', true, false, null);
+  db.prepare('UPDATE generations SET created_at = ? WHERE id = ?').run(second.created_at + 1, first.id);
+  enrich.reviewGeneration = async (id, intent) => {
+    calls.push(['review', id, intent]);
+    if (id === first.id) await new Promise(resolve => { releaseReview = resolve; });
+  };
+  try {
+    recoverMissingPreview(); finish(true); await flush();
+    assert.equal(q.getGeneration(first.id).has_thumbnail, 1);
+    assert.equal(calls.at(-1)[0], 'review');
+    recoverMissingPreview();
+    assert.deepEqual(calls.at(-1), ['render', second.id]);
+    finish(true); await flush();
+    assert.equal(q.getGeneration(second.id).has_thumbnail, 1);
+    assert.deepEqual(calls.filter(c => c[0] === 'review').map(c => c[1]), [first.id]);
+    releaseReview(); await flush();
+    assert.deepEqual(calls.filter(c => c[0] !== 'render').map(c => [c[0], c[1]]), [
+      ['review', first.id], ['caption', first.id], ['critique', first.id],
+      ['review', second.id], ['caption', second.id], ['critique', second.id],
+    ]);
+  } finally {
+    releaseReview?.(); await flush();
+    enrich.reviewGeneration = previousReview;
+  }
+});
+
+test('a failed enrichment task does not strand queued work and deleted generations are skipped', async () => {
+  calls.length = 0;
+  const previousReview = enrich.reviewGeneration;
+  let rejectReview;
+  const p = q.createProject('enrichment failure');
+  q.addMessage(p.id, 'user', 'cube');
+  const first = q.addGeneration(p.id, 'cube(1);', true, false, null);
+  const deleted = q.addGeneration(p.id, 'cube(2);', true, false, null);
+  const last = q.addGeneration(p.id, 'cube(3);', true, false, null);
+  for (const [g, offset] of [[first, 3], [deleted, 2], [last, 1]]) {
+    db.prepare('UPDATE generations SET created_at = ? WHERE id = ?').run(last.created_at + offset, g.id);
+  }
+  enrich.reviewGeneration = async (id) => {
+    calls.push(['review', id]);
+    if (id === first.id) await new Promise((_, reject) => { rejectReview = reject; });
+  };
+  try {
+    for (let i = 0; i < 3; i++) { recoverMissingPreview(); finish(true); await flush(); }
+    assert.equal(q.getGeneration(last.id).has_thumbnail, 1);
+    db.prepare('DELETE FROM generations WHERE id = ?').run(deleted.id);
+    rejectReview(new Error('Vision unavailable')); await flush();
+    assert.deepEqual(calls.filter(c => c[0] === 'review').map(c => c[1]), [first.id, last.id]);
+    assert.deepEqual(calls.at(-1), ['critique', last.id]);
+  } finally {
+    rejectReview?.(new Error('Test cleanup')); await flush();
+    enrich.reviewGeneration = previousReview;
+  }
+});

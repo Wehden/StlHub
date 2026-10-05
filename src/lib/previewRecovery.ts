@@ -2,11 +2,37 @@ import fs from "node:fs";
 import { thumbnailPath } from "./storage";
 import { db, type GenerationRow } from "./db";
 import { renderStlThumbnail } from "./openscad";
-import { getMessages } from "./queries";
+import { getGeneration, getMessages } from "./queries";
 import { captionGeneration, critiqueGeneration, reviewGeneration } from "./enrich";
 
 let recovering = false;
 const retryAfter = new Map<string, number>();
+type EnrichmentTask = { generationId: string; intent: string };
+const enrichmentQueue: EnrichmentTask[] = [];
+let enriching = false;
+
+function enqueueEnrichment(task: EnrichmentTask) {
+  enrichmentQueue.push(task);
+  if (enriching) return;
+  enriching = true;
+  void (async () => {
+    try {
+      while (enrichmentQueue.length) {
+        const { generationId, intent } = enrichmentQueue.shift()!;
+        try {
+          if (!getGeneration(generationId)) continue;
+          if (intent) await reviewGeneration(generationId, intent);
+          await captionGeneration(generationId);
+          await critiqueGeneration(generationId);
+        } catch (error) {
+          console.warn(`[preview enrichment] ${generationId}`, error);
+        }
+      }
+    } finally {
+      enriching = false;
+    }
+  })();
+}
 
 /** Recover one missing preview at a time, without touching saved geometry. */
 export function recoverMissingPreview() {
@@ -19,6 +45,7 @@ export function recoverMissingPreview() {
   recovering = true;
   retryAfter.set(generation.id, Date.now() + 10 * 60_000);
   void (async () => {
+    let enrichment: EnrichmentTask | undefined;
     try {
       if (!await renderStlThumbnail(generation.id)) return;
       // The project may have been deleted while OpenSCAD was rendering.
@@ -33,14 +60,13 @@ export function recoverMissingPreview() {
       const intent = job?.prompt ?? getMessages(generation.project_id)
         .filter(m => m.role === "user" && m.created_at <= generation.created_at)
         .map(m => m.content).join("\n\nThen: ");
-      if (intent) await reviewGeneration(generation.id, intent);
-      await captionGeneration(generation.id);
-      await critiqueGeneration(generation.id);
+      enrichment = { generationId: generation.id, intent };
       console.log(`[preview recovery] restored ${generation.id}`);
     } catch (error) {
       console.warn(`[preview recovery] ${generation.id}`, error);
     } finally {
       recovering = false;
+      if (enrichment) enqueueEnrichment(enrichment);
     }
   })();
 }
