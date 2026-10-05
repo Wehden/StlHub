@@ -45,8 +45,15 @@ def main() -> None:
                     body = json.load(response)
                     assert response.status == 200
                 break
-            except urllib.error.HTTPError:
-                raise  # A served 503 is a failed runtime check, never a retry-pass.
+            except urllib.error.HTTPError as error:
+                body = json.load(error)
+                checks = body.get("checks", {})
+                starting = checks.get("preview", {}).get("detail") == "Preview render check starting"
+                if (error.code != 503 or not starting or time.monotonic() >= deadline
+                        or not checks.get("database", {}).get("ok")
+                        or not checks.get("openscad", {}).get("ok")):
+                    raise
+                time.sleep(0.1)
             except (urllib.error.URLError, TimeoutError):
                 if time.monotonic() >= deadline:
                     raise
@@ -54,6 +61,7 @@ def main() -> None:
         assert body["status"] == "ok", body
         assert body["checks"]["database"]["ok"] is True, body
         assert body["checks"]["openscad"]["ok"] is True, body
+        assert body["checks"]["preview"]["ok"] is True, body
         print(json.dumps({"path": "/api/health", "status": 200, "checks": body["checks"]}))
         with opener.open(f"http://127.0.0.1:{port}/", timeout=10) as response:
             html = response.read().decode()

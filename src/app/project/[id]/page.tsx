@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ModelSelector, ModelProvenance } from "@/components/ModelSelector";
+import { MessageContent } from "@/components/MessageContent";
 import { ModelViewer } from "@/components/ModelViewer";
 import type {
   BuildMethod,
@@ -136,7 +137,7 @@ export default function ProjectPage() {
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [messages]);
+  }, [messages.length]);
 
 
   const activeJobs = useMemo(
@@ -169,16 +170,32 @@ export default function ProjectPage() {
       if (!data) return;
       apply(data);
       const watched = (data.generations as Generation[]).find((g) => g.id === reviewWatch.id);
-      if (!watched || watched.review_json !== null || Date.now() > reviewWatch.until) {
+      if (!watched || (watched.review_json !== null && watched.caption !== null && watched.printability_json !== null) || Date.now() > reviewWatch.until) {
         setReviewWatch(null);
       }
     }, 8000);
     return () => clearInterval(timer);
   }, [reviewWatch, fetchProject, apply]);
 
+  const missingPreviews = generations.some(g => g.has_stl && !g.has_thumbnail);
+  useEffect(() => {
+    if (!missingPreviews) return;
+    const timer = setInterval(() => {
+      void fetchProject().then(data => {
+        if (!data) return;
+        apply(data);
+        const pending = (data.generations as Generation[]).find(g =>
+          g.has_thumbnail && (!g.review_json || !g.caption || !g.printability_json)
+        );
+        if (pending) setReviewWatch({ id: pending.id, until: Date.now() + 7 * 60 * 1000 });
+      }).catch(() => {});
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [missingPreviews, fetchProject, apply]);
+
   /** Seven minutes covers the vision client's worst case: three endpoints at 120s. */
   function watchForReview(data: { reviewPending?: boolean; generation?: Generation | null }) {
-    if (data.reviewPending && data.generation) {
+    if (data.generation?.has_stl) {
       setReviewWatch({ id: data.generation.id, until: Date.now() + 7 * 60 * 1000 });
     }
   }
@@ -454,7 +471,7 @@ export default function ProjectPage() {
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-6 py-6">
-      <header className="mb-4 flex items-center gap-3">
+      <header className="mb-4 flex flex-wrap items-center gap-3">
         <button
           onClick={() => router.push("/")}
           className="text-sm text-neutral-400 hover:text-neutral-200"
@@ -463,12 +480,12 @@ export default function ProjectPage() {
         </button>
         <h1 className="truncate text-lg font-medium">{project?.name ?? "Loading…"}</h1>
         {project && (
-          <span className="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-neutral-400">
+          <span className="max-w-full break-words rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-neutral-400">
             {models.find((c) => c.value === project.model)?.label ?? project.model}
           </span>
         )}
         {latestGeneration?.source === "trellis" && (
-          <span className="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-neutral-400">
+          <span className="max-w-full break-words rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-neutral-400">
             reconstructed
           </span>
         )}
@@ -509,9 +526,9 @@ export default function ProjectPage() {
         </div>
       )}
 
-      <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-[1.2fr_1fr]">
-        <section className="flex min-h-[420px] flex-col rounded-xl border border-border bg-surface">
-          <div className="flex-1 overflow-hidden rounded-t-xl">
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+        <section className="flex min-w-0 flex-col rounded-xl border border-border bg-surface">
+          <div className="h-[320px] shrink-0 overflow-hidden rounded-t-xl sm:h-[420px]">
             <ModelViewer url={latestGeneration ? `/api/files/${latestGeneration.id}/stl` : null} />
           </div>
           {versions.length > 1 && (
@@ -526,6 +543,8 @@ export default function ProjectPage() {
                     <button
                       key={v.id}
                       onClick={() => setPinnedGenerationId(v.id)}
+                      aria-pressed={selected}
+                      aria-label={`Version ${generations.indexOf(v) + 1}, ${METHOD_BADGE[v.method] ?? v.method}`}
                       title={`${METHOD_BADGE[v.method] ?? v.method} · ${new Date(
                         v.created_at
                       ).toLocaleString()}`}
@@ -544,8 +563,9 @@ export default function ProjectPage() {
                         ) : null}
                       </span>
                       <span className="block truncate px-1 py-0.5 text-[9px] text-neutral-400">
-                        {METHOD_BADGE[v.method] ?? v.method}
+                        Version {generations.indexOf(v) + 1}
                       </span>
+                      <span className="block px-1 pb-1 text-[9px] text-neutral-500">{new Date(v.created_at).toLocaleDateString()}</span>
                     </button>
                   );
                 })}
@@ -583,6 +603,9 @@ export default function ProjectPage() {
               beside it — not the newest generation's, which may be a mesh with
               no source at all while an older scripted version is on screen. */}
           <ModelProvenance value={latestGeneration?.model_attribution ?? null} />
+          {latestGeneration && !latestGeneration.has_thumbnail && <p role="status" className="border-t border-border px-4 py-3 text-xs text-amber-300">
+            STL ready. Preview unavailable; visual checks have not run. The server will retry the preview automatically.
+          </p>}
           {showCode && latestGeneration?.scad_code && (
             <pre className="max-h-64 overflow-auto border-t border-border bg-black/30 p-4 text-xs text-neutral-300">
               {latestGeneration.scad_code}
@@ -695,8 +718,8 @@ export default function ProjectPage() {
           )}
         </section>
 
-        <section className="flex min-h-[420px] flex-col rounded-xl border border-border bg-surface">
-          <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto p-4">
+        <section className="flex min-w-0 h-[min(700px,85dvh)] min-h-[440px] lg:h-[calc(100dvh-220px)] flex-col rounded-xl border border-border bg-surface lg:sticky lg:top-4">
+          <div ref={scrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-4">
             {messages.length === 0 && (
               <p className="text-sm text-neutral-500">
                 Describe the part you want — e.g. &ldquo;a 40mm cable clip for a 6mm
@@ -706,13 +729,13 @@ export default function ProjectPage() {
             {messages.map((m) => (
               <div
                 key={m.id}
-                className={`max-w-[85%] rounded-lg px-3 py-2 text-sm whitespace-pre-wrap ${
+                className={`max-w-[95%] min-w-0 break-words rounded-lg px-3 py-2 text-sm ${
                   m.role === "user"
                     ? "ml-auto bg-accent text-white"
                     : "bg-surface-2 text-neutral-200"
                 }`}
               >
-                {m.content}
+                <MessageContent content={m.content} />
                 <ModelProvenance value={m.model_attribution} />
               </div>
             ))}
@@ -784,7 +807,7 @@ export default function ProjectPage() {
                   onChange={(e) =>
                     setImageMode(e.target.value as "auto" | "openscad" | "trellis")
                   }
-                  className="rounded-lg border border-border bg-surface px-2 py-1.5 text-xs outline-none focus:border-accent"
+                  className="min-w-0 max-w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-xs outline-none focus:border-accent"
                 >
                   <option value="auto">Auto — let the vision model choose</option>
                   <option value="openscad">Parametric — OpenSCAD script</option>
@@ -892,7 +915,7 @@ export default function ProjectPage() {
                   value={imageModel}
                   onChange={(e) => setImageModel(e.target.value)}
                   title="Image model used by the generated-image method"
-                  className="rounded-lg border border-border bg-surface-2 px-1.5 py-1 text-[10px] text-neutral-400 outline-none focus:border-accent"
+                  className="min-w-0 max-w-full rounded-lg border border-border bg-surface-2 px-1.5 py-1 text-[10px] text-neutral-400 outline-none focus:border-accent"
                 >
                   {imageModels.map((im) => (
                     <option key={im.value} value={im.value}>
@@ -926,6 +949,7 @@ export default function ProjectPage() {
               onClick={() => fileRef.current?.click()}
               disabled={sending}
               title="Attach a photo or sketch"
+              aria-label="Attach a photo or sketch"
               className="rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-neutral-300 hover:border-accent disabled:opacity-50"
             >
               📎
@@ -934,7 +958,8 @@ export default function ProjectPage() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Describe the part or a change to make…"
-              className="flex-1 rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm outline-none focus:border-accent"
+              aria-label="Describe a part or change"
+              className="min-w-0 flex-1 rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm outline-none focus:border-accent"
             />
             <button
               type="submit"

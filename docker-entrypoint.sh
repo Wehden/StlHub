@@ -1,25 +1,35 @@
 #!/bin/sh
-# One long-lived Xvfb for the whole container, rather than xvfb-run per render.
-#
-# OpenSCAD needs an X display to rasterise the PNG preview (the STL path does
-# not). Starting a server per invocation costs ~0.3s on every generation and
-# leaks lock files under contention; a single display avoids both.
 set -eu
 
+# /tmp is an emptyDir and survives a container restart. A lock file alone is
+# not evidence of a live display; verify an actual connection before reuse.
+DISPLAY="${DISPLAY:-:99}"
+export DISPLAY
 DISPLAY_NUM="${DISPLAY#:}"
+case "$DISPLAY_NUM" in *[!0-9]*|'') echo "Expected a local numeric DISPLAY" >&2; exit 1;; esac
 LOCKFILE="/tmp/.X${DISPLAY_NUM}-lock"
-
-if [ ! -e "$LOCKFILE" ]; then
-    Xvfb "$DISPLAY" -screen 0 1280x1024x24 -nolisten tcp >/dev/null 2>&1 &
-    # Wait for the display to accept connections before the app can render.
+if ! xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
+    if [ -f "$LOCKFILE" ]; then
+        PID=$(tr -d '[:space:]' < "$LOCKFILE")
+        case "$PID" in
+            *[!0-9]*|'') ;;
+            *) if kill -0 "$PID" 2>/dev/null; then
+                echo "Display lock belongs to live PID $PID but display is unreachable" >&2
+                exit 1
+            fi ;;
+        esac
+    fi
+    rm -f "$LOCKFILE" "/tmp/.X11-unix/X${DISPLAY_NUM}"
+    Xvfb "$DISPLAY" -screen 0 1280x1024x24 -nolisten tcp &
+    XVFB_PID=$!
     i=0
-    while [ ! -e "$LOCKFILE" ] && [ "$i" -lt 50 ]; do
+    until xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; do
+        if ! kill -0 "$XVFB_PID" 2>/dev/null || [ "$i" -ge 50 ]; then
+            echo "Xvfb failed to accept connections on $DISPLAY" >&2
+            exit 1
+        fi
         i=$((i + 1))
         sleep 0.1
     done
-    if [ ! -e "$LOCKFILE" ]; then
-        echo "warning: Xvfb did not come up on $DISPLAY; PNG previews will fail" >&2
-    fi
 fi
-
 exec "$@"

@@ -41,6 +41,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         openscad \
         xvfb \
+        x11-utils \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 

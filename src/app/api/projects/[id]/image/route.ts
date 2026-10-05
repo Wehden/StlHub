@@ -97,7 +97,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       { status: 502 }
     );
   }
-  const useTrellis = mode === "trellis" || !reading || !reading.printable_as_openscad;
+  const useTrellis = mode === "trellis" || (mode === "auto" && (!reading || !reading.printable_as_openscad));
 
   const readingText = reading ? briefText(reading) : null;
   const userLabel = instruction || "Build this part from the attached reference image.";
@@ -160,7 +160,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   let reviewPending = false;
   if (result.scadCode) {
     const generationId = randomUUID();
-    const rendered = renderScad(generationId, result.scadCode);
+    const rendered = await renderScad(generationId, result.scadCode);
     generation = addGeneration(
       id,
       result.scadCode,

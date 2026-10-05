@@ -36,8 +36,12 @@ checks and TypeScript checking, followed by mesh dependency consistency,
 compilation and every mesh test. The HTTP check serves the built deployment
 artifact, requires successful SQLite/OpenSCAD health, requests the home page
 and its script/style assets, then terminates the server. OpenSCAD must be
-installed for full CI, as it is in the app deployment image. This does not
-exercise browser interaction, rendering geometry, or paid/model endpoints.
+installed for full CI, together with a working X display for the PNG probe.
+On a headless host, install OpenSCAD, Xvfb and xauth, then run
+`xvfb-run -a npm run ci:local`. The runner preserves only DISPLAY and XAUTHORITY
+in addition to its existing host environment allowlist. The HTTP check waits for
+the first asynchronous render probe, but fails on an actual render error.
+It exercises a small PNG render, not paid/model endpoints or browser interaction.
 
 Quick CI substitutes `next typegen` for the build and omits HTTP checks. Both
 profiles run mesh tests serially with native numerical thread counts fixed at

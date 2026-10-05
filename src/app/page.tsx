@@ -120,13 +120,15 @@ export default function HomePage() {
   // for minutes on a shared GPU and finish with nobody on their project page.
   useEffect(() => {
     const timer = setInterval(() => {
-      fetch("/api/activity?limit=40")
-        .then((r) => r.json())
-        .then((d) => setEvents(d.events ?? []))
+      fetchAll()
+        .then((d) => {
+          setEvents(d.a.events ?? []);
+          setProjects((d.p.projects as ProjectSummary[]) ?? []);
+        })
         .catch(() => {});
     }, 10000);
     return () => clearInterval(timer);
-  }, []);
+  }, [fetchAll]);
 
   const active = useMemo(() => methods.find((m) => m.value === method), [methods, method]);
 
@@ -239,7 +241,7 @@ export default function HomePage() {
   return (
     <main className="mx-auto w-full max-w-7xl flex-1 px-6 py-8">
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <section className="flex min-w-0 flex-col">
+        <section className="min-w-0 lg:col-start-1 lg:row-start-1">
           <div className="mx-auto w-full max-w-2xl pt-2 lg:pt-8">
             <h1 className="text-center text-3xl font-semibold tracking-tight">
               What do you want to print?
@@ -435,47 +437,13 @@ export default function HomePage() {
             </button>
             {showHelp && <Help methods={methods} />}
           </div>
-
-          {/* ── Event log ──────────────────────────────────────────────────── */}
-          <div className="mx-auto mt-10 w-full max-w-2xl">
-            <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
-              Activity
-            </h2>
-            {events.length === 0 ? (
-              <p className="rounded-lg border border-border bg-surface px-3 py-6 text-center text-xs text-neutral-500">
-                Nothing yet. Your first design will show up here.
-              </p>
-            ) : (
-              <ol className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface">
-                {events.map((e, i) => (
-                  <li key={`${e.kind}-${e.at}-${i}`}>
-                    <button
-                      onClick={() => router.push(`/project/${e.project_id}`)}
-                      className="flex w-full items-start gap-3 px-3 py-2 text-left hover:bg-surface-2"
-                    >
-                      <span
-                        className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT[e.status]}`}
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-xs text-neutral-300">
-                          {e.project_name}
-                        </span>
-                        <span className="block truncate text-xs text-neutral-500">{e.detail}</span>
-                      </span>
-                      <span className="shrink-0 text-[10px] text-neutral-600">{ago(e.at)}</span>
-                    </button>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </div>
         </section>
 
         {/* ── Model zoo ─────────────────────────────────────────────────────── */}
-        <aside className="min-w-0 lg:border-l lg:border-border lg:pl-6">
+        <aside className="order-2 min-w-0 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:border-l lg:border-border lg:pl-6">
           <div className="flex items-center justify-between">
             <h2 className="text-xs font-medium uppercase tracking-wide text-neutral-500">
-              Model zoo
+              Your models
             </h2>
             <span className="text-[10px] text-neutral-600">{projects?.length ?? 0}</span>
           </div>
@@ -483,6 +451,7 @@ export default function HomePage() {
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            aria-label="Search your models"
             placeholder="Search names, captions, tags…"
             className="mt-2 w-full rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs outline-none placeholder:text-neutral-600 focus:border-accent"
           />
@@ -573,6 +542,40 @@ export default function HomePage() {
             </div>
           )}
         </aside>
+
+        {/* ── Event log ──────────────────────────────────────────────────── */}
+        <section className="order-3 mx-auto w-full max-w-2xl lg:col-start-1 lg:row-start-2">
+          <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
+            Activity
+          </h2>
+          {events.length === 0 ? (
+            <p className="rounded-lg border border-border bg-surface px-3 py-6 text-center text-xs text-neutral-500">
+              Nothing yet. Your first design will show up here.
+            </p>
+          ) : (
+            <ol className="divide-y divide-border max-h-80 overflow-y-auto rounded-lg border border-border bg-surface">
+              {events.map((e, i) => (
+                <li key={`${e.kind}-${e.at}-${i}`}>
+                  <button
+                    onClick={() => router.push(`/project/${e.project_id}`)}
+                    className="flex w-full items-start gap-3 px-3 py-2 text-left hover:bg-surface-2"
+                  >
+                    <span
+                      className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT[e.status]}`}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs text-neutral-300">
+                        {e.project_name}
+                      </span>
+                      <span className="block truncate text-xs text-neutral-500">{e.detail}</span>
+                    </span>
+                    <span className="shrink-0 text-[10px] text-neutral-600">{ago(e.at)}</span>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
       </div>
     </main>
   );

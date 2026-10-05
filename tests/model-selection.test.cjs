@@ -314,3 +314,33 @@ test('optional surcharge omission does not accept invalid prices or erase explic
   const surcharge = snap([raw('charged/vision', { pricing: { ...tokenPrices, image: '0.02', request: '0.001' } })]).models[0];
   assert.equal(catalog.withinBudget(surcharge, { prompt: 2, completion: 10, image: 0, request: 0 }), false);
 });
+
+test('explicit upload methods override classification; auto uses it and handles vision outages', async () => {
+  completionBody = { model: 'preferred/vision', choices: [{ message: { content: '```openscad\ncube(10);\n```' } }] };
+  const vlm = require('../.test-build/lib/vlm');
+  const jobs = require('../.test-build/lib/trellisJob');
+  const previousRead = vlm.describeReferenceImage, previousStart = jobs.startTrellisJob;
+  let meshCalls = 0;
+  jobs.startTrellisJob = async () => { meshCalls++; return { status: 'queued', id: 'mock-job' }; };
+  const route = require('../.test-build/app/api/projects/[id]/image/route');
+  try {
+    for (const [mode, printable, expected] of [
+      ['openscad', false, 200], ['openscad', true, 200],
+      ['auto', false, 202], ['auto', true, 200],
+      ['trellis', true, 202], ['trellis', false, 202],
+      ['openscad', null, 502], ['auto', null, 202], ['trellis', null, 202],
+    ]) {
+      vlm.describeReferenceImage = async () => {
+        if (printable === null) throw new Error('Vision offline');
+        return { value: { description: 'reference', primary_shapes: [], features: [], approximate_proportions: 'equal', printable_as_openscad: printable } };
+      };
+      const project = queries.createProject('routing', 'auto');
+      const body = new FormData();
+      body.set('image', new File(['mock'], 'reference.png', { type: 'image/png' })); body.set('mode', mode);
+      const before = meshCalls;
+      const response = await route.POST(new Request('http://local', { method: 'POST', body }), { params: Promise.resolve({ id: project.id }) });
+      assert.equal(response.status, expected, `${mode}/${printable}: ${JSON.stringify(await response.json())}`);
+      assert.equal(meshCalls - before, expected === 202 ? 1 : 0);
+    }
+  } finally { vlm.describeReferenceImage = previousRead; jobs.startTrellisJob = previousStart; }
+});

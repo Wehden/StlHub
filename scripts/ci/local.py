@@ -123,7 +123,7 @@ def execute(args: argparse.Namespace) -> int:
     env_files = [p.name for p in ROOT.glob(".env*") if p.name != ".env.local.example"]
     if env_files:
         raise RuntimeError("Use an isolated checkout without .env files: " + ", ".join(env_files))
-    env = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG") if key in os.environ}
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG", "DISPLAY", "XAUTHORITY") if key in os.environ}
     env.update(NEXT_TELEMETRY_DISABLED="1", CI="1", OMP_NUM_THREADS="1",
                OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
                STORAGE_ROOT=str(output / "storage"), TRELLIS_URL="http://127.0.0.1:9",

@@ -171,7 +171,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   let reviewPending = false;
   if (result.scadCode) {
     const generationId = randomUUID();
-    const rendered = renderScad(generationId, result.scadCode);
+    const rendered = await renderScad(generationId, result.scadCode);
     generation = addGeneration(
       id,
       result.scadCode,
