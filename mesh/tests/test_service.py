@@ -130,3 +130,18 @@ def test_the_reachability_probe_runs_in_the_background() -> None:
     from app import main  # noqa: F401
 
     assert any(t.name == "trellis-probe" and t.daemon for t in threading.enumerate())
+
+
+@pytest.mark.parametrize("allow", [None, "false", "true"])
+def test_service_requires_explicit_voxel_opt_in(service, allow) -> None:
+    from types import SimpleNamespace
+    main, client, monkeypatch = service
+    submitted = []
+    def submit(*args, **options):
+        submitted.append(options)
+        return SimpleNamespace(as_dict=lambda: {"job_id": "test", "status": "queued"})
+    monkeypatch.setattr(main.jobs, "submit", submit)
+    response = client.post("/jobs", files={"image": ("reference.png", b"pixels", "image/png")},
+                           data={} if allow is None else {"allow_voxel_remesh": allow})
+    assert response.status_code == 202
+    assert submitted[0]["allow_voxel_remesh"] is (allow == "true")

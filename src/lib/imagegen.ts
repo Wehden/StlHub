@@ -43,7 +43,7 @@ Render it as a clean product photograph for 3D reconstruction:
 - the whole object sharply in focus
 - no text, no labels, no dimensions, no people, no hands, no packaging
 
-The object should look like a manufactured part, not an illustration.`;
+Preserve the requested subject’s anatomy, silhouette, and fine surface detail. Show a solid three-dimensional object, not a flat illustration.`;
 }
 
 /**

@@ -13,6 +13,8 @@ export type ModelAttribution = {
 
 /** How a version was produced. A project can hold versions from all three. */
 export type BuildMethod = "parametric" | "generated-image" | "uploaded-image";
+/** Auto is a request policy; versions always store the method actually used. */
+export type BuildChoice = BuildMethod | "auto";
 
 export type Project = {
   id: string;
@@ -126,7 +128,7 @@ export type MeshReport = {
  * shape the server had stopped sending.
  */
 export type MethodInfo = {
-  value: BuildMethod;
+  value: BuildChoice;
   label: string;
   tagline: string;
   /** What the user ends up holding. */

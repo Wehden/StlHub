@@ -4,7 +4,7 @@ import { ModelSelector } from "@/components/ModelSelector";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type {
-  BuildMethod,
+  BuildChoice,
   MethodInfo,
   ModelAvailability,
   ModelChoice,
@@ -57,7 +57,7 @@ export default function HomePage() {
   const [methods, setMethods] = useState<MethodInfo[]>([]);
   const [imageModels, setImageModels] = useState<ImageModel[]>([]);
 
-  const [method, setMethod] = useState<BuildMethod>("parametric");
+  const [method, setMethod] = useState<BuildChoice>("auto");
   const [model, setModel] = useState<ModelChoice | null>(null);
   const [imageModel, setImageModel] = useState<string>("");
   const [prompt, setPrompt] = useState("");
@@ -235,7 +235,7 @@ export default function HomePage() {
       // Navigate first, build there: a parametric run takes seconds and a
       // reconstruction takes minutes, and neither belongs behind a spinner here.
       const params = new URLSearchParams({ q: text, method });
-      if (method === "generated-image" && imageModel) params.set("imageModel", imageModel);
+      if ((method === "generated-image" || method === "auto") && imageModel) params.set("imageModel", imageModel);
       router.push(`/project/${project.id}?${params.toString()}`);
     } catch {
       setError("Could not start that build.");
@@ -274,7 +274,7 @@ export default function HomePage() {
               <p className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
                 1 · How to build it
               </p>
-              <div className="grid gap-2 sm:grid-cols-3">
+              <div className="grid gap-2 sm:grid-cols-2">
                 {methods.map((m) => {
                   const selected = m.value === method;
                   return (
@@ -603,7 +603,7 @@ function Help({ methods }: { methods: MethodInfo[] }) {
   return (
     <div className="mt-3 space-y-4 rounded-xl border border-border bg-surface p-4 text-xs leading-relaxed text-neutral-400">
       <div>
-        <h3 className="text-sm font-medium text-neutral-200">The three build methods</h3>
+        <h3 className="text-sm font-medium text-neutral-200">Choose a build method</h3>
         <p className="mt-1">
           A <strong className="text-neutral-300">model</strong> here is a group: one brief, and as
           many versions as you like. You can build the same brief by every method and compare the

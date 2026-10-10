@@ -264,7 +264,7 @@ async function advance(job: JobRow): Promise<void> {
 }
 
 /** The conditioning result, in the chat, in plain language. */
-function describeOutcome(report: import("./mesh").MeshReport | null): string {
+export function describeOutcome(report: import("./mesh").MeshReport | null): string {
   if (!report) {
     return "Reconstructed a mesh from your image with TRELLIS and converted it to an STL.";
   }
@@ -283,10 +283,13 @@ function describeOutcome(report: import("./mesh").MeshReport | null): string {
   if (applied.length > 0) {
     lines.push(`- Repairs applied: ${applied.join(", ")}`);
   }
+  if (report.rungs.some((r) => r.name === "voxel remesh" && r.result === "applied")) {
+    lines.push("", "The surface was rebuilt on a voxel grid. Fine detail may be lost and gaps bridged; watertight does not mean the shape was preserved.");
+  }
   if (report.refused) {
     lines.push(
       ``,
-      `The conditioning ladder refused a repair: ${report.refused}. The mesh is usable but may need manual attention.`
+      `The conditioning ladder refused a repair: ${report.refused}. Inspect and repair the mesh before printing.`
     );
   }
   return lines.join("\n");

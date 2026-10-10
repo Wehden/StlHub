@@ -420,10 +420,10 @@ def rung_mend(body: trimesh.Trimesh) -> tuple[trimesh.Trimesh, Rung]:
                 )
             detail += f", volume {change:+.2f}% (input was open)"
 
-    # A mend that leaves the body open has not done its job, but it is also not
-    # damage — keep whichever result is closer to printable.
-    if not was_watertight and not mended.is_watertight:
-        return mended, Rung(
+    # A failed repair is not evidence of better geometry. Sea Donkey lost
+    # ~24k faces here while remaining open, then was voxelized again. Roll back.
+    if not mended.is_watertight:
+        return body, Rung(
             "pymeshfix",
             "failed",
             f"{detail}; body is still not watertight",
@@ -435,11 +435,9 @@ def rung_mend(body: trimesh.Trimesh) -> tuple[trimesh.Trimesh, Rung]:
 VOXEL_TARGET_CELLS = 170
 """Voxels across the longest dimension for the remesh rung.
 
-170 across a 60mm part is a ~0.35mm pitch, which is about one FDM extrusion
-width — finer than the printer can reproduce, so detail is not the limit. Two
-pitches either side of it (0.5mm and 0.35mm) agreed on volume within 6% on the
-measured part, which is the signal that the result is stable rather than an
-artefact of the grid."""
+170 across a 60mm part is a ~0.35mm pitch. This can erase organic texture,
+bridge gaps and thicken thin features. Stable volume or watertightness does not
+prove surface fidelity; this rung requires explicit opt-in."""
 
 VOXEL_FIDELITY_WARN_BODIES = 500
 """Component count above which a voxel remesh is watertight but probably a blob.
@@ -538,7 +536,9 @@ def rung_voxel_remesh(mesh: trimesh.Trimesh, target_max_mm: float) -> tuple[trim
 
     detail = (
         f"{before_bodies} bodies -> {after_bodies} watertight at {pitch:.2f}mm pitch "
-        f"({len(mesh.faces)} -> {len(remeshed.faces)} faces, {got:.0f}mm3)"
+        f"({len(mesh.faces)} -> {len(remeshed.faces)} faces, {got:.0f}mm3); "
+        "surface rebuilt: fine detail may be lost, thin features thickened, and gaps bridged. "
+        "Watertightness does not establish fidelity"
     )
     if before_bodies > VOXEL_FIDELITY_WARN_BODIES:
         detail += (
@@ -564,9 +564,23 @@ def scale_to_print(mesh: trimesh.Trimesh, target_max_mm: float) -> float:
     return factor
 
 
-def condition(glb_path: Path, stl_path: Path, target_max_mm: float = 60.0) -> ConditionReport:
+def condition(
+    glb_path: Path, stl_path: Path, target_max_mm: float = 60.0,
+    *, allow_voxel_remesh: bool = False,
+) -> ConditionReport:
     """Full pipeline: load, split, repair per body, join, scale, export STL."""
     report = ConditionReport()
+
+    def finish_surface(surface: trimesh.Trimesh) -> tuple[trimesh.Trimesh, Rung]:
+        if surface.is_watertight:
+            return surface, Rung("voxel remesh", "not_needed", "already watertight")
+        if allow_voxel_remesh:
+            return rung_voxel_remesh(surface, target_max_mm)
+        return surface, Rung(
+            "voxel remesh", "refused",
+            "surface repair could not close the mesh; original surface detail retained. "
+            "Voxel rebuilding can erase detail and bridge gaps and requires explicit opt-in",
+        )
 
     mesh = load_mesh(glb_path)
     report.faces_in = len(mesh.faces)
@@ -643,7 +657,7 @@ def condition(glb_path: Path, stl_path: Path, target_max_mm: float = 60.0) -> Co
         )
         whole = mesh
         report.scale_factor = scale_to_print(whole, target_max_mm)
-        whole, voxel_rung = rung_voxel_remesh(whole, target_max_mm)
+        whole, voxel_rung = finish_surface(whole)
         report.rungs.append(voxel_rung)
         report.bodies_out = count_components(whole)
         report.faces_out = len(whole.faces)
@@ -702,7 +716,7 @@ def condition(glb_path: Path, stl_path: Path, target_max_mm: float = 60.0) -> Co
     report.scale_factor = scale_to_print(joined, target_max_mm)
 
     # Final rung: close the topology if the per-body work could not.
-    joined, voxel_rung = rung_voxel_remesh(joined, target_max_mm)
+    joined, voxel_rung = finish_surface(joined)
     report.rungs.append(voxel_rung)
 
     report.bodies_out = count_components(joined)
@@ -732,9 +746,9 @@ def condition(glb_path: Path, stl_path: Path, target_max_mm: float = 60.0) -> Co
             report.refused = report.diagnosis
         else:
             report.refused = (
-                "the ladder's vendored rungs could not make every body watertight; "
-                "the heavier reconstruction rungs (pymeshlab repair_nonmanifold, "
-                "ManifoldPlus) are not vendored here"
+                "surface repair could not make every body watertight. "
+                "Automatic voxel rebuilding is disabled to preserve detail; "
+                "this mesh needs further repair before printing"
             )
 
     stl_path.parent.mkdir(parents=True, exist_ok=True)

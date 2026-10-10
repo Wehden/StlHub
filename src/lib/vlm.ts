@@ -249,18 +249,22 @@ export async function describeReferenceImage(
 ): Promise<VlmResult<ReferenceReading>> {
   const prompt = `A user wants to recreate the object in this image as a 3D-printable part.
 
-Describe it as geometry, not as a photograph. Ignore background, lighting, hands,
-and anything that is not the object.
+Describe the actual subject and its visible form. Ignore background, lighting,
+hands, and anything that is not the object. Preserve anatomy and surface detail;
+do not reinterpret an animal or sculpture as a set of mechanical primitives.
 
-- "description": 2-4 sentences a CAD author could build from.
-- "primary_shapes": the solid primitives it decomposes into (e.g. "cylinder",
-  "rounded rectangular plate").
-- "features": holes, slots, fillets, threads, ribs, mounting points you can see.
+- "description": 2-4 sentences describing what is actually depicted.
+- "primary_shapes": visible forms, including anatomical forms for organic subjects.
+  Do not force every subject into cylinders, plates, or cones.
+- "features": visible details, including eyes, feathers, fur, folds, and fins for
+  creatures; holes, slots, or mounting points only when actually present.
 - "approximate_proportions": relative proportions, and absolute sizes in mm only
   if something in the image gives real scale. Say "no scale reference" otherwise.
-- "printable_as_openscad": true if it is a geometric part that scripted CAD can
-  express; false if it is organic, sculptural, or a scan-like freeform surface
-  better served by image-to-3D reconstruction.`;
+- "printable_as_openscad": true ONLY for clear mechanical or simple geometric
+  objects whose visible shape is faithfully defined by primitive geometry.
+  False for animals, birds, creatures, characters, sculpture, organic texture,
+  or uncertainty. Being possible to approximate with primitives is not enough.
+  A mounting base, symmetry, or specified size does not change that.`;
 
   return callVlm<ReferenceReading>(prompt, [imageToBase64(imageFile)], REFERENCE_SCHEMA);
 }

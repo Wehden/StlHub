@@ -16,6 +16,7 @@ import { generateReferenceImage, isImageGenConfigured } from "@/lib/imagegen";
 import { classifyBriefShape } from "@/lib/llm";
 import { reviewWithinBudget } from "@/lib/enrich";
 import { startTrellisJob } from "@/lib/trellisJob";
+import { isMeshServiceConfigured } from "@/lib/mesh";
 import type { BuildMethod } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -48,7 +49,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   if (body?.model !== undefined && !isModelChoice(body.model)) {
     return privateJson({ error: "model is not a known choice" }, { status: 400 });
   }
-  const method: BuildMethod = isMethod(body?.method) ? body.method : "parametric";
+  if (body?.method !== undefined && body.method !== "auto" && !isMethod(body.method)) {
+    return privateJson({ error: "Unknown build method" }, { status: 400 });
+  }
+  let method: BuildMethod = isMethod(body?.method) ? body.method : "generated-image";
 
   if (method === "uploaded-image") {
     return privateJson(
@@ -65,6 +69,19 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       { error: "This model has no brief yet — describe what you want first." },
       { status: 400 }
     );
+  }
+  // Explicit choices are authoritative. Automatic routing reserves SCAD for a
+  // clear geometric need; uncertainty or classifier failure stays on the mesh path.
+  if (body?.method === undefined || body.method === "auto") {
+    try {
+      const shape = await classifyBriefShape(prompt);
+      method = shape.verdict === "parametric" ? "parametric" : "generated-image";
+    } catch (err) {
+      console.warn(`[route] classification unavailable; using mesh: ${String(err)}`);
+    }
+  }
+  if (method === "generated-image" && !isMeshServiceConfigured()) {
+    return privateJson({ error: "This shape needs the mesh service, which is unavailable. No SCAD approximation was substituted." }, { status: 503 });
   }
   if (incoming && incoming !== project.brief) setProjectBrief(id, incoming);
   else if (!project.brief) setProjectBrief(id, prompt);
@@ -83,40 +100,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         { error: "Reference-image generation needs an OpenRouter key (STL_HUB_KEY)." },
         { status: 503 }
       );
-    }
-
-    // Route check before spending GPU minutes.
-    //
-    // Advisory, never blocking: the method was an explicit choice and `force`
-    // honours it. But reconstruction of a hard-edged mechanical part does not
-    // converge — measured 2026-09-18, a cable guide returned 186 comparable
-    // fragments, largest holding 11% of the volume, unrepairable by any rung and
-    // from a perfectly good reference image. Better to spend two seconds saying
-    // so than four minutes proving it again.
-    if (!body?.force) {
-      try {
-        const shape = await classifyBriefShape(prompt);
-        if (shape.verdict === "parametric") {
-          return privateJson(
-            {
-              recommendation: {
-                suggested: "parametric",
-                requested: method,
-                reason: shape.reason,
-                detail:
-                  "Reconstruction tends not to converge on hard-edged mechanical parts — " +
-                  "it comes back as many disconnected fragments that no repair step can " +
-                  "reassemble. The parametric method gives a watertight result by " +
-                  "construction, with real dimensions and an editable script.",
-              },
-            },
-            { status: 409 }
-          );
-        }
-      } catch (err) {
-        // A classifier outage must not block a build the user asked for.
-        console.warn(`[route] brief classification failed: ${String(err)}`);
-      }
     }
 
     addMessage(id, "user", `[Generated image → TRELLIS] ${prompt}`);

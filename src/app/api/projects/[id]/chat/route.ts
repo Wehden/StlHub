@@ -67,6 +67,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const history = getMessages(id);
   const previousGeneration = getLatestGeneration(id);
 
+  // A mesh has no editable SCAD source. Never invent a procedural replacement
+  // for a request to smooth or otherwise refine an existing reconstruction.
+  if (previousGeneration?.source === "trellis") {
+    return privateJson({
+      error: "This version is a reconstructed mesh. Chat cannot edit or smooth that mesh yet. Upload a revised reference or use Generated image → 3D to build a new version. Choose Parametric explicitly only if you want a separate SCAD approximation.",
+    }, { status: 422 });
+  }
+
   addMessage(id, "user", userText);
 
 
