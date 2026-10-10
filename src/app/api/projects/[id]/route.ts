@@ -9,7 +9,7 @@ import {
   renameProject,
   setProjectModel,
 } from "@/lib/queries";
-import { referencePath, scadPath, stlPath, thumbnailPath } from "@/lib/storage";
+import { referencePath, scadPath, stlPath, thumbnailPath, previewPath } from "@/lib/storage";
 import { isModelChoice } from "@/lib/modelChoices";
 import { modelAvailability } from "@/lib/design";
 import { IMAGE_MODELS, buildMethods, defaultImageModel } from "@/lib/methods";
@@ -79,7 +79,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     return privateJson({ error: "Project not found" }, { status: 404 });
   }
   for (const gen of getGenerations(id)) {
-    for (const file of [scadPath(gen.id), stlPath(gen.id), thumbnailPath(gen.id)]) {
+    for (const file of [scadPath(gen.id), stlPath(gen.id), thumbnailPath(gen.id), previewPath(gen.id)]) {
       fs.rm(file, { force: true }, () => {});
     }
   }
