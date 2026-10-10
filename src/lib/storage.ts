@@ -39,3 +39,8 @@ export function referencePath(jobId: string) {
 export function previewPath(generationId: string) {
   return path.join(THUMB_DIR, `${generationId}.preview-v1.json`);
 }
+
+export const RAW_DIR = path.join(STORAGE_ROOT, "originals");
+export const EDIT_DIR = path.join(STORAGE_ROOT, "mesh-edits");
+export function originalPath(id: string) { return path.join(RAW_DIR, `${id}.glb`); }
+export function editDirectory(projectId: string) { return path.join(EDIT_DIR, projectId); }

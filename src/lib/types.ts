@@ -48,6 +48,9 @@ export type Message = {
 export type GenerationSource = "openscad" | "trellis";
 
 export type Generation = {
+  operation_report: string | null;
+  parent_generation_id: string | null;
+  raw_available: number;
   id: string;
   project_id: string;
   scad_code: string;

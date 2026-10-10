@@ -110,3 +110,41 @@ conditioning is memory-hungry and belongs off the node serving the web app). The
 pod memory limit sits above the mender's own 8GiB `RLIMIT_DATA` ceiling so the
 child hits its limit and reports a refusal, rather than the kubelet OOM-killing
 the service.
+
+## Explicit repair and smoothing previews
+
+The app's **Repair & smoothing** controls and chat routes call `POST /operations`
+with an STL or GLB, `operation=repair|smooth`, and `strength=light|medium|strong`.
+Repair cleans faces and normals, closes small holes, and tries MeshFix on the
+whole surface if needed. It never falls back to voxel rebuilding. An incomplete
+repair cannot be saved. Smoothing uses Taubin passes (10/30/80), protects boundary,
+nonmanifold and sharp-edge vertices, and restores vertices that turn triangles
+over. Smoothing may be saved on an open mesh, with its topology warning retained.
+
+Each operation returns a baseline STL, result STL, and report. Repair displacement
+is a bounded, bidirectional vertex-to-surface sample (up to 4,096 vertices each
+way), so its maximum is a **sample maximum**, not a certified global bound.
+Smoothing reports corresponding-vertex movement. The app requires acknowledgment
+before saving when p95 exceeds 0.15 mm or the measured maximum exceeds 0.5 mm.
+Volume change is reported only when both surfaces are closed; these checks do not
+certify absence of self-intersections.
+
+Previews expire after 30 minutes and do not create a generation. Saving creates
+an independent version with parent and report metadata; the source stays intact.
+Project ownership applies to preview, download and save. Project deletion removes
+its previews and archived originals; expired scratch files are swept on the next
+preview for that project. One operation runs at a time in a subprocess, with a
+180-second timeout, process-group cleanup and a 4 GiB data limit. The existing
+MeshFix subprocess has its own memory ceiling, so allow headroom for both.
+
+New TRELLIS generations archive `reconstruction.glb` before the mesh service's
+six-hour retention expires. **Use original TRELLIS surface** bypasses prior
+conditioning, using the app's standard 60 mm maximum dimension. Existing versions
+without an archive can still operate on their STL, but cannot reconstruct lost
+surface detail. Deploy the updated mesh service alongside the app for these APIs.
+
+Sea Donkey regression, recovered original TRELLIS GLB: 189,559 triangles, open.
+Whole-surface repair produced 163,276 triangles and a watertight result; sampled
+p95 displacement was 0.0267 mm and sample maximum 0.8000 mm. This intentionally
+triggers the inspection acknowledgment. The model itself is private test data
+and is not included in the repository.

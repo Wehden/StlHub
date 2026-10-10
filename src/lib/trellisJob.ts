@@ -1,5 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { originalPath, RAW_DIR } from "./storage";
+import { fetchOriginalMesh } from "./mesh";
+import { setMeshMetadata } from "./queries";
 import { randomUUID } from "node:crypto";
 import { REFERENCE_DIR, referencePath, stlPath } from "./storage";
 import { renderStlThumbnail } from "./openscad";
@@ -226,9 +229,16 @@ async function advance(job: JobRow): Promise<void> {
 
   const generationId = randomUUID();
   const stl = await fetchJobStl(job.remote_job_id);
+  let original: Buffer | null = null;
+  try { original = await fetchOriginalMesh(job.remote_job_id); }
+  catch (error) { console.warn(`[trellis] original archive unavailable: ${String(error)}`); }
   // A project can be deleted while the remote download is in flight.
   if (!getJob(job.id)) return;
   fs.writeFileSync(stlPath(generationId), stl);
+  if (original) {
+    fs.mkdirSync(RAW_DIR, { recursive: true });
+    fs.writeFileSync(originalPath(generationId), original);
+  }
 
   const thumbnailOk = renderStlThumbnail(generationId);
   const report = remote.report;
@@ -240,6 +250,7 @@ async function advance(job: JobRow): Promise<void> {
     job.reference_source === "generated" ? "generated-image" : "uploaded-image";
   addGeneration(job.project_id, "", true, thumbnailOk, null, generationId, "trellis", method);
 
+  setMeshMetadata(generationId, { raw: Boolean(original) });
   updateJob(job.id, {
     status: "done",
     stage: "done",

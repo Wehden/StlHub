@@ -1,0 +1,258 @@
+const { test, after } = require("node:test");
+const assert = require("node:assert/strict"),
+  fs = require("node:fs"),
+  os = require("node:os"),
+  path = require("node:path"),
+  Module = require("node:module");
+const build = path.resolve(__dirname, "../.test-build"),
+  resolve = Module._resolveFilename;
+Module._resolveFilename = function (id, ...args) {
+  return resolve.call(
+    this,
+    id.startsWith("@/") ? path.join(build, id.slice(2)) : id,
+    ...args,
+  );
+};
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), "stlhub-edit-"));
+process.env.STORAGE_ROOT = directory;
+const q = require("../.test-build/lib/queries"),
+  { db } = require("../.test-build/lib/db"),
+  storage = require("../.test-build/lib/storage");
+const mesh = require("../.test-build/lib/mesh");
+require("../.test-build/lib/openscad").renderStlThumbnail = () => false;
+const report = {
+  operation: "smooth",
+  strength: "medium",
+  watertight: true,
+  can_save: true,
+  material_change: false,
+  warnings: [],
+  details: [],
+  faces_in: 12,
+  faces_out: 12,
+  p95_displacement_mm: 0.01,
+  max_displacement_mm: 0.1,
+  volume_change_pct: 0,
+};
+let calls = 0;
+mesh.operateMesh = async () => {
+  calls++;
+  return {
+    stl: Buffer.from("edited").toString("base64"),
+    source_stl: Buffer.from("original").toString("base64"),
+    report: { ...report },
+  };
+};
+const api = require("../.test-build/app/api/projects/[id]/mesh/route");
+function req(owner, body, query = "") {
+  return new Request("http://local/mesh" + query, {
+    method: body ? "POST" : "GET",
+    headers: {
+      "X-Laminarauth-Identity": owner,
+      "X-Laminarauth-Identity-Kind": "email",
+      "X-Laminarauth-Route": "stlhub-main",
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+}
+const ctx = (id) => ({ params: Promise.resolve({ id }) });
+function seed(owner = "owner@example.com") {
+  const p = q.createProject(owner, "mesh", "qwen", "creature");
+  const g = q.addGeneration(
+    p.id,
+    "",
+    true,
+    false,
+    null,
+    undefined,
+    "trellis",
+    "uploaded-image",
+  );
+  fs.writeFileSync(storage.stlPath(g.id), "original");
+  return { p, g, owner };
+}
+after(() => {
+  db.close();
+  Module._resolveFilename = resolve;
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+test("preview does not create a version; saving is separate, idempotent and preserves its parent", async () => {
+  const { p, g, owner } = seed();
+  const response = await api.POST(
+    req(owner, { generationId: g.id, operation: "smooth" }),
+    ctx(p.id),
+  );
+  assert.equal(response.status, 200);
+  const { preview } = await response.json();
+  assert.equal(q.getGenerations(p.id).length, 1);
+  const before = await api.GET(
+    req(owner, null, `?preview=${preview.id}&original=1`),
+    ctx(p.id),
+  );
+  assert.equal(await before.text(), "original");
+  const saved = await (
+    await api.POST(req(owner, { previewId: preview.id }), ctx(p.id))
+  ).json();
+  assert.equal(saved.generation.parent_generation_id, g.id);
+  await api.POST(req(owner, { previewId: preview.id }), ctx(p.id));
+  assert.equal(q.getGenerations(p.id).length, 2);
+  assert.equal(fs.readFileSync(storage.stlPath(g.id), "utf8"), "original");
+});
+test("cross-owner preview, save and download refuse before mesh work", async () => {
+  const { p, g, owner } = seed();
+  const prior = calls;
+  assert.equal(
+    (
+      await api.POST(
+        req("other@example.com", { generationId: g.id, operation: "repair" }),
+        ctx(p.id),
+      )
+    ).status,
+    404,
+  );
+  assert.equal(calls, prior);
+  assert.equal(
+    (
+      await api.GET(
+        req("other@example.com", null, "?preview=anything"),
+        ctx(p.id),
+      )
+    ).status,
+    404,
+  );
+  const other = seed("other@example.com");
+  assert.equal(
+    (
+      await api.POST(
+        req(owner, { generationId: other.g.id, operation: "repair" }),
+        ctx(p.id),
+      )
+    ).status,
+    422,
+  );
+  assert.equal(calls, prior);
+});
+test("material changes require explicit acknowledgement when saving", async () => {
+  const { p, g, owner } = seed();
+  report.material_change = true;
+  const { preview } = await (
+    await api.POST(
+      req(owner, { generationId: g.id, operation: "repair" }),
+      ctx(p.id),
+    )
+  ).json();
+  assert.equal(
+    (await api.POST(req(owner, { previewId: preview.id }), ctx(p.id))).status,
+    422,
+  );
+  assert.equal(
+    (
+      await api.POST(
+        req(owner, { previewId: preview.id, acceptMaterialChange: true }),
+        ctx(p.id),
+      )
+    ).status,
+    200,
+  );
+  report.material_change = false;
+});
+test("deletion during processing publishes no orphan preview", async () => {
+  const { p, g, owner } = seed();
+  const original = mesh.operateMesh;
+  mesh.operateMesh = async () => {
+    q.deleteProject(p.id);
+    return { stl: "", source_stl: "", report };
+  };
+  try {
+    assert.equal(
+      (
+        await api.POST(
+          req(owner, { generationId: g.id, operation: "smooth" }),
+          ctx(p.id),
+        )
+      ).status,
+      422,
+    );
+    assert.equal(fs.existsSync(storage.editDirectory(p.id)), false);
+  } finally {
+    mesh.operateMesh = original;
+  }
+});
+test("chat targets selected version and sends smoothing to mesh preview without SCAD", async () => {
+  const { p, g, owner } = seed();
+  require("../.test-build/lib/llm").routeMeshChat = async () => "smooth-light";
+  require("../.test-build/lib/design").runDesign = () => {
+    throw Error("SCAD must not run");
+  };
+  const chat = require("../.test-build/app/api/projects/[id]/chat/route");
+  const response = await chat.POST(
+    req(owner, { message: "smooth this lightly", generationId: g.id }),
+    ctx(p.id),
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.preview.parent, g.id);
+  assert.equal(body.generation, null);
+  assert.equal(q.getGenerations(p.id).length, 1);
+});
+
+test("incomplete repairs cannot be saved and expired previews cannot be read", async () => {
+  const { p, g, owner } = seed();
+  report.can_save = false;
+  const { preview } = await (
+    await api.POST(
+      req(owner, { generationId: g.id, operation: "repair" }),
+      ctx(p.id),
+    )
+  ).json();
+  report.can_save = true;
+  assert.equal(
+    (
+      await api.POST(
+        req(owner, { previewId: preview.id, acceptMaterialChange: true }),
+        ctx(p.id),
+      )
+    ).status,
+    422,
+  );
+  const file = path.join(storage.editDirectory(p.id), preview.id + ".json");
+  fs.writeFileSync(file, JSON.stringify({ ...preview, created: 0 }));
+  assert.equal(
+    (await api.GET(req(owner, null, `?preview=${preview.id}`), ctx(p.id)))
+      .status,
+    404,
+  );
+  assert.equal(q.getGenerations(p.id).length, 1);
+});
+
+test("original surface is used only when archived for the selected version", async () => {
+  const { p, g, owner } = seed();
+  assert.equal(
+    (
+      await api.POST(
+        req(owner, { generationId: g.id, operation: "smooth", original: true }),
+        ctx(p.id),
+      )
+    ).status,
+    422,
+  );
+  fs.mkdirSync(storage.RAW_DIR, { recursive: true });
+  fs.writeFileSync(storage.originalPath(g.id), "raw glb");
+  q.setMeshMetadata(g.id, { raw: true });
+  const original = mesh.operateMesh;
+  mesh.operateMesh = async (bytes, filename) => {
+    assert.equal(bytes.toString(), "raw glb");
+    assert.equal(filename, "original.glb");
+    return { stl: "", source_stl: "", report };
+  };
+  try {
+    const r = await api.POST(
+      req(owner, { generationId: g.id, operation: "smooth", original: true }),
+      ctx(p.id),
+    );
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).preview.original, true);
+  } finally {
+    mesh.operateMesh = original;
+  }
+});

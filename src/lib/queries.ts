@@ -435,3 +435,8 @@ export function finishDesignRun(id: string, attribution: ModelAttribution, error
   db.prepare("UPDATE design_runs SET attribution = ?, status = ?, error = ? WHERE id = ?")
     .run(JSON.stringify(attribution), error ? "failed" : "completed", error, id);
 }
+
+export function setMeshMetadata(id: string, metadata: { report?: string; parent?: string; raw?: boolean }) {
+  db.prepare("UPDATE generations SET operation_report = COALESCE(?, operation_report), parent_generation_id = COALESCE(?, parent_generation_id), raw_available = COALESCE(?, raw_available) WHERE id = ?")
+    .run(metadata.report ?? null, metadata.parent ?? null, metadata.raw === undefined ? null : Number(metadata.raw), id);
+}

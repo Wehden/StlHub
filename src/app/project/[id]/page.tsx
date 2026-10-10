@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { ModelSelector, ModelProvenance } from "@/components/ModelSelector";
+import { MeshTools, MeshReport as OperationReportView } from "@/components/MeshTools";
+import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
 import { ModelViewer } from "@/components/ModelViewer";
 import type {
   BuildMethod,
@@ -55,6 +57,7 @@ function ProjectWorkspace({ id }: { id: string }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [generations, setGenerations] = useState<Generation[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [meshPreview, setMeshPreview] = useState<MeshPreview | null>(null);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [showCode, setShowCode] = useState(false);
@@ -327,7 +330,7 @@ function ProjectWorkspace({ id }: { id: string }) {
       const res = await fetch(`/api/projects/${id}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({ message: text, generationId: latestGeneration?.id }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -336,6 +339,7 @@ function ProjectWorkspace({ id }: { id: string }) {
         return;
       }
       setMessages((prev) => [...prev, data.assistantMessage]);
+      if (data.preview) setMeshPreview(data.preview);
       if (data.generation) setGenerations((prev) => [...prev, data.generation]);
       watchForReview(data);
       if (data.modelFellBackFrom) {
@@ -344,7 +348,7 @@ function ProjectWorkspace({ id }: { id: string }) {
         );
       }
       // A new build should be what you see.
-      setPinnedGenerationId(null);
+      if (!data.preview) setPinnedGenerationId(null);
       renameIfFirstTurn(text);
     } catch {
       setError("Failed to reach the server.");
@@ -550,7 +554,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                     <button
                       key={v.id}
                       onClick={() => setPinnedGenerationId(v.id)}
-                      title={`${METHOD_BADGE[v.method] ?? v.method} · ${new Date(
+                      title={`${v.operation_report ? "Mesh edit" : (METHOD_BADGE[v.method] ?? v.method)} · ${new Date(
                         v.created_at
                       ).toLocaleString()}`}
                       className={`shrink-0 overflow-hidden rounded-lg border transition ${
@@ -568,7 +572,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                         ) : null}
                       </span>
                       <span className="block truncate px-1 py-0.5 text-[9px] text-neutral-400">
-                        {METHOD_BADGE[v.method] ?? v.method}
+                        {v.operation_report ? "Mesh edit" : (METHOD_BADGE[v.method] ?? v.method)}
                       </span>
                     </button>
                   );
@@ -613,6 +617,8 @@ function ProjectWorkspace({ id }: { id: string }) {
               This surface was rebuilt on a voxel grid. Fine detail may have been lost and gaps bridged, even though the result is watertight.
             </p>
           )}
+          <MeshTools projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} onSaved={async () => { setPinnedGenerationId(null); await load(); }} />
+          {latestGeneration?.operation_report && <div className="border-t border-border p-4"><OperationReportView report={JSON.parse(latestGeneration.operation_report) as OperationReport}/></div>}
           {/* The SELECTED version's source, like the viewer and the download
               beside it — not the newest generation's, which may be a mesh with
               no source at all while an older scripted version is on screen. */}

@@ -64,8 +64,11 @@ def healthz() -> dict:
     return {
         "status": "ok",
         "trellis_reachable": _trellis["reachable"],
-        "trellis_checked_age_s": round(time.time() - _trellis["checked_at"], 1)
-        if _trellis["checked_at"] else None,
+        "trellis_checked_age_s": (
+            round(time.time() - _trellis["checked_at"], 1)
+            if _trellis["checked_at"]
+            else None
+        ),
         "trellis_url": trellis.TRELLIS_URL,
         "queue_depth": jobs.queue_depth(),
     }
@@ -125,3 +128,95 @@ def read_job_stl(job_id: str) -> FileResponse:
         media_type="model/stl",
         filename=f"{job_id}.stl",
     )
+
+
+@app.get("/jobs/{job_id}/original")
+def read_original(job_id: str) -> FileResponse:
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(404, "no such job")
+    path = job.dir / "reconstruction.glb"
+    if job.status != "done" or not path.exists():
+        raise HTTPException(409, "Original unavailable")
+    return FileResponse(path, media_type="model/gltf-binary", filename="original.glb")
+
+
+_operation_lock = threading.Lock()
+
+
+@app.post("/operations")
+async def mesh_operation(
+    mesh: UploadFile = File(...),
+    operation: str = Form(...),
+    strength: str = Form("medium"),
+) -> dict:
+    import asyncio, base64, json, signal, subprocess, sys, tempfile
+    from pathlib import Path
+
+    if operation not in {"repair", "smooth"} or strength not in {
+        "light",
+        "medium",
+        "strong",
+    }:
+        raise HTTPException(400, "Unknown operation or strength")
+    suffix = Path(mesh.filename or "").suffix.lower()
+    if suffix not in {".stl", ".glb"}:
+        raise HTTPException(400, "Expected STL or GLB")
+    data = await mesh.read(64 * 1024 * 1024 + 1)
+    if not data or len(data) > 64 * 1024 * 1024:
+        raise HTTPException(413, "Mesh must be between 1 byte and 64 MiB")
+    if not _operation_lock.acquire(blocking=False):
+        raise HTTPException(429, "Another operation is running; retry shortly")
+
+    def run():
+        with tempfile.TemporaryDirectory(prefix="mesh-operation-") as directory:
+            root = Path(directory)
+            source = root / f"input{suffix}"
+            output = root / "output.stl"
+            report = root / "report.json"
+            source.write_bytes(data)
+            process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "app.operations",
+                    str(source),
+                    str(output),
+                    str(report),
+                    operation,
+                    strength,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                env={**os.environ, "OPENBLAS_NUM_THREADS": "1"},
+            )
+            try:
+                process.wait(timeout=180)
+            finally:
+                # MeshFix is a grandchild; terminate the entire group on timeout.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+            if process.returncode or not report.exists():
+                raise HTTPException(422, "Mesh operation failed; original retained")
+            return {
+                "source_stl": base64.b64encode(
+                    (root / "baseline.stl").read_bytes()
+                ).decode(),
+                "stl": base64.b64encode(output.read_bytes()).decode(),
+                "report": json.loads(report.read_text()),
+            }
+
+    def locked_run():
+        try:
+            return run()
+        except subprocess.TimeoutExpired:
+            raise HTTPException(504, "Operation timed out; original retained")
+        finally:
+            _operation_lock.release()
+
+    # The worker owns the lock even if its HTTP waiter is cancelled.
+    return await asyncio.to_thread(locked_run)

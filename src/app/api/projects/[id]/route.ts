@@ -1,5 +1,6 @@
 import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
 import fs from "node:fs";
+import { originalPath, editDirectory } from "@/lib/storage";
 import {
   deleteProject,
   getGenerations,
@@ -79,7 +80,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     return privateJson({ error: "Project not found" }, { status: 404 });
   }
   for (const gen of getGenerations(id)) {
-    for (const file of [scadPath(gen.id), stlPath(gen.id), thumbnailPath(gen.id), previewPath(gen.id)]) {
+    for (const file of [scadPath(gen.id), stlPath(gen.id), thumbnailPath(gen.id), previewPath(gen.id), originalPath(gen.id)]) {
       fs.rm(file, { force: true }, () => {});
     }
   }
@@ -88,6 +89,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
   for (const job of listJobs(id)) {
     fs.rm(referencePath(job.id), { force: true }, () => {});
   }
+  fs.rmSync(editDirectory(id), { recursive: true, force: true });
   deleteProject(id);
   return privateJson({ ok: true });
 }
