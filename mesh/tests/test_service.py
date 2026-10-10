@@ -145,3 +145,29 @@ def test_service_requires_explicit_voxel_opt_in(service, allow) -> None:
                            data={} if allow is None else {"allow_voxel_remesh": allow})
     assert response.status_code == 202
     assert submitted[0]["allow_voxel_remesh"] is (allow == "true")
+
+
+def test_mesh_operation_refuses_during_conditioning_without_blocking_health(service):
+    main, client, _ = service
+    with main.jobs.surface_work_lock:
+        response = client.post('/operations', files={'mesh': ('input.stl', b'mesh')}, data={'operation': 'smooth'})
+        assert response.status_code == 429
+        assert client.get('/livez').status_code == 200
+    assert not main.jobs.surface_work_lock.locked()
+
+
+def test_reconstruction_conditioning_holds_the_shared_memory_lock(tmp_path, monkeypatch):
+    from app import jobs
+    from types import SimpleNamespace
+    monkeypatch.setattr(jobs, 'WORK_ROOT', tmp_path)
+    monkeypatch.setattr(jobs.trellis, 'reconstruct', lambda *args, **kwargs: None)
+    job = jobs.Job('test', tmp_path/'image.png', 0, '1024', 12, 200000, 60)
+    job.dir.mkdir()
+    def condition(source, destination, **kwargs):
+        assert jobs.surface_work_lock.locked()
+        destination.write_bytes(b'stl')
+        return SimpleNamespace(as_dict=lambda: {}, watertight=True, faces_in=12, faces_out=12)
+    monkeypatch.setattr(jobs, 'condition', condition)
+    jobs._process(job)
+    assert job.status == 'done'
+    assert not jobs.surface_work_lock.locked()

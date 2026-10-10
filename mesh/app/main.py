@@ -141,7 +141,7 @@ def read_original(job_id: str) -> FileResponse:
     return FileResponse(path, media_type="model/gltf-binary", filename="original.glb")
 
 
-_operation_lock = threading.Lock()
+_operation_lock = jobs.surface_work_lock
 
 
 @app.post("/operations")
@@ -166,7 +166,7 @@ async def mesh_operation(
     if not data or len(data) > 64 * 1024 * 1024:
         raise HTTPException(413, "Mesh must be between 1 byte and 64 MiB")
     if not _operation_lock.acquire(blocking=False):
-        raise HTTPException(429, "Another operation is running; retry shortly")
+        raise HTTPException(429, "Mesh processing is busy; retry shortly")
 
     def run():
         with tempfile.TemporaryDirectory(prefix="mesh-operation-") as directory:

@@ -133,7 +133,8 @@ Previews expire after 30 minutes and do not create a generation. Saving creates
 an independent version with parent and report metadata; the source stays intact.
 Project ownership applies to preview, download and save. Project deletion removes
 its previews and archived originals; expired scratch files are swept on the next
-preview for that project. One operation runs at a time in a subprocess, with a
+preview for that project. Operations and reconstruction conditioning share a lock to avoid overlapping
+peak memory use. One operation runs at a time in a subprocess, with a
 180-second timeout, process-group cleanup and a 4 GiB data limit. The existing
 MeshFix subprocess has its own memory ceiling, so allow headroom for both.
 
