@@ -22,6 +22,8 @@ const mesh = require('../.test-build/lib/mesh');
 const trellis = require('../.test-build/lib/trellisJob');
 const design = require('../.test-build/lib/design');
 const vlm = require('../.test-build/lib/vlm');
+let meshRoute = 'discussion';
+llm.routeMeshChat = async () => meshRoute;
 let verdict = 'organic', classifications = 0, drawings = 0, designs = 0, jobs = 0;
 llm.classifyBriefShape = async () => { classifications++; if (verdict === 'outage') throw new Error('offline'); return { verdict }; };
 imagegen.generateReferenceImage = async () => { drawings++; return { bytes: Buffer.from('image'), model: 'test/image' }; };
@@ -99,11 +101,11 @@ test('smoothing a reconstructed mesh never replaces it with invented SCAD', asyn
   const original = q.addGeneration(p.id, '', true, false, null, undefined, 'trellis', 'uploaded-image');
   const before = { designs, jobs, drawings };
   const response = await route('chat').POST(req(JSON.stringify({ message: 'can you smooth this out a bit? its very pixelated?' })), ctx(p));
-  assert.equal(response.status, 422);
-  assert.match((await response.json()).error, /cannot edit or smooth/);
-  assert.deepEqual({ designs, jobs, drawings }, before);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).generation, null);
+  assert.deepEqual({ designs, jobs, drawings }, { ...before, designs: before.designs + 1 });
   assert.equal(q.getLatestGeneration(p.id).id, original.id);
-  assert.equal(q.getMessages(p.id).length, 0);
+  assert.equal(q.getMessages(p.id).length, 2);
 });
 
 test('even legacy voxel success reports disclose surface loss; open results are not advertised as usable', () => {
@@ -113,4 +115,53 @@ test('even legacy voxel success reports disclose surface loss; open results are 
   const failed = trellis.describeOutcome({ ...base, watertight: false, rungs: [], refused: 'surface repair failed' });
   assert.match(failed, /repair the mesh before printing/);
   assert.doesNotMatch(failed, /mesh is usable/);
+});
+
+
+test('mesh questions receive answers and saved context without generating geometry', async () => {
+  const originalRun = design.runDesign;
+  try {
+    for (const message of ['what are its dimensions?', 'does it need supports?', 'would SCAD work better?']) {
+      const p = project('Sea donkey');
+      const generation = q.addGeneration(p.id, '', true, false, null, undefined, 'trellis', 'uploaded-image');
+      design.runDesign = async (id, model, history, text, context) => {
+        assert.equal(text, message);
+        assert.equal(JSON.parse(context.meshInfo).brief, 'Sea donkey');
+        assert.match(require('../.test-build/lib/designPrompt').systemPromptFor(context), /do not invent dimensions/);
+        return { assistantText: 'Here is the information available for this mesh.', scadCode: null, attribution: {} };
+      };
+      const response = await route('chat').POST(req(JSON.stringify({ message })), ctx(p));
+      const data = await response.json();
+      assert.equal(response.status, 200);
+      assert.equal(data.generation, null);
+      assert.equal(data.assistantMessage.content, 'Here is the information available for this mesh.');
+      assert.equal(q.getLatestGeneration(p.id).id, generation.id);
+      assert.equal(q.getProject(p.id).brief, 'Sea donkey');
+    }
+  } finally { design.runDesign = originalRun; }
+});
+
+test('an explicit SCAD rebuild can switch a reconstructed model to the parametric pipeline', async () => {
+  meshRoute = 'scad';
+  try {
+    const p = project('Sea donkey');
+    q.addGeneration(p.id, '', true, false, null, undefined, 'trellis', 'uploaded-image');
+    const response = await route('chat').POST(req(JSON.stringify({ message: 'Rebuild this in SCAD as a parametric approximation' })), ctx(p));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).generation.source, 'openscad');
+  } finally { meshRoute = 'discussion'; }
+});
+
+
+test('router outage still allows mesh discussion without a procedural replacement', async () => {
+  const original = llm.routeMeshChat;
+  llm.routeMeshChat = async () => { throw new Error('offline'); };
+  try {
+    const p = project('Sea donkey');
+    const generation = q.addGeneration(p.id, '', true, false, null, undefined, 'trellis', 'uploaded-image');
+    const response = await route('chat').POST(req(JSON.stringify({ message: 'Does it need supports?' })), ctx(p));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).generation, null);
+    assert.equal(q.getLatestGeneration(p.id).id, generation.id);
+  } finally { llm.routeMeshChat = original; }
 });

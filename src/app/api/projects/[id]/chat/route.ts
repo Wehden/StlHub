@@ -1,4 +1,5 @@
 import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
+import { routeMeshChat } from "@/lib/llm";
 import { runDesign } from "@/lib/design";
 import { renderScad } from "@/lib/openscad";
 import {
@@ -67,20 +68,31 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const history = getMessages(id);
   const previousGeneration = getLatestGeneration(id);
 
-  // A mesh has no editable SCAD source. Never invent a procedural replacement
-  // for a request to smooth or otherwise refine an existing reconstruction.
-  if (previousGeneration?.source === "trellis") {
-    return privateJson({
-      error: "This version is a reconstructed mesh. Chat cannot edit or smooth that mesh yet. Upload a revised reference or use Generated image → 3D to build a new version. Choose Parametric explicitly only if you want a separate SCAD approximation.",
-    }, { status: 422 });
+  // Route the operation, not access to chat. Mesh conversations can select
+  // SCAD explicitly; ordinary questions and mesh edits never switch implicitly.
+  let canGenerateScad = previousGeneration?.source !== "trellis";
+  if (!canGenerateScad) {
+    try {
+      canGenerateScad = await routeMeshChat(userText, history) === "scad";
+    } catch {
+      // An unavailable router still permits a conversational answer.
+    }
   }
+  const context = canGenerateScad ? previousFeedback(previousGeneration) : {
+    meshInfo: JSON.stringify({
+      brief: project.brief,
+      caption: previousGeneration?.caption,
+      printability: previousGeneration?.printability_json,
+      review: previousGeneration?.review_json,
+    }),
+  };
 
   addMessage(id, "user", userText);
 
 
   let result;
   try {
-    result = await runDesign(id, project.model, history, userText, previousFeedback(previousGeneration));
+    result = await runDesign(id, project.model, history, userText, context);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to reach the design model.";
     return privateJson({ error: message }, { status: 502 });
@@ -91,7 +103,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   let generation = null;
   let review = null;
   let reviewPending = false;
-  if (result.scadCode) {
+  if (canGenerateScad && result.scadCode) {
     const generationId = crypto.randomUUID();
     const rendered = renderScad(generationId, result.scadCode);
     generation = addGeneration(
