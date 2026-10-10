@@ -34,3 +34,8 @@ export function thumbnailPath(generationId: string) {
 export function referencePath(jobId: string) {
   return path.join(REFERENCE_DIR, `${jobId}.png`);
 }
+
+/** Versioned separately from printable STL exports. */
+export function previewPath(generationId: string) {
+  return path.join(THUMB_DIR, `${generationId}.preview-v1.json`);
+}

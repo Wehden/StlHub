@@ -49,6 +49,7 @@ function seed(owner, name) {
   const job = q.createJob(project.id, 'trellis');
   q.updateJob(job.id, { status: 'done', generation_id: generation.id });
   fs.writeFileSync(storage.stlPath(generation.id), `solid ${name}\nendsolid`);
+  fs.writeFileSync(storage.previewPath(generation.id), JSON.stringify({ parts: [{ color: [1,0,0,1], stl: name }] }));
   fs.writeFileSync(storage.thumbnailPath(generation.id), `thumbnail:${name}`);
   fs.writeFileSync(storage.referencePath(job.id), `reference:${name}`);
   q.addMessage(project.id, 'user', `private message:${name}`);
@@ -124,6 +125,7 @@ for (const [label, suffix, idKey] of [
   ['project', 'projects/[id]', 'project'], ['job', 'jobs/[id]', 'job'],
   ['reference', 'jobs/[id]/reference', 'job'], ['STL', 'files/[id]/stl', 'generation'],
   ['thumbnail', 'files/[id]/thumbnail', 'generation'],
+  ['color preview', 'files/[id]/preview', 'generation'],
 ]) test(`${label} reads require the parent owner for both old and versioned URLs`, async () => {
   for (const [owner, mine, otherOwner] of [[karl, a, other], [other, b, karl]]) {
     for (const query of ['', '?private=1']) {
@@ -143,7 +145,7 @@ test('every private API refuses missing identity, including create/list/activity
   const cases = [['projects','GET'], ['projects','POST'], ['activity','GET'], ['auth/session','GET'],
     ['projects/[id]','GET'], ['projects/[id]','PATCH'], ['projects/[id]','DELETE'],
     ['projects/[id]/chat','POST'], ['projects/[id]/generate','POST'], ['projects/[id]/image','POST'],
-    ['jobs/[id]','GET'], ['jobs/[id]/reference','GET'], ['files/[id]/stl','GET'], ['files/[id]/thumbnail','GET']];
+    ['jobs/[id]','GET'], ['jobs/[id]/reference','GET'], ['files/[id]/stl','GET'], ['files/[id]/thumbnail','GET'], ['files/[id]/preview','GET']];
   for (const [suffix, method] of cases) {
     for (const badHeaders of [{}, { ...headers(), 'X-Laminarauth-Identity-Kind': 'service-token' }]) {
       const response = await route(suffix)[method](new Request('http://local', { method, headers: badHeaders }), context(a.project.id));

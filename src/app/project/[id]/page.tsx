@@ -546,10 +546,14 @@ function ProjectWorkspace({ id }: { id: string }) {
       )}
 
       <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-[1.2fr_1fr]">
-        <section className="flex min-h-[420px] flex-col rounded-xl border border-border bg-surface">
-          <div className="flex-1 overflow-hidden rounded-t-xl">
-            <ModelViewer url={latestGeneration ? `/api/files/${latestGeneration.id}/stl?private=1` : null} />
+        <section className="flex min-h-[420px] flex-col self-start rounded-xl border border-border bg-surface lg:sticky lg:top-6 lg:h-[calc(100dvh-3rem)] lg:min-h-0">
+          <div className="h-[clamp(280px,55dvh,560px)] shrink-0 overflow-hidden rounded-t-xl lg:h-auto lg:min-h-0 lg:flex-1">
+            <ModelViewer
+              url={latestGeneration ? `/api/files/${latestGeneration.id}/stl?private=1` : null}
+              colorUrl={latestGeneration?.scad_code ? `/api/files/${latestGeneration.id}/preview` : undefined}
+            />
           </div>
+          <div className="min-h-0 overflow-y-auto lg:max-h-[40%] lg:shrink-0">
           {versions.length > 1 && (
             <div className="border-t border-border px-4 py-2">
               <p className="mb-1.5 text-[10px] uppercase tracking-wide text-neutral-500">
@@ -729,6 +733,7 @@ function ProjectWorkspace({ id }: { id: string }) {
               )}
             </div>
           )}
+          </div>
         </section>
 
         <section className="flex min-h-[420px] flex-col rounded-xl border border-border bg-surface">
