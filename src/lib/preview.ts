@@ -1,9 +1,11 @@
 import fs from 'node:fs/promises';
+import { renameSync } from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { SCAD_DIR, scadPath, previewPath } from './storage';
 import { splitColorPreview, type Rgba } from './colorPreview';
+import { getGeneration } from './queries';
 
 const exec = promisify(execFile);
 export type ColorPreview = { parts: { color: Rgba; stl: string }[] };
@@ -41,7 +43,11 @@ async function buildPreview(id: string): Promise<ColorPreview> {
     const preview = { parts };
     const temporary = path.join(directory, 'preview.json');
     await fs.writeFile(temporary, JSON.stringify(preview));
-    await fs.rename(temporary, previewPath(id));
+    // DELETE may have removed this generation while OpenSCAD was running.
+    // The app uses one process/replica: keep the check and atomic rename in
+    // the same event-loop turn so deletion cannot interleave between them.
+    if (!getGeneration(id)) throw new Error('Generation deleted during color preview');
+    renameSync(temporary, previewPath(id));
     return preview;
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
