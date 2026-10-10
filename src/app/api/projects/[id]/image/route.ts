@@ -1,6 +1,6 @@
+import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
-import { NextResponse } from "next/server";
 import { runDesign } from "@/lib/design";
 import { renderScad } from "@/lib/openscad";
 import { referencePath } from "@/lib/storage";
@@ -8,7 +8,7 @@ import {
   addGeneration,
   addMessage,
   getGeneration,
-  getProject,
+  getOwnedProject,
   setProjectBrief,
   touchProject,
 } from "@/lib/queries";
@@ -38,25 +38,27 @@ function briefText(reading: ReferenceReading): string {
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const identity = requestIdentity(request);
+  if (!identity) return authenticationRequired();
   const { id } = await params;
-  const project = getProject(id);
+  const project = getOwnedProject(id, identity);
   if (!project) {
-    return NextResponse.json({ error: "Project not found" }, { status: 404 });
+    return privateJson({ error: "Project not found" }, { status: 404 });
   }
 
   let form: FormData;
   try {
     form = await request.formData();
   } catch {
-    return NextResponse.json({ error: "Expected a multipart form upload." }, { status: 400 });
+    return privateJson({ error: "Expected a multipart form upload." }, { status: 400 });
   }
 
   const file = form.get("image");
   if (!(file instanceof File) || file.size === 0) {
-    return NextResponse.json({ error: "An 'image' file is required." }, { status: 400 });
+    return privateJson({ error: "An 'image' file is required." }, { status: 400 });
   }
   if (file.size > MAX_BYTES) {
-    return NextResponse.json(
+    return privateJson(
       { error: `Image is larger than the ${Math.round(MAX_BYTES / 1024 / 1024)}MB limit.` },
       { status: 413 }
     );
@@ -92,7 +94,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   // TRELLIS needs only the pixels, so `auto` goes there; an explicit `openscad`
   // has no honest way to proceed.
   if (!reading && mode === "openscad") {
-    return NextResponse.json(
+    return privateJson(
       { error: `No vision endpoint could read the image: ${readError ?? "unknown error"}` },
       { status: 502 }
     );
@@ -126,9 +128,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     });
     touchProject(id);
     if (job.status === "error") {
-      return NextResponse.json({ error: job.error, job, brief: reading }, { status: 502 });
+      return privateJson({ error: job.error, job, brief: reading }, { status: 502 });
     }
-    return NextResponse.json(
+    return privateJson(
       { path: "trellis", job, brief: reading, visionUnavailable: !reading },
       { status: 202 }
     );
@@ -150,7 +152,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to reach the design model.";
-    return NextResponse.json({ error: message }, { status: 502 });
+    return privateJson({ error: message }, { status: 502 });
   }
 
   const assistantMessage = addMessage(id, "assistant", result.assistantText, result.attribution);
@@ -181,7 +183,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   touchProject(id);
 
-  return NextResponse.json({
+  return privateJson({
     path: "openscad",
     assistantMessage,
     generation,

@@ -197,6 +197,7 @@ async function advance(job: JobRow): Promise<void> {
   }
 
   const remote = await getRemoteJob(job.remote_job_id);
+  if (!getJob(job.id)) return;
 
   if (remote.status === "error") {
     failJob(job.id, remote.error ?? "The mesh service reported an error.");
@@ -225,6 +226,8 @@ async function advance(job: JobRow): Promise<void> {
 
   const generationId = randomUUID();
   const stl = await fetchJobStl(job.remote_job_id);
+  // A project can be deleted while the remote download is in flight.
+  if (!getJob(job.id)) return;
   fs.writeFileSync(stlPath(generationId), stl);
 
   const thumbnailOk = renderStlThumbnail(generationId);

@@ -6,6 +6,13 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const Module = require('node:module');
 const root = path.resolve(__dirname, '../.test-build');
+function authenticatedRequest(url, init = {}) {
+  return new Request(url, { ...init, headers: {
+    'X-Laminarauth-Identity': 'karl@wehden.com',
+    'X-Laminarauth-Identity-Kind': 'email', 'X-Laminarauth-Route': 'stlhub-main', ...init.headers,
+  } });
+}
+
 const originalResolve = Module._resolveFilename;
 Module._resolveFilename = function(id, ...args) {
   return originalResolve.call(this, id.startsWith('@/') ? path.join(root, id.slice(2)) : id, ...args);
@@ -120,12 +127,12 @@ test('legacy choices migrate once; auto and exact selections survive repeated DB
   assert.equal(queries.getProject('qwen').model, 'qwen');
   assert.equal(queries.getProject('openai').model, 'openai');
   assert.equal(queries.getProject('claude').model, 'openrouter');
-  const project = queries.createProject('auto project', 'auto');
+  const project = queries.createProject('karl@wehden.com', 'auto project', 'auto');
   assert.equal(project.model_policy, 'auto');
   queries.setProjectModel(project.id, 'openrouter:backup/vision');
   const exact = queries.getProject(project.id);
   assert.equal(exact.model_id, 'backup/vision'); assert.equal(exact.model_provider, 'openrouter'); assert.equal(exact.model_policy, 'exact');
-  const auto = queries.createProject('auto', 'auto');
+  const auto = queries.createProject('karl@wehden.com', 'auto', 'auto');
   const run = spawnSync(process.execPath, ['-e', `require('./.test-build/lib/db').db.close()`], { cwd: path.resolve(__dirname, '..'), env: process.env, encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(queries.getProject(auto.id).model, 'auto');
@@ -155,7 +162,7 @@ test('request uses exact model, supported parameters, endpoint price caps and re
 });
 
 test('upstream rejection and 200 error bodies never trigger another paid model; failures retain resolution', async () => {
-  const project = queries.createProject('failure', 'auto');
+  const project = queries.createProject('karl@wehden.com', 'failure', 'auto');
   for (const status of [404, 429, 503, 200]) {
     responseStatus = status; completionBody = { error: { message: 'upstream-secret-must-not-leak' } };
     const before = requests.filter(r => r.options.method === 'POST').length;
@@ -180,29 +187,29 @@ require('../.test-build/lib/vlm').describeReferenceImage = async () => ({ value:
 test('create/PATCH/GET APIs preserve selection and expose sanitized compatible options', async () => {
   const projects = require('../.test-build/app/api/projects/route');
   const projectRoute = require('../.test-build/app/api/projects/[id]/route');
-  const created = await projects.POST(new Request('http://local', { method: 'POST', body: JSON.stringify({ name: 'api', model: 'auto' }) }));
+  const created = await projects.POST(authenticatedRequest('http://local', { method: 'POST', body: JSON.stringify({ name: 'api', model: 'auto' }) }));
   assert.equal(created.status, 201);
   const { project } = await created.json();
   const params = { params: Promise.resolve({ id: project.id }) };
-  const patched = await projectRoute.PATCH(new Request('http://local', { method: 'PATCH', body: JSON.stringify({ model: 'openrouter:backup/vision' }) }), params);
+  const patched = await projectRoute.PATCH(authenticatedRequest('http://local', { method: 'PATCH', body: JSON.stringify({ model: 'openrouter:backup/vision' }) }), params);
   assert.equal((await patched.json()).project.model_id, 'backup/vision');
-  const read = await (await projectRoute.GET(new Request('http://local'), params)).json();
+  const read = await (await projectRoute.GET(authenticatedRequest('http://local'), params)).json();
   assert.ok(read.models.some(m => m.value === 'auto' && m.label === 'Select best available'));
   assert.ok(read.models.some(m => m.value === 'openrouter:fresh/vision'));
   assert.equal(JSON.stringify(read).includes('mock-key-never-sent'), false);
-  const bad = await projects.POST(new Request('http://local', { method: 'POST', body: JSON.stringify({ model: 'bad' }) }));
+  const bad = await projects.POST(authenticatedRequest('http://local', { method: 'POST', body: JSON.stringify({ model: 'bad' }) }));
   assert.equal(bad.status, 400);
 });
 
 test('chat, parametric generation and image routes persist exact attribution on run/message/version', async () => {
   for (const name of ['chat', 'generate', 'image']) {
-    const project = queries.createProject(name, 'auto', 'cube');
+    const project = queries.createProject('karl@wehden.com', name, 'auto', 'cube');
     const route = require(`../.test-build/app/api/projects/[id]/${name}/route`);
     let body;
     if (name === 'image') {
       body = new FormData(); body.set('image', new File(['mock'], 'cube.png', { type: 'image/png' })); body.set('mode', 'openscad');
     } else body = JSON.stringify({ message: 'cube', method: 'parametric' });
-    const response = await route.POST(new Request('http://local', { method: 'POST', body }), { params: Promise.resolve({ id: project.id }) });
+    const response = await route.POST(authenticatedRequest('http://local', { method: 'POST', body }), { params: Promise.resolve({ id: project.id }) });
     const data = await response.json();
     assert.equal(response.status, 200, JSON.stringify(data));
     assert.equal(data.modelUsed, 'preferred/vision');
@@ -217,10 +224,10 @@ test('chat, parametric generation and image routes persist exact attribution on 
 });
 
 test('text-only answers retain attribution even without a generated version', async () => {
-  const project = queries.createProject('explanation', 'auto', 'cube');
+  const project = queries.createProject('karl@wehden.com', 'explanation', 'auto', 'cube');
   completionBody = { model: 'preferred/vision', choices: [{ message: { content: 'The wall is 2 mm thick.' } }] };
   const route = require('../.test-build/app/api/projects/[id]/chat/route');
-  const response = await route.POST(new Request('http://local', { method: 'POST', body: JSON.stringify({ message: 'What is the wall thickness?' }) }), { params: Promise.resolve({ id: project.id }) });
+  const response = await route.POST(authenticatedRequest('http://local', { method: 'POST', body: JSON.stringify({ message: 'What is the wall thickness?' }) }), { params: Promise.resolve({ id: project.id }) });
   const data = await response.json();
   assert.equal(response.status, 200);
   assert.equal(data.generation, null);
@@ -237,14 +244,14 @@ test('stale resolution carries its age warning; unavailable exact models do not 
 });
 
 test('invalid mixed PATCH and generation requests do not partly mutate project settings', async () => {
-  const project = queries.createProject('unchanged', 'auto', 'original brief');
+  const project = queries.createProject('karl@wehden.com', 'unchanged', 'auto', 'original brief');
   const context = { params: Promise.resolve({ id: project.id }) };
   const route = require('../.test-build/app/api/projects/[id]/route');
-  const response = await route.PATCH(new Request('http://local', { method: 'PATCH', body: JSON.stringify({ name: 'changed', model: 'invalid' }) }), context);
+  const response = await route.PATCH(authenticatedRequest('http://local', { method: 'PATCH', body: JSON.stringify({ name: 'changed', model: 'invalid' }) }), context);
   assert.equal(response.status, 400);
   assert.equal(queries.getProject(project.id).name, 'unchanged');
   const generate = require('../.test-build/app/api/projects/[id]/generate/route');
-  const attempt = await generate.POST(new Request('http://local', { method: 'POST', body: JSON.stringify({ message: 'changed brief', model: 'invalid' }) }), context);
+  const attempt = await generate.POST(authenticatedRequest('http://local', { method: 'POST', body: JSON.stringify({ message: 'changed brief', model: 'invalid' }) }), context);
   assert.equal(attempt.status, 400);
   assert.equal(queries.getProject(project.id).brief, 'original brief');
 });

@@ -16,6 +16,7 @@ export type BuildMethod = "parametric" | "generated-image" | "uploaded-image";
 
 export type Project = {
   id: string;
+  owner_identity: string;
   name: string;
   model: ModelChoice;
   /** The instruction set every version in this group is an attempt at. */

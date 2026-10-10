@@ -79,6 +79,22 @@ function migrate(db: Database.Database) {
   // "try another method" meaningful rather than a fresh unrelated request.
   addColumn(db, "projects", "brief", "TEXT");
 
+  const projectColumns = db.prepare("PRAGMA table_info(projects)").all() as { name: string }[];
+  if (!projectColumns.some((column) => column.name === "owner_identity")) {
+    db.exec("ALTER TABLE projects ADD COLUMN owner_identity TEXT");
+    // The owner explicitly assigned all pre-privacy models to this account.
+    db.prepare("UPDATE projects SET owner_identity = ?").run("karl@wehden.com");
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_identity, updated_at);
+    CREATE TRIGGER IF NOT EXISTS projects_require_owner BEFORE INSERT ON projects
+      WHEN NEW.owner_identity IS NULL OR length(trim(NEW.owner_identity)) = 0
+      BEGIN SELECT RAISE(ABORT, 'project owner is required'); END;
+    CREATE TRIGGER IF NOT EXISTS projects_keep_owner BEFORE UPDATE OF owner_identity ON projects
+      WHEN NEW.owner_identity IS NOT OLD.owner_identity
+      BEGIN SELECT RAISE(ABORT, 'project owner is immutable'); END;
+  `);
+
   // Projects made before the Claude CLI provider was removed still say 'claude'.
   // Nothing serves that value any more, so requests would fall through to the
   // cluster model while the UI kept calling it Claude. OpenRouter is its direct
@@ -195,6 +211,7 @@ if (process.env.NODE_ENV !== "production") {
 
 export type ProjectRow = {
   id: string;
+  owner_identity: string;
   name: string;
   model: ModelChoice;
   model_policy: string;

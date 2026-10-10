@@ -1,12 +1,12 @@
+import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
 import { randomUUID } from "node:crypto";
-import { NextResponse } from "next/server";
 import { runDesign } from "@/lib/design";
 import { renderScad } from "@/lib/openscad";
 import {
   addGeneration,
   addMessage,
   getGeneration,
-  getProject,
+  getOwnedProject,
   setProjectBrief,
   setProjectModel,
   touchProject,
@@ -36,20 +36,22 @@ function isMethod(v: unknown): v is BuildMethod {
  * ../image.
  */
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const identity = requestIdentity(request);
+  if (!identity) return authenticationRequired();
   const { id } = await params;
-  const project = getProject(id);
+  const project = getOwnedProject(id, identity);
   if (!project) {
-    return NextResponse.json({ error: "Project not found" }, { status: 404 });
+    return privateJson({ error: "Project not found" }, { status: 404 });
   }
 
   const body = await request.json().catch(() => ({}));
   if (body?.model !== undefined && !isModelChoice(body.model)) {
-    return NextResponse.json({ error: "model is not a known choice" }, { status: 400 });
+    return privateJson({ error: "model is not a known choice" }, { status: 400 });
   }
   const method: BuildMethod = isMethod(body?.method) ? body.method : "parametric";
 
   if (method === "uploaded-image") {
-    return NextResponse.json(
+    return privateJson(
       { error: "Attach an image to use that method." },
       { status: 400 }
     );
@@ -59,7 +61,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const incoming = typeof body?.message === "string" ? body.message.trim() : "";
   const prompt = incoming || project.brief || "";
   if (!prompt) {
-    return NextResponse.json(
+    return privateJson(
       { error: "This model has no brief yet — describe what you want first." },
       { status: 400 }
     );
@@ -77,7 +79,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   // ── Reconstruct from a generated reference image ───────────────────────────
   if (method === "generated-image") {
     if (!isImageGenConfigured()) {
-      return NextResponse.json(
+      return privateJson(
         { error: "Reference-image generation needs an OpenRouter key (STL_HUB_KEY)." },
         { status: 503 }
       );
@@ -95,7 +97,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       try {
         const shape = await classifyBriefShape(prompt);
         if (shape.verdict === "parametric") {
-          return NextResponse.json(
+          return privateJson(
             {
               recommendation: {
                 suggested: "parametric",
@@ -129,7 +131,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       const message = err instanceof Error ? err.message : "Could not generate a reference image.";
       addMessage(id, "assistant", `I couldn't generate a reference image: ${message}`);
       touchProject(id);
-      return NextResponse.json({ error: message }, { status: 502 });
+      return privateJson({ error: message }, { status: 502 });
     }
 
     addMessage(
@@ -146,9 +148,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     touchProject(id);
 
     if (job.status === "error") {
-      return NextResponse.json({ error: job.error, job }, { status: 502 });
+      return privateJson({ error: job.error, job }, { status: 502 });
     }
-    return NextResponse.json({ method, job }, { status: 202 });
+    return privateJson({ method, job }, { status: 202 });
   }
 
   // ── Parametric ─────────────────────────────────────────────────────────────
@@ -161,7 +163,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     result = await runDesign(id, chosen, [], prompt, {});
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to reach the design model.";
-    return NextResponse.json({ error: message }, { status: 502 });
+    return privateJson({ error: message }, { status: 502 });
   }
 
   const assistantMessage = addMessage(id, "assistant", result.assistantText, result.attribution);
@@ -192,7 +194,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   touchProject(id);
 
-  return NextResponse.json({
+  return privateJson({
     method,
     assistantMessage,
     generation,

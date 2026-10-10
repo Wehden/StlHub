@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
 import { runDesign } from "@/lib/design";
 import { renderScad } from "@/lib/openscad";
 import {
@@ -7,7 +7,7 @@ import {
   getGeneration,
   getLatestGeneration,
   getMessages,
-  getProject,
+  getOwnedProject,
   setProjectBrief,
   touchProject,
 } from "@/lib/queries";
@@ -50,16 +50,18 @@ function previousFeedback(generation: ReturnType<typeof getLatestGeneration>) {
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const identity = requestIdentity(request);
+  if (!identity) return authenticationRequired();
   const { id } = await params;
-  const project = getProject(id);
+  const project = getOwnedProject(id, identity);
   if (!project) {
-    return NextResponse.json({ error: "Project not found" }, { status: 404 });
+    return privateJson({ error: "Project not found" }, { status: 404 });
   }
 
   const body = await request.json().catch(() => ({}));
   const userText = typeof body?.message === "string" ? body.message.trim() : "";
   if (!userText) {
-    return NextResponse.json({ error: "message is required" }, { status: 400 });
+    return privateJson({ error: "message is required" }, { status: 400 });
   }
 
   const history = getMessages(id);
@@ -73,7 +75,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     result = await runDesign(id, project.model, history, userText, previousFeedback(previousGeneration));
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to reach the design model.";
-    return NextResponse.json({ error: message }, { status: 502 });
+    return privateJson({ error: message }, { status: 502 });
   }
 
   const assistantMessage = addMessage(id, "assistant", result.assistantText, result.attribution);
@@ -115,7 +117,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   touchProject(id);
 
-  return NextResponse.json({
+  return privateJson({
     assistantMessage,
     generation,
     review,

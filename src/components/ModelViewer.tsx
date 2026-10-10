@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense } from "react";
+import { Suspense, useEffect } from "react";
 import { Canvas, useLoader } from "@react-three/fiber";
 import { Bounds, OrbitControls } from "@react-three/drei";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
@@ -8,6 +8,7 @@ import type { BufferGeometry } from "three";
 
 function StlMesh({ url }: { url: string }) {
   const geometry = useLoader(STLLoader, url) as BufferGeometry;
+  useEffect(() => () => { useLoader.clear(STLLoader, url); }, [url]);
   return (
     <mesh geometry={geometry} castShadow receiveShadow>
       <meshStandardMaterial color="#6d8dfa" roughness={0.45} metalness={0.15} />

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 import { ModelSelector, ModelProvenance } from "@/components/ModelSelector";
 import { ModelViewer } from "@/components/ModelViewer";
 import type {
@@ -41,6 +42,10 @@ const SEVERITY_COLOR: Record<string, string> = {
 
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>();
+  return <ProjectWorkspace key={id} id={id} />;
+}
+
+function ProjectWorkspace({ id }: { id: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
 
@@ -90,22 +95,33 @@ export default function ProjectPage() {
   // The landing page navigates here with ?q=…&path=…; this fires that first
   // request exactly once. A ref, not state, because a remount must not resend.
   const autoSent = useRef(false);
+  const accessVersion = useRef(0);
 
   // Fetching and applying are split so the mount effect can call a function that
   // touches no state, and setState happens only in its .then callback —
   // react-hooks/set-state-in-effect rejects a setState-calling function invoked
   // directly from an effect body.
   const fetchProject = useCallback(async () => {
-    const res = await fetch(`/api/projects/${id}`);
-    if (res.status === 404) return null;
-    return res.json();
+    const version = accessVersion.current;
+    const res = await fetch(`/api/projects/${id}`, { cache: "no-store", redirect: "error" });
+    if (version !== accessVersion.current) return undefined;
+    if (!res.ok) return null;
+    const data = await res.json();
+    return version === accessVersion.current ? data : undefined;
   }, [id]);
 
-  const apply = useCallback((data: Record<string, unknown> | null) => {
+  const apply = useCallback((data: Record<string, unknown> | null | undefined) => {
+    if (data === undefined) return;
     if (data === null) {
+      accessVersion.current++;
+      setProject(null);
+      setMessages([]);
+      setGenerations([]);
+      setJobs([]);
       setNotFound(true);
       return;
     }
+    setNotFound(false);
     setProject(data.project as Project);
     setMessages(data.messages as Message[]);
     setGenerations(data.generations as Generation[]);
@@ -117,7 +133,7 @@ export default function ProjectPage() {
   }, []);
 
   const load = useCallback(async () => {
-    apply(await fetchProject());
+    apply(await fetchProject().catch(() => null));
   }, [fetchProject, apply]);
 
   useEffect(() => {
@@ -127,10 +143,26 @@ export default function ProjectPage() {
         if (!cancelled) apply(data);
       })
       .catch(() => {
-        if (!cancelled) setError("Failed to load this model.");
+        if (!cancelled) apply(null);
       });
     return () => {
       cancelled = true;
+    };
+  }, [fetchProject, apply]);
+
+  useEffect(() => {
+    let active = true;
+    const visible = () => {
+      if (document.hidden) return;
+      apply(null);
+      fetchProject().then((data) => { if (active) apply(data); }).catch(() => {});
+    };
+    window.addEventListener("pageshow", visible);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      active = false;
+      window.removeEventListener("pageshow", visible);
+      document.removeEventListener("visibilitychange", visible);
     };
   }, [fetchProject, apply]);
 
@@ -149,24 +181,28 @@ export default function ProjectPage() {
   useEffect(() => {
     if (activeJobs.length === 0) return;
     const timer = setInterval(async () => {
+      const version = accessVersion.current;
       let anyFinished = false;
       for (const job of activeJobs) {
-        const res = await fetch(`/api/jobs/${job.id}`);
-        if (!res.ok) continue;
+        const res = await fetch(`/api/jobs/${job.id}`, { cache: "no-store", redirect: "error" }).catch(() => null);
+        if (version !== accessVersion.current) return;
+        if (!res?.ok) { apply(null); return; }
         const data = await res.json();
+        if (version !== accessVersion.current) return;
         setJobs((prev) => prev.map((j) => (j.id === data.job.id ? data.job : j)));
         if (data.job.status === "done" || data.job.status === "error") anyFinished = true;
       }
       if (anyFinished) void load();
     }, 4000);
     return () => clearInterval(timer);
-  }, [activeJobs, load]);
+  }, [activeJobs, load, apply]);
 
   useEffect(() => {
     if (!reviewWatch) return;
     const timer = setInterval(async () => {
       const data = await fetchProject().catch(() => null);
-      if (!data) return;
+      if (data === undefined) return;
+      if (data === null) { apply(null); setReviewWatch(null); return; }
       apply(data);
       const watched = (data.generations as Generation[]).find((g) => g.id === reviewWatch.id);
       if (!watched || watched.review_json !== null || Date.now() > reviewWatch.until) {
@@ -240,7 +276,7 @@ export default function ProjectPage() {
     try {
       const res = await fetch(`/api/projects/${id}`, { method: "DELETE" });
       if (res.ok) {
-        router.push("/");
+        router.push("/app");
         return;
       }
       setError("Could not delete this model.");
@@ -441,13 +477,13 @@ export default function ProjectPage() {
   if (notFound) {
     return (
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col items-center justify-center px-6 py-10 text-center">
-        <p className="text-neutral-300">This model doesn&apos;t exist.</p>
-        <button
-          onClick={() => router.push("/")}
+        <p className="text-neutral-300">This model is unavailable.</p>
+        <Link
+          href="/app"
           className="mt-4 text-sm text-accent hover:underline"
         >
           Back to gallery
-        </button>
+        </Link>
       </main>
     );
   }
@@ -455,12 +491,12 @@ export default function ProjectPage() {
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-6 py-6">
       <header className="mb-4 flex items-center gap-3">
-        <button
-          onClick={() => router.push("/")}
+        <Link
+          href="/app"
           className="text-sm text-neutral-400 hover:text-neutral-200"
         >
           ← Gallery
-        </button>
+        </Link>
         <h1 className="truncate text-lg font-medium">{project?.name ?? "Loading…"}</h1>
         {project && (
           <span className="rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-neutral-400">
@@ -512,7 +548,7 @@ export default function ProjectPage() {
       <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-[1.2fr_1fr]">
         <section className="flex min-h-[420px] flex-col rounded-xl border border-border bg-surface">
           <div className="flex-1 overflow-hidden rounded-t-xl">
-            <ModelViewer url={latestGeneration ? `/api/files/${latestGeneration.id}/stl` : null} />
+            <ModelViewer url={latestGeneration ? `/api/files/${latestGeneration.id}/stl?private=1` : null} />
           </div>
           {versions.length > 1 && (
             <div className="border-t border-border px-4 py-2">
@@ -537,7 +573,7 @@ export default function ProjectPage() {
                         {v.has_thumbnail ? (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img
-                            src={`/api/files/${v.id}/thumbnail`}
+                            src={`/api/files/${v.id}/thumbnail?private=1`}
                             alt={v.caption ?? "version"}
                             className="h-full w-full object-cover"
                           />
@@ -571,7 +607,7 @@ export default function ProjectPage() {
               </button>
               {latestGeneration && (
                 <a
-                  href={`/api/files/${latestGeneration.id}/stl`}
+                  href={`/api/files/${latestGeneration.id}/stl?private=1`}
                   className="text-xs font-medium text-accent hover:underline"
                 >
                   Download STL
@@ -602,7 +638,7 @@ export default function ProjectPage() {
               </p>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={`/api/jobs/${sourceJob.id}/reference`}
+                src={`/api/jobs/${sourceJob.id}/reference?private=1`}
                 alt="reference this version was reconstructed from"
                 className="mt-2 max-h-48 rounded border border-border object-contain"
                 onError={(e) => {
@@ -741,7 +777,7 @@ export default function ProjectPage() {
                         first place to look when a reconstruction is wrong. */}
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
-                      src={`/api/jobs/${job.id}/reference`}
+                      src={`/api/jobs/${job.id}/reference?private=1`}
                       alt="reference the reconstruction was built from"
                       className="mt-2 max-h-32 rounded border border-border object-contain"
                       onError={(e) => {
