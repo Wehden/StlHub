@@ -1,4 +1,5 @@
 import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
+import { previewMeshOperation } from "@/lib/meshOperations";
 import { routeMeshChat } from "@/lib/llm";
 import { runDesign } from "@/lib/design";
 import { renderScad } from "@/lib/openscad";
@@ -66,17 +67,29 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   }
 
   const history = getMessages(id);
-  const previousGeneration = getLatestGeneration(id);
+  const previousGeneration = typeof body.generationId === "string" ? getGeneration(body.generationId) : getLatestGeneration(id);
+  if (body.generationId && (!previousGeneration || previousGeneration.project_id !== id)) {
+    return privateJson({error:"Version not found"},{status:404});
+  }
 
   // Route the operation, not access to chat. Mesh conversations can select
   // SCAD explicitly; ordinary questions and mesh edits never switch implicitly.
   let canGenerateScad = previousGeneration?.source !== "trellis";
-  if (!canGenerateScad) {
-    try {
-      canGenerateScad = await routeMeshChat(userText, history) === "scad";
-    } catch {
-      // An unavailable router still permits a conversational answer.
+  if (previousGeneration?.has_stl) {
+    let route: Awaited<ReturnType<typeof routeMeshChat>> = "discussion";
+    try { route = await routeMeshChat(userText, history); }
+    catch { /* Router failure keeps the existing conversation available. */ }
+    if (route === "repair" || route.startsWith("smooth-")) {
+      try {
+        const preview = await previewMeshOperation(id, identity, previousGeneration.id, route === "repair" ? "repair" : "smooth", route === "repair" ? "medium" : route.slice(7));
+        addMessage(id, "user", userText);
+        const assistantMessage = addMessage(id, "assistant", "Prepared a mesh preview. Compare Before and After in Repair & smoothing, then save it as a new version if you want to keep it.");
+        return privateJson({preview, assistantMessage, generation:null});
+      } catch (error) {
+        return privateJson({error: error instanceof Error ? error.message : "Mesh operation failed; original retained"}, {status:502});
+      }
     }
+    canGenerateScad = canGenerateScad || route === "scad";
   }
   const context = canGenerateScad ? previousFeedback(previousGeneration) : {
     meshInfo: JSON.stringify({

@@ -73,6 +73,9 @@ function migrate(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS idx_generations_project ON generations(project_id);
   `);
 
+  addColumn(db, "generations", "operation_report", "TEXT");
+  addColumn(db, "generations", "parent_generation_id", "TEXT");
+  addColumn(db, "generations", "raw_available", "INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "projects", "model", "TEXT NOT NULL DEFAULT 'qwen'");
   // The canonical instruction set for a model group. Every version in the group
   // is an attempt at THIS, whichever method produced it — which is what makes
@@ -235,6 +238,9 @@ export type GenerationSource = "openscad" | "trellis";
 export type BuildMethod = "parametric" | "generated-image" | "uploaded-image";
 
 export type GenerationRow = {
+  operation_report: string | null;
+  parent_generation_id: string | null;
+  raw_available: number;
   model_attribution: string | null;
   id: string;
   project_id: string;

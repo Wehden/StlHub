@@ -197,6 +197,7 @@ test('trusted restart recovery completes jobs across owners without browser iden
     const mesh = require('./.test-build/lib/mesh');
     require('./.test-build/lib/openscad').renderStlThumbnail = () => false;
     require('./.test-build/lib/enrich').enrichInBackground = () => {};
+    mesh.fetchOriginalMesh = async () => null;
     mesh.getRemoteJob = async id => ({ job_id: id, status: 'done', report: null });
     mesh.fetchJobStl = async id => {
       if (id === process.env.LATE_JOB) q.deleteProject(process.env.LATE_PROJECT);

@@ -1,0 +1,180 @@
+"""Explicit surface operations. No voxel rebuilding; STL dimensions are preserved."""
+
+from pathlib import Path
+import json
+import numpy as np
+import trimesh
+from .condition import load_mesh, _mend
+
+PASSES = {"light": 10, "medium": 30, "strong": 80}
+
+
+def small_holes(mesh):
+    import networkx as nx
+
+    edges, counts = np.unique(mesh.edges_sorted, axis=0, return_counts=True)
+    graph = nx.Graph()
+    graph.add_edges_from(edges[counts == 1].tolist())
+    vertices, faces = mesh.vertices.tolist(), []
+    for component in nx.connected_components(graph):
+        sub = graph.subgraph(component)
+        if set(dict(sub.degree()).values()) != {2}:
+            continue
+        cycle = nx.cycle_basis(sub)[0]
+        points = mesh.vertices[cycle]
+        if len(cycle) > 64 or np.linalg.norm(np.ptp(points, axis=0)) > 0.5:
+            continue
+        if (
+            len(points) > 3
+            and np.linalg.svd(points - points.mean(axis=0), compute_uv=False)[-1] > 0.05
+        ):
+            continue
+        center = len(vertices)
+        vertices.append(points.mean(axis=0).tolist())
+        faces.extend([[a, b, center] for a, b in zip(cycle, cycle[1:] + cycle[:1])])
+    if not faces:
+        return mesh, 0
+    result = trimesh.Trimesh(
+        vertices=vertices, faces=np.vstack([mesh.faces, faces]), process=False
+    )
+    result.fix_normals(multibody=True)
+    return result, len(faces)
+
+
+def distances(source, target):
+    ids = np.linspace(
+        0, len(source.vertices) - 1, min(4096, len(source.vertices)), dtype=int
+    )
+    chunks = []
+    for points in np.array_split(source.vertices[ids], max(1, len(ids) // 128)):
+        chunks.extend(trimesh.proximity.closest_point(target, points)[1].tolist())
+    return np.asarray(chunks)
+
+
+def operate(input_path: Path, output_path: Path, operation: str, strength="medium"):
+    if operation not in {"repair", "smooth"} or strength not in PASSES:
+        raise ValueError("Unknown operation or strength")
+    original = load_mesh(input_path)
+    if len(original.faces) > 1_000_000:
+        raise ValueError("Mesh exceeds one million faces")
+    if input_path.suffix == ".glb":
+        original.apply_scale(60.0 / max(original.extents))
+    original.remove_unreferenced_vertices()
+    result = original.copy()
+    details = []
+    warnings = []
+    if operation == "smooth":
+        edges, counts = np.unique(result.edges_sorted, axis=0, return_counts=True)
+        sharp = result.face_adjacency_edges[
+            result.face_adjacency_angles > np.deg2rad(45)
+        ]
+        pinned = np.unique(np.concatenate([edges[counts != 2].ravel(), sharp.ravel()]))
+        lap = trimesh.smoothing.laplacian_calculation(result, pinned_vertices=pinned)
+        trimesh.smoothing.filter_taubin(
+            result,
+            lamb=0.5,
+            nu=0.53,
+            iterations=PASSES[strength],
+            laplacian_operator=lap,
+        )
+        restored = set()
+        for _ in range(100):
+            reversed_faces = (
+                np.einsum("ij,ij->i", original.face_normals, result.face_normals) < 0
+            )
+            if not reversed_faces.any():
+                break
+            ids = np.unique(result.faces[reversed_faces])
+            restored.update(ids.tolist())
+            vertices = result.vertices.copy()
+            vertices[ids] = original.vertices[ids]
+            result.vertices = vertices
+        else:
+            raise ValueError("Smoothing could not avoid triangle turnover")
+        details.append(
+            f"Taubin {PASSES[strength]} passes; {len(pinned)} protected vertices; {len(restored)} restored to prevent turnover"
+        )
+        displacement = np.linalg.norm(result.vertices - original.vertices, axis=1)
+    else:
+        if not (result.is_watertight and result.is_winding_consistent):
+            result.update_faces(result.unique_faces())
+            result.update_faces(result.nondegenerate_faces())
+            result.remove_unreferenced_vertices()
+            result.fix_normals(multibody=True)
+            result.fill_holes()
+            result, caps = small_holes(result)
+            details.append(
+                f"Cleaned duplicate/degenerate faces and normals; {caps} small-hole cap triangles"
+            )
+            if not result.is_watertight:
+                candidate, detail = _mend(original)
+                details.append(f"MeshFix: {detail}")
+                if candidate is not None:
+                    candidate.merge_vertices(merge_tex=True, merge_norm=True)
+                    candidate, caps = small_holes(candidate)
+                    details.append(f"Closed {caps} remaining small-hole cap triangles")
+                    if candidate.is_watertight:
+                        result = candidate
+        displacement = np.concatenate(
+            [distances(original, result), distances(result, original)]
+        )
+        if not result.is_watertight:
+            warnings.append(
+                "Repair could not close this mesh without rebuilding the surface. No voxel fallback was used."
+            )
+    if operation == "repair":
+        result.fix_normals(multibody=True)
+    if not result.is_winding_consistent:
+        warnings.append("Result has inconsistent face winding.")
+    if not np.isfinite(result.vertices).all():
+        raise ValueError("Non-finite coordinates")
+    p95, maximum = float(np.percentile(displacement, 95)), float(displacement.max())
+    material = p95 > 0.15 or maximum > 0.5
+    if material:
+        warnings.append(
+            "Surface change exceeds the fidelity threshold (0.15 mm at 95% or 0.5 mm maximum). Inspect before saving."
+        )
+    if not result.is_watertight:
+        warnings.append("Result is not watertight; smoothing does not repair topology.")
+    warnings.append("Self-intersections are not certified by these checks.")
+    report = dict(
+        operation=operation,
+        strength=strength if operation == "smooth" else None,
+        input_watertight=bool(original.is_watertight),
+        watertight=bool(result.is_watertight),
+        faces_in=len(original.faces),
+        faces_out=len(result.faces),
+        p95_displacement_mm=p95,
+        max_displacement_mm=maximum,
+        displacement_measure=(
+            "corresponding vertices"
+            if operation == "smooth"
+            else "bidirectional sampled vertex-to-surface (up to 4096 each way)"
+        ),
+        volume_change_pct=(
+            float((result.volume / original.volume - 1) * 100)
+            if original.is_watertight
+            and abs(original.volume) > 1e-10
+            and result.is_watertight
+            else None
+        ),
+        material_change=material,
+        details=details,
+        warnings=warnings,
+        can_save=operation == "smooth"
+        or bool(result.is_watertight and result.is_winding_consistent),
+    )
+    original.export(output_path.parent / "baseline.stl")
+    result.export(output_path)
+    return report
+
+
+if __name__ == "__main__":
+    import sys, resource
+
+    resource.setrlimit(resource.RLIMIT_DATA, (4 * 2**30, 4 * 2**30))
+    Path(sys.argv[3]).write_text(
+        json.dumps(
+            operate(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[4], sys.argv[5])
+        )
+    )

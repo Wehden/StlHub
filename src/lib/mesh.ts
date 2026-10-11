@@ -145,3 +145,22 @@ export async function meshServiceHealth(): Promise<{ ok: boolean; detail: string
 export function meshConfig() {
   return { baseUrl: BASE_URL, timeoutMs: TIMEOUT_MS };
 }
+
+export async function fetchOriginalMesh(remoteJobId: string): Promise<Buffer | null> {
+  const res = await fetch(`${BASE_URL}/jobs/${encodeURIComponent(remoteJobId)}/original`, { signal: AbortSignal.timeout(120_000) });
+  if (res.status === 404 || res.status === 410) return null;
+  if (!res.ok) throw new Error(`Original mesh unavailable (${res.status})`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+export async function operateMesh(bytes: Buffer, filename: string, operation: string, strength: string): Promise<{ stl: string; source_stl: string; report: import("./meshOperations").OperationReport }> {
+  const form = new FormData();
+  form.set("mesh", new Blob([new Uint8Array(bytes)]), filename);
+  form.set("operation", operation); form.set("strength", strength);
+  const response = await fetch(`${BASE_URL}/operations`, { method: "POST", body: form, signal: AbortSignal.timeout(200_000) });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : `Mesh service returned ${response.status}`);
+  }
+  return response.json();
+}

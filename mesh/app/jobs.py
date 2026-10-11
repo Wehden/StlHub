@@ -68,6 +68,8 @@ class Job:
 
 _jobs: dict[str, Job] = {}
 _lock = threading.Lock()
+# Conditioning and explicit operations share the pod's memory budget.
+surface_work_lock = threading.Lock()
 _pending: queue.Queue[str] = queue.Queue()
 _worker: threading.Thread | None = None
 
@@ -168,8 +170,9 @@ def _process(job: Job) -> None:
     )
 
     progress("conditioning mesh", 0.8)
-    report = condition(glb, job.stl_path, target_max_mm=job.target_max_mm,
-                       allow_voxel_remesh=job.allow_voxel_remesh)
+    with surface_work_lock:
+        report = condition(glb, job.stl_path, target_max_mm=job.target_max_mm,
+                           allow_voxel_remesh=job.allow_voxel_remesh)
     job.report = report.as_dict()
 
     if not job.stl_path.exists():
