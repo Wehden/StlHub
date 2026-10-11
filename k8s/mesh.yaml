@@ -49,7 +49,7 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: mesh
-          image: laminarflow:30500/stlhub/mesh@sha256:f1b9afc7c4b964d81dc0f9b6f646c79a606d001dcf314f0f29f5bc86b2bddc9a
+          image: laminarflow:30500/stlhub/mesh@sha256:5619d8a26b48b6d4969fb45399ff9e2a8100622e31ba0a71488a35f3e781f4d0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
