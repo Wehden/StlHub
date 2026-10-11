@@ -256,3 +256,40 @@ test("original surface is used only when archived for the selected version", asy
     mesh.operateMesh = original;
   }
 });
+
+test('original download distinguishes terminal absence from retryable failures', async () => {
+  const fetch = global.fetch;
+  try {
+    for (const status of [404,410]) {
+      global.fetch=async()=>new Response('',{status});
+      assert.equal(await mesh.fetchOriginalMesh('job'),null);
+    }
+    for (const status of [409,429,500,503]) {
+      global.fetch=async()=>new Response('',{status});
+      await assert.rejects(mesh.fetchOriginalMesh('job'));
+    }
+    global.fetch=async()=>{throw Error('timeout')};
+    await assert.rejects(mesh.fetchOriginalMesh('job'));
+  } finally {global.fetch=fetch}
+});
+
+test('transient original failure leaves job active and the next poll archives it once', async () => {
+  const {p}=seed(); const job=q.createJob(p.id,'trellis');q.updateJob(job.id,{remote_job_id:'remote'});
+  const original={get:mesh.getRemoteJob,stl:mesh.fetchJobStl,raw:mesh.fetchOriginalMesh,interval:global.setInterval};
+  let tick,attempts=0;
+  mesh.getRemoteJob=async()=>({status:'done',report:null});mesh.fetchJobStl=async()=>Buffer.from('stl');
+  mesh.fetchOriginalMesh=async()=>{if(++attempts===1)throw Error('temporary 503');return Buffer.from('glb')};
+  require('../.test-build/lib/enrich').enrichInBackground=()=>{};
+  global.setInterval=callback=>{tick=callback;return {unref(){}}};
+  try {
+    require('../.test-build/lib/trellisJob').ensureWatcher();
+    tick();for(let i=0;i<10;i++)await new Promise(setImmediate);
+    assert.notEqual(q.getJob(job.id).status,'done');assert.equal(q.getGenerations(p.id).length,1);
+    tick();for(let i=0;i<10;i++)await new Promise(setImmediate);
+    const done=q.getJob(job.id);assert.equal(done.status,'done');
+    assert.equal(q.getGeneration(done.generation_id).raw_available,1);
+    assert.equal(fs.readFileSync(storage.originalPath(done.generation_id),'utf8'),'glb');
+    tick();for(let i=0;i<10;i++)await new Promise(setImmediate);
+    assert.equal(q.getGenerations(p.id).length,2);
+  } finally {mesh.getRemoteJob=original.get;mesh.fetchJobStl=original.stl;mesh.fetchOriginalMesh=original.raw;global.setInterval=original.interval;delete global.__stlhubJobWatcher}
+});

@@ -229,9 +229,8 @@ async function advance(job: JobRow): Promise<void> {
 
   const generationId = randomUUID();
   const stl = await fetchJobStl(job.remote_job_id);
-  let original: Buffer | null = null;
-  try { original = await fetchOriginalMesh(job.remote_job_id); }
-  catch (error) { console.warn(`[trellis] original archive unavailable: ${String(error)}`); }
+  // Transient archive failures use the existing polling retry/grace period.
+  const original = await fetchOriginalMesh(job.remote_job_id);
   // A project can be deleted while the remote download is in flight.
   if (!getJob(job.id)) return;
   fs.writeFileSync(stlPath(generationId), stl);

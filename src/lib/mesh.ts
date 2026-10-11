@@ -146,8 +146,9 @@ export function meshConfig() {
   return { baseUrl: BASE_URL, timeoutMs: TIMEOUT_MS };
 }
 
-export async function fetchOriginalMesh(remoteJobId: string): Promise<Buffer> {
+export async function fetchOriginalMesh(remoteJobId: string): Promise<Buffer | null> {
   const res = await fetch(`${BASE_URL}/jobs/${encodeURIComponent(remoteJobId)}/original`, { signal: AbortSignal.timeout(120_000) });
+  if (res.status === 404 || res.status === 410) return null;
   if (!res.ok) throw new Error(`Original mesh unavailable (${res.status})`);
   return Buffer.from(await res.arrayBuffer());
 }

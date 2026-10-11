@@ -136,8 +136,10 @@ def read_original(job_id: str) -> FileResponse:
     if job is None:
         raise HTTPException(404, "no such job")
     path = job.dir / "reconstruction.glb"
-    if job.status != "done" or not path.exists():
-        raise HTTPException(409, "Original unavailable")
+    if job.status != "done":
+        raise HTTPException(409, "Original not ready")
+    if not path.exists():
+        raise HTTPException(410, "Original unavailable")
     return FileResponse(path, media_type="model/gltf-binary", filename="original.glb")
 
 
