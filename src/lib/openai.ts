@@ -1,6 +1,6 @@
 import type { MessageRow } from "./db";
 import {
-  SYSTEM_PROMPT,
+  systemPromptFor,
   type ContentPart,
   buildUserPayload,
   extractScadCode,
@@ -120,7 +120,7 @@ export async function generateDesignWithOpenAI(
   context: DesignContext
 ): Promise<ChatResult> {
   const messages: ChatMessage[] = [
-    { role: "system", content: SYSTEM_PROMPT },
+    { role: "system", content: systemPromptFor(context) },
     ...history.map((m) => ({ role: m.role, content: m.content })),
     { role: "user", content: buildUserPayload(latestUserMessage, context) },
   ];

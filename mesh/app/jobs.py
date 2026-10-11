@@ -38,6 +38,7 @@ class Job:
     ss_sampling_steps: int
     decimation_target: int
     target_max_mm: float
+    allow_voxel_remesh: bool = False
     status: str = "queued"
     stage: str | None = "queued"
     progress: float = 0.0
@@ -80,6 +81,7 @@ def submit(
     ss_sampling_steps: int = 12,
     decimation_target: int = 200_000,
     target_max_mm: float = 60.0,
+    allow_voxel_remesh: bool = False,
 ) -> Job:
     job_id = uuid.uuid4().hex
     job_dir = WORK_ROOT / job_id
@@ -97,6 +99,7 @@ def submit(
         ss_sampling_steps=ss_sampling_steps,
         decimation_target=decimation_target,
         target_max_mm=target_max_mm,
+        allow_voxel_remesh=allow_voxel_remesh,
     )
     with _lock:
         _jobs[job_id] = job
@@ -165,7 +168,8 @@ def _process(job: Job) -> None:
     )
 
     progress("conditioning mesh", 0.8)
-    report = condition(glb, job.stl_path, target_max_mm=job.target_max_mm)
+    report = condition(glb, job.stl_path, target_max_mm=job.target_max_mm,
+                       allow_voxel_remesh=job.allow_voxel_remesh)
     job.report = report.as_dict()
 
     if not job.stl_path.exists():

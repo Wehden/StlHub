@@ -3,7 +3,7 @@ import { isImageGenConfigured } from "./imagegen";
 import { isMeshServiceConfigured } from "./mesh";
 
 /**
- * The three ways to build a version, as the UI presents them.
+ * Automatic routing and the three explicit ways to build a version.
  *
  * Method is the primary choice because it decides everything downstream: what
  * you get (an editable script vs a fixed mesh), how long it takes (seconds vs
@@ -20,6 +20,20 @@ export function buildMethods(): MethodInfo[] {
   const mesh = isMeshServiceConfigured();
 
   return [
+    {
+      value: "auto",
+      label: "Automatic",
+      tagline: "Choose the method for the shape",
+      output: "A mesh for organic shapes; a script for precise geometric parts",
+      speed: "Seconds to minutes",
+      bestFor: "Start here: animals, sculptures, or functional parts",
+      usesDesignModel: true,
+      usesImageModel: true,
+      needsUpload: false,
+      available: true,
+      unavailableReason: null,
+      note: "SCAD is used only for clear geometric requirements. Organic or uncertain shapes use image-to-3D; unavailable services never trigger a SCAD fallback.",
+    },
     {
       value: "parametric",
       label: "Parametric",
@@ -40,7 +54,7 @@ export function buildMethods(): MethodInfo[] {
       tagline: "An image model draws it, TRELLIS rebuilds it in 3D",
       output: "A mesh STL. No script, so it cannot be re-edited parametrically",
       speed: "Minutes — queued on one shared GPU",
-      bestFor: "Organic or sculptural shapes that scripted CAD cannot express",
+      bestFor: "Organic, sculptural, lifelike, or freeform shapes",
       usesDesignModel: false,
       usesImageModel: true,
       needsUpload: false,

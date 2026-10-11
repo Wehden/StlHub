@@ -99,7 +99,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       { status: 502 }
     );
   }
-  const useTrellis = mode === "trellis" || !reading || !reading.printable_as_openscad;
+  const useTrellis = mode === "trellis" || (mode === "auto" && reading?.printable_as_openscad !== true);
 
   const readingText = reading ? briefText(reading) : null;
   const userLabel = instruction || "Build this part from the attached reference image.";

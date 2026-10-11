@@ -7,6 +7,7 @@ import { ModelSelector, ModelProvenance } from "@/components/ModelSelector";
 import { ModelViewer } from "@/components/ModelViewer";
 import type {
   BuildMethod,
+  BuildChoice,
   Generation,
   Job,
   MeshReport,
@@ -74,19 +75,10 @@ function ProjectWorkspace({ id }: { id: string }) {
   // Which version the viewer is showing. Null follows the newest, so a fresh
   // build takes over; picking one pins it so methods can be compared.
   const [pinnedGenerationId, setPinnedGenerationId] = useState<string | null>(null);
-  const [retrying, setRetrying] = useState<BuildMethod | null>(null);
+  const [retrying, setRetrying] = useState<BuildChoice | null>(null);
   // A build whose visual check outlived the response. The check still finishes
   // server-side; this is how long the page keeps looking for its verdict.
   const [reviewWatch, setReviewWatch] = useState<{ id: string; until: number } | null>(null);
-  // Advice from the route check, when a brief looks better suited to another
-  // method. Held rather than auto-applied — the method was an explicit choice.
-  const [recommendation, setRecommendation] = useState<{
-    suggested: BuildMethod;
-    requested: BuildMethod;
-    reason: string;
-    detail: string;
-    prompt?: string;
-  } | null>(null);
   // Two-step, because this removes the thread and every generated file with it.
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -239,7 +231,7 @@ function ProjectWorkspace({ id }: { id: string }) {
   /** Methods not yet tried on this brief — the interesting ones to offer. */
   const untried = useMemo(() => {
     const done = new Set(generations.map((g) => g.method));
-    return methods.filter((m) => m.available && !done.has(m.value));
+    return methods.filter((m) => m.available && (m.value !== "auto" && !done.has(m.value)));
   }, [methods, generations]);
 
   const lastGeneration = generations[generations.length - 1] ?? null;
@@ -368,9 +360,8 @@ function ProjectWorkspace({ id }: { id: string }) {
    * the same question and the results are comparable.
    */
   async function runMethod(
-    m: BuildMethod,
+    m: BuildChoice,
     promptOverride?: string,
-    force = false,
     // Passed explicitly by the landing-page handover: `setImageModel` only
     // schedules an update, so a call made in the same tick still closes over the
     // previous value and the server would fall back to its default.
@@ -381,7 +372,6 @@ function ProjectWorkspace({ id }: { id: string }) {
       return;
     }
     setError(null);
-    setRecommendation(null);
     setRetrying(m);
     setSending(true);
     try {
@@ -392,16 +382,10 @@ function ProjectWorkspace({ id }: { id: string }) {
           method: m,
           message: promptOverride ?? undefined,
           model: project?.model,
-          imageModel: m === "generated-image" ? imageModelOverride || imageModel : undefined,
-          force,
+          imageModel: m === "generated-image" || m === "auto" ? imageModelOverride || imageModel : undefined,
         }),
       });
       const data = await res.json();
-      // 409: the brief looks better suited to another method. Offer, don't decide.
-      if (res.status === 409 && data.recommendation) {
-        setRecommendation({ ...data.recommendation, prompt: promptOverride });
-        return;
-      }
       if (!res.ok) {
         setError(data.error ?? "That build could not be started.");
       }
@@ -430,16 +414,16 @@ function ProjectWorkspace({ id }: { id: string }) {
     const raw = searchParams.get("method");
     if (!q && !raw) return;
     autoSent.current = true;
-    const m: BuildMethod =
+    const m: BuildChoice =
       raw === "generated-image" || raw === "uploaded-image" || raw === "parametric"
         ? raw
-        : "parametric";
+        : "auto";
     const chosenImageModel = searchParams.get("imageModel");
     // Drop the query string so a refresh does not re-run the build.
     router.replace(`/project/${id}`);
     Promise.resolve().then(() => {
       if (chosenImageModel) setImageModel(chosenImageModel);
-      void runMethod(m, q ?? undefined, false, chosenImageModel ?? undefined);
+      void runMethod(m, q ?? undefined, chosenImageModel ?? undefined);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, id, router]);
@@ -619,6 +603,16 @@ function ProjectWorkspace({ id }: { id: string }) {
               )}
             </div>
           </div>
+          {sourceReport && !sourceReport.watertight && (
+            <p className="border-t border-border px-4 py-3 text-xs text-amber-400">
+              This mesh is not watertight. Surface detail was retained; further repair is needed before printing.
+            </p>
+          )}
+          {sourceReport?.rungs.some((rung) => rung.name === "voxel remesh" && rung.result === "applied") && (
+            <p className="border-t border-border px-4 py-3 text-xs text-amber-400">
+              This surface was rebuilt on a voxel grid. Fine detail may have been lost and gaps bridged, even though the result is watertight.
+            </p>
+          )}
           {/* The SELECTED version's source, like the viewer and the download
               beside it — not the newest generation's, which may be a mesh with
               no source at all while an older scripted version is on screen. */}
@@ -858,49 +852,6 @@ function ProjectWorkspace({ id }: { id: string }) {
                     ? "The image is read into a geometric brief, then built as an editable OpenSCAD script."
                     : "Parametric for geometric parts, reconstruction for organic or scanned shapes."}
               </p>
-            </div>
-          )}
-
-          {recommendation && (
-            <div className="border-t border-border bg-amber-950/20 px-3 py-3">
-              <p className="text-xs font-medium text-amber-300">
-                This looks like a job for the {recommendation.suggested} method
-              </p>
-              {recommendation.reason && (
-                <p className="mt-1 text-[11px] text-neutral-400">{recommendation.reason}</p>
-              )}
-              <p className="mt-1 text-[11px] leading-snug text-neutral-500">
-                {recommendation.detail}
-              </p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void runMethod(recommendation.suggested, recommendation.prompt, true)
-                  }
-                  disabled={sending}
-                  className="rounded-lg bg-accent px-3 py-1 text-[11px] font-medium text-white disabled:opacity-50"
-                >
-                  Use {recommendation.suggested}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void runMethod(recommendation.requested, recommendation.prompt, true)
-                  }
-                  disabled={sending}
-                  className="rounded-lg border border-border px-3 py-1 text-[11px] text-neutral-300 disabled:opacity-50"
-                >
-                  Reconstruct anyway
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRecommendation(null)}
-                  className="px-1 text-[11px] text-neutral-500 hover:text-neutral-300"
-                >
-                  Dismiss
-                </button>
-              </div>
             </div>
           )}
 

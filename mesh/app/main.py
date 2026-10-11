@@ -79,6 +79,7 @@ async def create_job(
     ss_sampling_steps: int = Form(12),
     decimation_target: int = Form(200_000),
     target_max_mm: float = Form(60.0),
+    allow_voxel_remesh: bool = Form(False),
 ) -> dict:
     if resolution not in {"512", "1024", "1536"}:
         raise HTTPException(400, "resolution must be one of 512, 1024, 1536")
@@ -97,6 +98,7 @@ async def create_job(
         ss_sampling_steps=ss_sampling_steps,
         decimation_target=decimation_target,
         target_max_mm=target_max_mm,
+        allow_voxel_remesh=allow_voxel_remesh,
     )
     return job.as_dict()
 
