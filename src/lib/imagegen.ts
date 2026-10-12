@@ -187,23 +187,23 @@ export async function generateReferenceImage(
   }
 
   try {
-  if (!res.ok) throw providerFailure(res.status, await res.json().catch(() => null));
-
-  const data = await res.json();
-  if (data?.error) {
-    throw providerFailure(res.status, data);
-  }
-
-  const message = data?.choices?.[0]?.message;
-  const bytes = await extractImage(data);
-  if (bytes.length === 0) {
-    throw new Error("The image model returned an empty image.");
-  }
-
-  const note = typeof message?.content === "string" && message.content.trim()
-    ? message.content.trim()
-    : null;
-
-  return { bytes, model, note };
+    if (!res.ok) throw providerFailure(res.status, await res.json().catch(() => null));
+  
+    const data = await res.json();
+    if (data?.error) {
+      throw providerFailure(res.status, data);
+    }
+  
+    const message = data?.choices?.[0]?.message;
+    const bytes = await extractImage(data);
+    if (bytes.length === 0) {
+      throw new Error("The image model returned an empty image.");
+    }
+  
+    const note = typeof message?.content === "string" && message.content.trim()
+      ? message.content.trim()
+      : null;
+  
+    return { bytes, model, note };
   } finally { clearTimeout(timer); }
 }

@@ -48,21 +48,16 @@ type ChatMessage = {
  * models only accept the default, and nothing here needs it tuned.
  */
 async function post(body: Record<string, unknown>): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  try {
-    return await fetch(`${BASE_URL}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${API_KEY}`,
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
-  }
+  return fetch(`${BASE_URL}/chat/completions`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${API_KEY}`,
+    },
+    body: JSON.stringify(body),
+    // The deadline covers reading the body, not only receiving headers.
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
 }
 
 async function callOpenAI(messages: ChatMessage[]): Promise<string> {
@@ -76,7 +71,7 @@ async function callOpenAI(messages: ChatMessage[]): Promise<string> {
   try {
     res = await post({ model: MODEL, messages, max_completion_tokens: 8192 });
   } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") {
+    if (err instanceof Error && ["AbortError", "TimeoutError"].includes(err.name)) {
       throw new Error("The OpenAI request timed out.");
     }
     throw new Error(`Failed to reach OpenAI: ${(err as Error).message}`);
