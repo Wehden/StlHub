@@ -184,7 +184,7 @@ test("chat targets selected version and sends smoothing to mesh preview without 
   require("../.test-build/lib/design").runDesign = () => {
     throw Error("SCAD must not run");
   };
-  const chat = require("../.test-build/app/api/projects/[id]/chat/route");
+  const chat = { POST: require("../.test-build/lib/chatTask").executeChat };
   const response = await chat.POST(
     req(owner, { message: "smooth this lightly", generationId: g.id }),
     ctx(p.id),

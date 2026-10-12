@@ -1,3 +1,4 @@
+import { listBuildTasks } from "@/lib/buildTasks";
 import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
 import fs from "node:fs";
 import { originalPath, editDirectory } from "@/lib/storage";
@@ -30,6 +31,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     messages: getMessages(id),
     generations: getGenerations(id),
     jobs: listJobs(id),
+    tasks: listBuildTasks(id),
     models: await modelAvailability(),
     methods: buildMethods(),
     imageModels: IMAGE_MODELS,

@@ -148,6 +148,22 @@ function migrate(db: Database.Database) {
     })();
   }
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS build_tasks (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      body TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'queued',
+      result TEXT,
+      error TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_build_tasks_active ON build_tasks(project_id)
+      WHERE status IN ('queued', 'running');
+  `);
+
   // Where the geometry came from. TRELLIS generations carry an empty scad_code
   // (the column is NOT NULL from the original schema), so `source` — not the
   // presence of a script — is the discriminator.

@@ -32,7 +32,7 @@ design.runDesign = async () => { designs++; return { attribution: {}, assistantT
 require('../.test-build/lib/openscad').renderScad = () => ({ stlOk: true, thumbnailOk: false, error: null });
 const reading = { description: 'Sea donkey', primary_shapes: ['curved head'], features: ['fins'], approximate_proportions: 'no scale reference', printable_as_openscad: false };
 vlm.describeReferenceImage = async () => ({ value: reading });
-const route = name => require(`../.test-build/app/api/projects/[id]/${name}/route`);
+const route = name => ({ POST: require(`../.test-build/lib/${name}Task`)[`execute${name[0].toUpperCase()}${name.slice(1)}`] });
 const owner = 'karl@wehden.com';
 function req(body) {
   return new Request('http://local', { method: 'POST', headers: {

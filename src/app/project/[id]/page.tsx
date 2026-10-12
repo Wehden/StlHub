@@ -1,5 +1,8 @@
 "use client";
 
+import type { BuildTask } from "@/lib/buildTasks";
+import { readApiResponse, requestFailure } from "@/lib/clientResponse";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -59,6 +62,8 @@ function ProjectWorkspace({ id }: { id: string }) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [meshPreview, setMeshPreview] = useState<MeshPreview | null>(null);
   const [input, setInput] = useState("");
+  const [tasks, setTasks] = useState<BuildTask[]>([]);
+  const completedTasks = useRef(new Set<string>());
   const [sending, setSending] = useState(false);
   const [showCode, setShowCode] = useState(false);
   const [notFound, setNotFound] = useState(false);
@@ -100,7 +105,8 @@ function ProjectWorkspace({ id }: { id: string }) {
     const version = accessVersion.current;
     const res = await fetch(`/api/projects/${id}`, { cache: "no-store", redirect: "error" });
     if (version !== accessVersion.current) return undefined;
-    if (!res.ok) return null;
+    if ([401, 403, 404].includes(res.status)) return null;
+    if (!res.ok) throw new Error(`Could not refresh this model (HTTP ${res.status}).`);
     const data = await res.json();
     return version === accessVersion.current ? data : undefined;
   }, [id]);
@@ -113,6 +119,7 @@ function ProjectWorkspace({ id }: { id: string }) {
       setMessages([]);
       setGenerations([]);
       setJobs([]);
+      setTasks([]);
       setNotFound(true);
       return;
     }
@@ -121,6 +128,7 @@ function ProjectWorkspace({ id }: { id: string }) {
     setMessages(data.messages as Message[]);
     setGenerations(data.generations as Generation[]);
     setJobs((data.jobs as Job[]) ?? []);
+    setTasks((data.tasks as BuildTask[]) ?? []);
     setModels((data.models as ModelAvailability[]) ?? []);
     setMethods((data.methods as MethodInfo[]) ?? []);
     setImageModels((data.imageModels as { value: string; label: string }[]) ?? []);
@@ -128,7 +136,7 @@ function ProjectWorkspace({ id }: { id: string }) {
   }, []);
 
   const load = useCallback(async () => {
-    apply(await fetchProject().catch(() => null));
+    try { apply(await fetchProject()); } catch (error) { setError(requestFailure(error)); }
   }, [fetchProject, apply]);
 
   useEffect(() => {
@@ -137,8 +145,8 @@ function ProjectWorkspace({ id }: { id: string }) {
       .then((data) => {
         if (!cancelled) apply(data);
       })
-      .catch(() => {
-        if (!cancelled) apply(null);
+      .catch((error) => {
+        if (!cancelled) setError(requestFailure(error));
       });
     return () => {
       cancelled = true;
@@ -171,6 +179,54 @@ function ProjectWorkspace({ id }: { id: string }) {
     [jobs]
   );
 
+  const working = tasks.some(t => t.status === "queued" || t.status === "running");
+  const busy = sending || working;
+  useEffect(() => {
+    if (!working) return;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      const version = accessVersion.current;
+      try {
+        const response = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store", redirect: "error" });
+        if (cancelled || version !== accessVersion.current) return;
+        if ([401, 403, 404].includes(response.status)) { apply(null); return; }
+        const data = await readApiResponse(response);
+        if (cancelled || version !== accessVersion.current) return;
+        setTasks(data.tasks);
+        for (const task of data.tasks as BuildTask[]) {
+          if (!["done", "error"].includes(task.status) || completedTasks.current.has(task.id)) continue;
+          completedTasks.current.add(task.id);
+          // Only deliver results from work observed as active on this page.
+          if (!tasks.some(t => t.id === task.id && ["queued", "running"].includes(t.status))) continue;
+          if (task.error) setError(task.error);
+          if (task.result && task.status === "done") {
+            const result = JSON.parse(task.result);
+            if (result.preview) setMeshPreview(result.preview);
+            if (result.generation) setPinnedGenerationId(null);
+            if (result.reviewPending && result.generation)
+              setReviewWatch({ id: result.generation.id, until: Date.now() + 7 * 60 * 1000 });
+          }
+          await load();
+        }
+      } catch (error) {
+        if (!cancelled && version === accessVersion.current) setError(requestFailure(error));
+      }
+    }, 2000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [working, tasks, id, apply, load]);
+
+  useEffect(() => {
+    const task = tasks[0];
+    if (!task || task.status !== "done" || !task.result || completedTasks.current.has(task.id)) return;
+    completedTasks.current.add(task.id);
+    const result = JSON.parse(task.result);
+    Promise.resolve().then(() => {
+      if (result.preview && Date.now() - task.updated_at < 30 * 60_000) setMeshPreview(result.preview);
+      if (result.reviewPending && result.generation && Date.now() - task.updated_at < 7 * 60_000)
+        setReviewWatch({ id: result.generation.id, until: task.updated_at + 7 * 60_000 });
+    });
+  }, [tasks]);
+
   // TRELLIS reconstructions take minutes on a single shared Jetson, so the page
   // polls rather than holding a request open.
   useEffect(() => {
@@ -181,9 +237,9 @@ function ProjectWorkspace({ id }: { id: string }) {
       for (const job of activeJobs) {
         const res = await fetch(`/api/jobs/${job.id}`, { cache: "no-store", redirect: "error" }).catch(() => null);
         if (version !== accessVersion.current) return;
-        if (!res?.ok) { apply(null); return; }
-        const data = await res.json();
-        if (version !== accessVersion.current) return;
+        if (!res?.ok) { if (res && [401, 403, 404].includes(res.status)) apply(null); return; }
+        const data = await readApiResponse(res).catch(() => null);
+        if (!data || version !== accessVersion.current) return;
         setJobs((prev) => prev.map((j) => (j.id === data.job.id ? data.job : j)));
         if (data.job.status === "done" || data.job.status === "error") anyFinished = true;
       }
@@ -195,7 +251,7 @@ function ProjectWorkspace({ id }: { id: string }) {
   useEffect(() => {
     if (!reviewWatch) return;
     const timer = setInterval(async () => {
-      const data = await fetchProject().catch(() => null);
+      const data = await fetchProject().catch(() => undefined);
       if (data === undefined) return;
       if (data === null) { apply(null); setReviewWatch(null); return; }
       apply(data);
@@ -284,7 +340,7 @@ function ProjectWorkspace({ id }: { id: string }) {
   }
 
   async function changeModel(model: ModelChoice) {
-    if (sending) return;
+    if (busy) return;
     setSending(true);
     setError(null);
     try {
@@ -305,7 +361,7 @@ function ProjectWorkspace({ id }: { id: string }) {
 
   function sendMessage() {
     const text = input.trim();
-    if (!text || sending) return;
+    if (!text || busy) return;
     setInput("");
     void refine(text);
   }
@@ -332,12 +388,13 @@ function ProjectWorkspace({ id }: { id: string }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: text, generationId: latestGeneration?.id }),
       });
-      const data = await res.json();
+      const data = await readApiResponse(res);
       if (!res.ok) {
         setError(data.error ?? "Something went wrong.");
         await load();
         return;
       }
+      if (data.task) { setTasks(prev => [data.task, ...prev.filter(t => t.id !== data.task.id)]); return; }
       setMessages((prev) => [...prev, data.assistantMessage]);
       if (data.preview) setMeshPreview(data.preview);
       if (data.generation) setGenerations((prev) => [...prev, data.generation]);
@@ -350,8 +407,8 @@ function ProjectWorkspace({ id }: { id: string }) {
       // A new build should be what you see.
       if (!data.preview) setPinnedGenerationId(null);
       renameIfFirstTurn(text);
-    } catch {
-      setError("Failed to reach the server.");
+    } catch (error) {
+      setError(requestFailure(error));
     } finally {
       setSending(false);
     }
@@ -389,16 +446,17 @@ function ProjectWorkspace({ id }: { id: string }) {
           imageModel: m === "generated-image" || m === "auto" ? imageModelOverride || imageModel : undefined,
         }),
       });
-      const data = await res.json();
+      const data = await readApiResponse(res);
       if (!res.ok) {
         setError(data.error ?? "That build could not be started.");
       }
+      if (data.task) setTasks(prev => [data.task, ...prev.filter(t => t.id !== data.task.id)]);
       watchForReview(data);
       setPinnedGenerationId(null);
       await load();
       if (promptOverride) renameIfFirstTurn(promptOverride);
-    } catch {
-      setError("Failed to reach the server.");
+    } catch (error) {
+      setError(requestFailure(error));
     } finally {
       setRetrying(null);
       setSending(false);
@@ -445,17 +503,18 @@ function ProjectWorkspace({ id }: { id: string }) {
       if (instruction) form.append("message", instruction);
 
       const res = await fetch(`/api/projects/${id}/image`, { method: "POST", body: form });
-      const data = await res.json();
+      const data = await readApiResponse(res);
       if (!res.ok) {
         setError(data.error ?? "The image could not be processed.");
         return;
       }
+      if (data.task) setTasks(prev => [data.task, ...prev.filter(t => t.id !== data.task.id)]);
       // Either path may have added messages, a generation, or a job.
       watchForReview(data);
       await load();
       renameIfFirstTurn(instruction || file.name);
-    } catch {
-      setError("Failed to upload the image.");
+    } catch (error) {
+      setError(requestFailure(error));
     } finally {
       setSending(false);
       if (fileRef.current) fileRef.current.value = "";
@@ -529,7 +588,7 @@ function ProjectWorkspace({ id }: { id: string }) {
       </header>
       {project && (
         <div className="mb-4">
-          <ModelSelector models={models} value={project.model} onChange={(value) => void changeModel(value)} disabled={sending} />
+          <ModelSelector models={models} value={project.model} onChange={(value) => void changeModel(value)} disabled={busy} />
         </div>
       )}
 
@@ -806,7 +865,10 @@ function ProjectWorkspace({ id }: { id: string }) {
                 );
               })}
 
-            {sending && <div className="text-xs text-neutral-500">Working…</div>}
+            {busy && <div className="text-xs text-neutral-500">{working ? "Build queued or running. You can leave this page and return." : "Submitting…"}</div>}
+            {!working && tasks[0]?.status === "error" && (
+              <p role="alert" className="text-sm text-red-400">{tasks[0].error}</p>
+            )}
             {error && <div className="text-xs text-red-400">{error}</div>}
           </div>
 
@@ -834,7 +896,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                 <button
                   type="button"
                   onClick={() => void uploadImage(pendingImage, imageMode)}
-                  disabled={sending}
+                  disabled={busy}
                   className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 >
                   Build
@@ -845,7 +907,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                     setPendingImage(null);
                     if (fileRef.current) fileRef.current.value = "";
                   }}
-                  disabled={sending}
+                  disabled={busy}
                   className="text-xs text-neutral-400 hover:text-neutral-200 disabled:opacity-50"
                 >
                   Cancel
@@ -874,7 +936,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                   key={m.value}
                   type="button"
                   onClick={() => void runMethod(m.value)}
-                  disabled={sending || !project?.brief}
+                  disabled={busy || !project?.brief}
                   title={
                     project?.brief
                       ? `${m.tagline} · ${m.speed}${m.note ? ` · ${m.note}` : ""}`
@@ -922,7 +984,7 @@ function ProjectWorkspace({ id }: { id: string }) {
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
-              disabled={sending}
+              disabled={busy}
               title="Attach a photo or sketch"
               className="rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-neutral-300 hover:border-accent disabled:opacity-50"
             >
@@ -936,7 +998,7 @@ function ProjectWorkspace({ id }: { id: string }) {
             />
             <button
               type="submit"
-              disabled={sending || !input.trim()}
+              disabled={busy || !input.trim()}
               className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
             >
               Send

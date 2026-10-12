@@ -164,7 +164,7 @@ test('request uses exact model, supported parameters, endpoint price caps and re
 test('upstream rejection and 200 error bodies never trigger another paid model; failures retain resolution', async () => {
   const project = queries.createProject('karl@wehden.com', 'failure', 'auto');
   for (const status of [404, 429, 503, 200]) {
-    responseStatus = status; completionBody = { error: { message: 'upstream-secret-must-not-leak' } };
+    responseStatus = status; completionBody = { error: { code: 'rate_limit', message: 'Rate limited. Bearer upstream-secret-must-not-leak' } };
     const before = requests.filter(r => r.options.method === 'POST').length;
     await assert.rejects(design.runDesign(project.id, 'auto', [], 'cube', {}), /OpenRouter/);
     assert.equal(requests.filter(r => r.options.method === 'POST').length - before, 1);
@@ -172,7 +172,7 @@ test('upstream rejection and 200 error bodies never trigger another paid model; 
   const runs = db.prepare('SELECT * FROM design_runs WHERE project_id = ?').all(project.id);
   assert.equal(runs.length, 4);
   assert.ok(runs.every(run => run.status === 'failed' && JSON.parse(run.attribution).modelId === 'preferred/vision'));
-  assert.ok(runs.every(run => !run.error.includes('secret')));
+  assert.ok(runs.every(run => !run.error.includes('secret') && run.error.includes('rate_limit') && run.error.includes('Rate limited')));
   responseStatus = 200;
   completionBody = { model: 'preferred/vision', choices: [{ message: { content: '```openscad\ncube(10);\n```' } }] };
 });
@@ -204,7 +204,7 @@ test('create/PATCH/GET APIs preserve selection and expose sanitized compatible o
 test('chat, parametric generation and image routes persist exact attribution on run/message/version', async () => {
   for (const name of ['chat', 'generate', 'image']) {
     const project = queries.createProject('karl@wehden.com', name, 'auto', 'cube');
-    const route = require(`../.test-build/app/api/projects/[id]/${name}/route`);
+    const route = { POST: require(`../.test-build/lib/${name}Task`)[`execute${name[0].toUpperCase()}${name.slice(1)}`] };
     let body;
     if (name === 'image') {
       body = new FormData(); body.set('image', new File(['mock'], 'cube.png', { type: 'image/png' })); body.set('mode', 'openscad');
@@ -226,7 +226,7 @@ test('chat, parametric generation and image routes persist exact attribution on 
 test('text-only answers retain attribution even without a generated version', async () => {
   const project = queries.createProject('karl@wehden.com', 'explanation', 'auto', 'cube');
   completionBody = { model: 'preferred/vision', choices: [{ message: { content: 'The wall is 2 mm thick.' } }] };
-  const route = require('../.test-build/app/api/projects/[id]/chat/route');
+  const route = { POST: require("../.test-build/lib/chatTask").executeChat };
   const response = await route.POST(authenticatedRequest('http://local', { method: 'POST', body: JSON.stringify({ message: 'What is the wall thickness?' }) }), { params: Promise.resolve({ id: project.id }) });
   const data = await response.json();
   assert.equal(response.status, 200);
@@ -250,7 +250,7 @@ test('invalid mixed PATCH and generation requests do not partly mutate project s
   const response = await route.PATCH(authenticatedRequest('http://local', { method: 'PATCH', body: JSON.stringify({ name: 'changed', model: 'invalid' }) }), context);
   assert.equal(response.status, 400);
   assert.equal(queries.getProject(project.id).name, 'unchanged');
-  const generate = require('../.test-build/app/api/projects/[id]/generate/route');
+  const generate = { POST: require("../.test-build/lib/generateTask").executeGenerate };
   const attempt = await generate.POST(authenticatedRequest('http://local', { method: 'POST', body: JSON.stringify({ message: 'changed brief', model: 'invalid' }) }), context);
   assert.equal(attempt.status, 400);
   assert.equal(queries.getProject(project.id).brief, 'original brief');

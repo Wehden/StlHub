@@ -1,3 +1,4 @@
+import { providerFailure } from "./providerErrors";
 import type { MessageRow } from "./db";
 import { routerConfig, type CatalogueModel, type PriceCaps } from "./modelCatalogue";
 import {
@@ -63,28 +64,28 @@ async function callOpenRouter(messages: ChatMessage[], model: CatalogueModel, ma
       signal: controller.signal,
     });
   } catch (err) {
+    clearTimeout(timer);
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error("The OpenRouter request timed out.");
     }
     throw new Error("Failed to reach OpenRouter. No alternate model was called.");
+  }
+
+  try {
+    if (!res.ok) throw providerFailure(res.status, await res.json().catch(() => null));
+    const data = await res.json();
+    // Providers may return HTTP 200 with an error body.
+    if (data?.error) throw providerFailure(res.status, data);
+    const content = data?.choices?.[0]?.message?.content;
+    if (typeof content !== "string" || !content.trim()) throw new Error("OpenRouter returned an empty response.");
+    return { text: content, responseModelId: typeof data.model === "string" ? data.model : null };
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error("The OpenRouter response timed out. No alternate model was called.");
+    if (error instanceof SyntaxError) throw new Error(`OpenRouter returned an invalid response (HTTP ${res.status}).`);
+    throw error;
   } finally {
     clearTimeout(timer);
   }
-
-  if (!res.ok) {
-    throw new Error(`OpenRouter request failed (${res.status}). No alternate model was called.`);
-  }
-
-  const data = await res.json();
-  // OpenRouter surfaces upstream provider failures as a 200 with an error body.
-  if (data?.error) {
-    throw new Error("OpenRouter returned a provider error. No alternate model was called.");
-  }
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content !== "string" || !content.trim()) {
-    throw new Error("OpenRouter returned an empty response.");
-  }
-  return { text: content, responseModelId: typeof data.model === "string" ? data.model : null };
 }
 
 export async function generateDesignWithOpenRouter(

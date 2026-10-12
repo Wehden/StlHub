@@ -1,3 +1,4 @@
+import { safeFailure } from "./providerErrors";
 import type { MessageRow } from "./db";
 import type { ModelChoice, ModelAttribution, ModelAvailability } from "./types";
 import type { ChatResult, DesignContext } from "./designPrompt";
@@ -92,7 +93,9 @@ export async function runDesign(projectId: string, requested: ModelChoice, histo
     finishDesignRun(runId, result.attribution);
     return { ...result, modelSawImage: Boolean(context.referenceImage) };
   } catch (error) {
-    finishDesignRun(runId, resolved.attribution, "Design request failed; no alternate model was called.");
+    const message = safeFailure(error);
+    finishDesignRun(runId, resolved.attribution, message);
+    console.error(JSON.stringify({ event: "design_failed", runId, projectId, provider: resolved.attribution.provider, model: resolved.attribution.modelId, error: message }));
     throw error;
   }
 }
