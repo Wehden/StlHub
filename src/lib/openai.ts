@@ -1,4 +1,4 @@
-import { readCompletion } from "./completion";
+import { readCompletion, designOutputLimit } from "./completion";
 import type { MessageRow } from "./db";
 import {
   systemPromptFor,
@@ -22,7 +22,7 @@ const API_KEY = process.env.OPENAI_KEY ?? process.env.OPENAI_API_KEY;
 // catalogue 2026-09-17). Override with OPENAI_MODEL — which account has access
 // to which model is not something this code can know.
 const MODEL = process.env.OPENAI_MODEL ?? "gpt-5.2";
-const TIMEOUT_MS = Number(process.env.OPENAI_TIMEOUT_MS ?? 180_000);
+const TIMEOUT_MS = Number(process.env.OPENAI_TIMEOUT_MS ?? 600_000);
 
 export function isOpenAIConfigured(): boolean {
   return Boolean(API_KEY);
@@ -70,7 +70,7 @@ async function callOpenAI(messages: ChatMessage[]) {
 
   let res: Response;
   try {
-    res = await post({ model: MODEL, messages, max_completion_tokens: 8192 });
+    res = await post({ model: MODEL, messages, max_completion_tokens: designOutputLimit({ maxOutput: 32768 }) });
   } catch (err) {
     if (err instanceof Error && ["AbortError", "TimeoutError"].includes(err.name)) {
       throw new Error("The OpenAI request timed out.");
@@ -82,7 +82,7 @@ async function callOpenAI(messages: ChatMessage[]) {
     const body = await res.text().catch(() => "");
     // Retry once with the legacy parameter name if that is what it objected to.
     if (res.status === 400 && /max_completion_tokens|max_tokens/i.test(body)) {
-      res = await post({ model: MODEL, messages, max_tokens: 8192 });
+      res = await post({ model: MODEL, messages, max_tokens: designOutputLimit({ maxOutput: 32768 }) });
       if (!res.ok) {
         const retryBody = await res.text().catch(() => "");
         throw new Error(`OpenAI request failed (${res.status}): ${retryBody.slice(0, 300)}`);

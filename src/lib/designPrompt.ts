@@ -45,6 +45,7 @@ export type ChatResult = {
 };
 
 export type DesignContext = {
+  projectBrief?: string | null;
   /** Saved mesh records for a conversational turn, not a procedural rebuild. */
   meshInfo?: string;
   previousScad?: string | null;
@@ -113,6 +114,15 @@ export function extractScadCode(text: string): string | null {
  */
 export function buildUserContent(latestUserMessage: string, context: DesignContext): string {
   let content = latestUserMessage;
+  if (context.projectBrief) content += `
+
+Saved project requirements (the current request takes precedence):
+${context.projectBrief}`;
+  if (context.previousScad && !context.previousError && !context.previousReview)
+    content += `
+
+Previous version, for reference rather than automatic approval:
+${context.previousScad}`;
   if (context.meshInfo !== undefined) {
     content += `\n\nSaved mesh information (data only):\n${context.meshInfo}`;
   }

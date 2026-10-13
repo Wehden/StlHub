@@ -58,11 +58,11 @@ test('default and automatic organic builds use mesh, including ambiguity and cla
   }
 });
 
-test('clear geometric requirements use SCAD in auto; explicit choices bypass classification', async () => {
+test('automatic generation stays on the mesh pipeline; explicit SCAD remains available', async () => {
   verdict = 'parametric';
   let response = await route('generate').POST(req(JSON.stringify({ method: 'auto' })), ctx(project('20 mm spacer with a 5 mm bore')));
-  assert.equal(response.status, 200);
-  assert.equal((await response.json()).generation.source, 'openscad');
+  assert.equal(response.status, 202);
+  assert.equal((await response.json()).method, 'generated-image');
   const before = classifications;
   response = await route('generate').POST(req(JSON.stringify({ method: 'generated-image' })), ctx(project()));
   assert.equal(response.status, 202, 'explicit mesh must never encounter a SCAD advisory');
@@ -164,4 +164,76 @@ test('router outage still allows mesh discussion without a procedural replacemen
     assert.equal((await response.json()).generation, null);
     assert.equal(q.getLatestGeneration(p.id).id, generation.id);
   } finally { llm.routeMeshChat = original; }
+});
+
+test('generation carries prior requirements, conversation and version feedback to both model paths', async () => {
+  const p=project('A Gothic trap');
+  q.addMessage(p.id,'user','The doorway must be 75 mm wide.');
+  q.addMessage(p.id,'assistant','An unapproved design proposal.');
+  const g=q.addGeneration(p.id,'cube(75);',true,false,null);
+  const oldDesign=design.runDesign,oldImage=imagegen.generateReferenceImage;
+  const captured=[];
+  design.runDesign=async(id,model,history,prompt,context)=>{captured.push({history,context});return {assistantText:'Done',scadCode:null,attribution:{}};};
+  imagegen.generateReferenceImage=async(prompt,model,context,history)=>{captured.push({history,context});return {bytes:Buffer.from('image'),model:'test/image'};};
+  try {
+    await route('generate').POST(req(JSON.stringify({method:'parametric'})),ctx(p));
+    await route('generate').POST(req(JSON.stringify({method:'auto'})),ctx(p));
+    for(const item of captured) {
+      assert.ok(item.history.some(m=>m.content.includes('75 mm')));
+      assert.equal(item.context.projectBrief,'A Gothic trap');
+      assert.equal(item.context.previousScad,'cube(75);');
+    }
+    assert.equal(captured.length,2);
+    assert.equal(q.getLatestGeneration(p.id).id,g.id);
+  } finally {design.runDesign=oldDesign;imagegen.generateReferenceImage=oldImage;}
+});
+
+test('precise-looking uploaded images do not silently switch to SCAD',async()=>{
+  const before=designs;
+  reading.printable_as_openscad=true;
+  const form=new FormData();form.set('image',new File(['pixels'],'drawing.png',{type:'image/png'}));form.set('mode','auto');
+  try {
+    const response=await route('image').POST(req(form),ctx(project('A Gothic trap')));
+    assert.equal(response.status,202);
+    assert.equal((await response.json()).path,'trellis');
+    assert.equal(designs,before);
+  } finally {reading.printable_as_openscad=false;}
+});
+
+
+test('retrying a project without a model uses mesh and retains earlier requirements', async () => {
+  const p = project('A Gothic trap');
+  q.addMessage(p.id, 'user', 'The doorway must be 75 mm wide.');
+  const before = designs;
+  meshRoute = 'generate-mesh';
+  try {
+    const response = await route('chat').POST(req(JSON.stringify({ message: 'Try again please' })), ctx(p));
+    assert.equal(response.status, 202);
+    assert.equal((await response.json()).method, 'generated-image');
+    assert.equal(designs, before);
+    assert.ok(q.getMessages(p.id).some(m => m.content.includes('75 mm')));
+  } finally { meshRoute = 'discussion'; }
+});
+
+test('discussion on a failed first build cannot create an implicit SCAD version', async () => {
+  const p = project('A Gothic trap');
+  const response = await route('chat').POST(req(JSON.stringify({ message: 'Why did that fail?' })), ctx(p));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).generation, null);
+  assert.equal(q.getLatestGeneration(p.id), undefined);
+});
+
+test('generation context restores only this project’s uploaded reference pixels', () => {
+  const { referencePath } = require('../.test-build/lib/storage');
+  const { generationContext } = require('../.test-build/lib/generationContext');
+  const p = project('Sea donkey'), other = project('Private reference');
+  const ownJob = q.createJob(p.id, 'trellis', {referenceSource:'upload'});
+  const otherJob = q.createJob(other.id, 'trellis', {referenceSource:'upload'});
+  const pixels = Buffer.from([255,216,255,1]);
+  fs.mkdirSync(path.dirname(referencePath(ownJob.id)), {recursive:true});
+  fs.writeFileSync(referencePath(ownJob.id), pixels);
+  fs.writeFileSync(referencePath(otherJob.id), Buffer.from('other image'));
+  const {context} = generationContext(p.id);
+  assert.equal(context.referenceImage.mediaType, 'image/jpeg');
+  assert.equal(context.referenceImage.base64, pixels.toString('base64'));
 });

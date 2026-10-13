@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { readCompletion, CompletionError, reasoningForDesign } = require('../.test-build/lib/completion');
+const { readCompletion, CompletionError, designOutputLimit } = require('../.test-build/lib/completion');
 const { parseCatalogue } = require('../.test-build/lib/modelCatalogue');
 const base = { id:'anthropic/claude-sonnet-5', name:'Claude', parameters:['max_tokens','reasoning'], maxOutput:128000 };
 const fixture = patch => ({ id:'gen-test', model:base.id, provider:'Provider',
@@ -30,18 +30,35 @@ test('refusals, tool-only and truly empty completions cannot masquerade as succe
   assert.throws(()=>readCompletion(fixture({choices:[{finish_reason:'stop',message:{content:''}}]}),'OpenRouter'),/no usable final answer/);
   assert.match(readCompletion(fixture(),'OpenRouter').text,/cube/);
 });
-test('reasoning policy uses advertised support and does not increase the output limit',()=>{
-  const model={...base,reasoning:{defaultEnabled:true,efforts:['max','high','medium','low'],supportsMaxTokens:false}};
-  assert.deepEqual(reasoningForDesign(model),{reasoning:{effort:'low',exclude:true}});
-  assert.deepEqual(reasoningForDesign({...model,parameters:['max_tokens']}),{});
-  assert.deepEqual(reasoningForDesign({...model,reasoning:{...model.reasoning,defaultEnabled:false}}),{});
-  assert.deepEqual(reasoningForDesign({...model,reasoning:{defaultEnabled:true,efforts:[],supportsMaxTokens:true}}),{reasoning:{max_tokens:2048,exclude:true}});
-  assert.deepEqual(reasoningForDesign({...model,reasoning:{defaultEnabled:true,efforts:['high'],supportsMaxTokens:false}}),{});
+test('output budget allows full reasoning and answer, respects model capacity and configuration',()=>{
+  assert.equal(designOutputLimit(base),32768);
+  assert.equal(designOutputLimit({...base,maxOutput:4096}),4096);
+  process.env.DESIGN_MAX_OUTPUT_TOKENS='49152';
+  assert.equal(designOutputLimit(base),49152);
+  process.env.DESIGN_MAX_OUTPUT_TOKENS='invalid';
+  assert.throws(()=>designOutputLimit(base),/positive integer/);
+  delete process.env.DESIGN_MAX_OUTPUT_TOKENS;
 });
 test('catalogue removes batch adapters but retains interactive models and reasoning capabilities',()=>{
   const raw=id=>({id,architecture:{input_modalities:['text','image'],output_modalities:['text']},supported_parameters:base.parameters,
     reasoning:{default_enabled:true,supported_efforts:['high','low']},pricing:{prompt:'0.000002',completion:'0.00001'},top_provider:{max_completion_tokens:128000}});
   const models=parseCatalogue({data:[raw(base.id),raw('deepseek/deepseek-v4.1-flash:batch')]});
   assert.equal(models.length,1);
-  assert.deepEqual(reasoningForDesign(models[0]),{reasoning:{effort:'low',exclude:true}});
+  assert.equal(designOutputLimit(models[0]),32768);
+});
+
+test('long briefs preserve early dimensions instead of dropping refinements at 6000 characters',()=>{
+ const {withRefinement}=require('../.test-build/lib/brief');
+ let brief=withRefinement('Trap','The entrance must be exactly 75 mm wide.');
+ for(let i=0;i<50;i++) brief=withRefinement(brief, String(i)+': '+ 'Keep this design requirement. '.repeat(10));
+ assert.ok(brief.length>6000);
+ assert.match(brief,/exactly 75 mm/);
+ assert.match(brief,/49:/);
+});
+
+test('context diagnostics count images separately without logging base64 or prompt text', () => {
+  const { requestContextStats } = require('../.test-build/lib/completion');
+  const stats = requestContextStats([{content:'hello'}, {content:[{type:'text',text:'world'}, {type:'image_url',image_url:{url:'data:image/png;base64,PRIVATE_PIXELS'}}]}]);
+  assert.deepEqual(stats,{inputMessages:2,inputTextCharacters:10,inputImages:1});
+  assert.doesNotMatch(JSON.stringify(stats),/PRIVATE_PIXELS|hello|world/);
 });

@@ -8,12 +8,11 @@ import {
   getGeneration,
   getOwnedProject,
   setProjectBrief,
-  setProjectModel,
   touchProject,
 } from "@/lib/queries";
 import { isModelChoice } from "@/lib/modelChoices";
 import { generateReferenceImage, isImageGenConfigured } from "@/lib/imagegen";
-import { classifyBriefShape } from "@/lib/llm";
+import { generationContext } from "./generationContext";
 import { reviewWithinBudget } from "@/lib/enrich";
 import { startTrellisJob } from "@/lib/trellisJob";
 import { isMeshServiceConfigured } from "@/lib/mesh";
@@ -52,7 +51,7 @@ export async function executeGenerate(request: Request, { params }: { params: Pr
   if (body?.method !== undefined && body.method !== "auto" && !isMethod(body.method)) {
     return privateJson({ error: "Unknown build method" }, { status: 400 });
   }
-  let method: BuildMethod = isMethod(body?.method) ? body.method : "generated-image";
+  const method: BuildMethod = isMethod(body?.method) ? body.method : "generated-image";
 
   if (method === "uploaded-image") {
     return privateJson(
@@ -70,27 +69,19 @@ export async function executeGenerate(request: Request, { params }: { params: Pr
       { status: 400 }
     );
   }
-  // Explicit choices are authoritative. Automatic routing reserves SCAD for a
-  // clear geometric need; uncertainty or classifier failure stays on the mesh path.
-  if (body?.method === undefined || body.method === "auto") {
-    try {
-      const shape = await classifyBriefShape(prompt);
-      method = shape.verdict === "parametric" ? "parametric" : "generated-image";
-    } catch (err) {
-      console.warn(`[route] classification unavailable; using mesh: ${String(err)}`);
-    }
-  }
+  // Mesh is primary. SCAD is an explicit alternate, never a classifier shortcut.
+  const routing = {
+    requested: body.method ?? "auto",
+    selected: method,
+    reason: method === "parametric" ? "Explicit parametric request." : "Primary image-to-3D pipeline.",
+  };
+  const { history, context } = generationContext(id);
   if (method === "generated-image" && !isMeshServiceConfigured()) {
     return privateJson({ error: "This shape needs the mesh service, which is unavailable. No SCAD approximation was substituted." }, { status: 503 });
   }
   if (incoming && incoming !== project.brief) setProjectBrief(id, incoming);
   else if (!project.brief) setProjectBrief(id, prompt);
 
-  // The model choice is per-attempt and sticks to the group, so the selector on
-  // the project page changes what the NEXT version uses.
-  if (isModelChoice(body?.model) && body.model !== project.model) {
-    setProjectModel(id, body.model);
-  }
   const chosen = isModelChoice(body?.model) ? body.model : project.model;
 
   // ── Reconstruct from a generated reference image ───────────────────────────
@@ -108,7 +99,8 @@ export async function executeGenerate(request: Request, { params }: { params: Pr
     try {
       generated = await generateReferenceImage(
         prompt,
-        typeof body?.imageModel === "string" ? body.imageModel : null
+        typeof body?.imageModel === "string" ? body.imageModel : null,
+        context, history
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : "Could not generate a reference image.";
@@ -120,7 +112,7 @@ export async function executeGenerate(request: Request, { params }: { params: Pr
     addMessage(
       id,
       "assistant",
-      `Drew a reference with \`${generated.model}\` and sent it to TRELLIS. This runs on a single shared GPU, so it takes a few minutes.`
+      `Drew a reference with \`${generated.model}\` and sent it to TRELLIS. This runs on a single shared GPU, so it takes a few minutes.${generated.note ? `\n\n${generated.note}` : ""}`
     );
 
     const job = await startTrellisJob(id, generated.bytes, "generated-reference.png", {
@@ -133,7 +125,7 @@ export async function executeGenerate(request: Request, { params }: { params: Pr
     if (job.status === "error") {
       return privateJson({ error: job.error, job }, { status: 502 });
     }
-    return privateJson({ method, job }, { status: 202 });
+    return privateJson({ method, routing, imageDiagnostics: generated.diagnostics, job }, { status: 202 });
   }
 
   // ── Parametric ─────────────────────────────────────────────────────────────
@@ -141,9 +133,7 @@ export async function executeGenerate(request: Request, { params }: { params: Pr
 
   let result;
   try {
-    // No history: this is a fresh attempt at the brief, not a refinement of the
-    // last one. Refinements go through ../chat, which does carry the thread.
-    result = await runDesign(id, chosen, [], prompt, {});
+    result = await runDesign(id, chosen, history, prompt, context);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to reach the design model.";
     return privateJson({ error: message }, { status: 502 });
@@ -179,6 +169,7 @@ export async function executeGenerate(request: Request, { params }: { params: Pr
 
   return privateJson({
     method,
+    routing,
     assistantMessage,
     generation,
     review,

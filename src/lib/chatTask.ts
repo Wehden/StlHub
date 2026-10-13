@@ -1,3 +1,4 @@
+import { executeGenerate } from "./generateTask";
 import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
 import { previewMeshOperation } from "@/lib/meshOperations";
 import { routeMeshChat } from "@/lib/llm";
@@ -74,12 +75,17 @@ export async function executeChat(request: Request, { params }: { params: Promis
 
   // Route the operation, not access to chat. Mesh conversations can select
   // SCAD explicitly; ordinary questions and mesh edits never switch implicitly.
-  let canGenerateScad = previousGeneration?.source !== "trellis";
-  if (previousGeneration?.has_stl) {
+  let canGenerateScad = previousGeneration?.source === "openscad";
+  if (!previousGeneration || previousGeneration.has_stl) {
     let route: Awaited<ReturnType<typeof routeMeshChat>> = "discussion";
     try { route = await routeMeshChat(userText, history); }
     catch { /* Router failure keeps the existing conversation available. */ }
-    if (route === "repair" || route.startsWith("smooth-")) {
+    if (route === "generate-mesh") {
+      return executeGenerate(new Request(request.url, { method: "POST", headers: request.headers,
+        body: JSON.stringify({ method: "generated-image", model: project.model,
+          message: withRefinement(project.brief, userText) }) }), { params: Promise.resolve({ id }) });
+    }
+    if (previousGeneration && (route === "repair" || route.startsWith("smooth-"))) {
       try {
         const preview = await previewMeshOperation(id, identity, previousGeneration.id, route === "repair" ? "repair" : "smooth", route === "repair" ? "medium" : route.slice(7));
         addMessage(id, "user", userText);
@@ -91,7 +97,7 @@ export async function executeChat(request: Request, { params }: { params: Promis
     }
     canGenerateScad = canGenerateScad || route === "scad";
   }
-  const context = canGenerateScad ? previousFeedback(previousGeneration) : {
+  const context = canGenerateScad ? { ...previousFeedback(previousGeneration), projectBrief: project.brief } : {
     meshInfo: JSON.stringify({
       brief: project.brief,
       caption: previousGeneration?.caption,

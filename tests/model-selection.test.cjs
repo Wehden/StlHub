@@ -177,6 +177,8 @@ test('upstream rejection and 200 error bodies never trigger another paid model; 
   completionBody = { model: 'preferred/vision', choices: [{ message: { content: '```openscad\ncube(10);\n```' } }] };
 });
 
+require("../.test-build/lib/llm").routeMeshChat = async () => "scad";
+
 // Mock geometry and separate vision review: route regressions perform no GPU, CLI or inference work.
 require('../.test-build/lib/openscad').renderScad = () => ({ stlOk: true, thumbnailOk: false, error: null });
 require('../.test-build/lib/enrich').reviewWithinBudget = async () => ({ pending: false });
@@ -263,7 +265,7 @@ test('selector visibly explains Auto and preserves an unavailable stored exact c
   const models = [{ value: 'auto', label: 'Select best available', available: true, unavailableReason: null,
     description: 'preferred/vision — configured preference, not a benchmark ranking.' }];
   const html = renderToStaticMarkup(React.createElement(ModelSelector, { models, value: 'auto', onChange: () => {} }));
-  assert.match(html, /aria-label="Design model"/);
+  assert.match(html, /aria-label="Chat \/ parametric model"/);
   assert.match(html, /Select best available/);
   assert.match(html, /preferred\/vision/);
   assert.match(html, /not a benchmark ranking/);
@@ -329,7 +331,7 @@ test('interactive requests apply the reasoning budget and retain safe completion
   const result=await design.generateDesign(resolved,[],'cube',{});
   const sent=JSON.parse(requests.at(-1).options.body);
   assert.equal(sent.max_tokens,4096);
-  assert.deepEqual(sent.reasoning,{effort:'low',exclude:true});
+  assert.equal(sent.reasoning,undefined, 'Do not silently lower the model reasoning effort');
   assert.equal(result.diagnostics.requestId,'gen-budget-test');
 
   const project=queries.createProject('karl@wehden.com','exhaustion','auto');

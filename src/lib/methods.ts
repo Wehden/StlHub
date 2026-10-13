@@ -23,16 +23,16 @@ export function buildMethods(): MethodInfo[] {
     {
       value: "auto",
       label: "Automatic",
-      tagline: "Choose the method for the shape",
-      output: "A mesh for organic shapes; a script for precise geometric parts",
+      tagline: "Image-to-3D first",
+      output: "A generated reference image reconstructed as a mesh",
       speed: "Seconds to minutes",
-      bestFor: "Start here: animals, sculptures, or functional parts",
-      usesDesignModel: true,
+      bestFor: "Start here: the primary mesh pipeline",
+      usesDesignModel: false,
       usesImageModel: true,
       needsUpload: false,
       available: true,
       unavailableReason: null,
-      note: "SCAD is used only for clear geometric requirements. Organic or uncertain shapes use image-to-3D; unavailable services never trigger a SCAD fallback.",
+      note: "Image-to-3D is primary. Choose Parametric explicitly when you need the SCAD alternative; failures never silently switch methods.",
     },
     {
       value: "parametric",
@@ -70,25 +70,17 @@ export function buildMethods(): MethodInfo[] {
       value: "uploaded-image",
       label: "Your image → 3D",
       tagline: "Attach a photo or sketch and rebuild it in 3D",
-      output: "A mesh STL, or a script if the shape turns out to be parametric",
+      output: "A mesh STL; SCAD is available only through an explicit method switch",
       speed: "Minutes — queued on one shared GPU",
       bestFor: "Recreating something you can photograph, or working from a sketch",
-      // An upload takes one of TWO paths, chosen by the vision model: a shape it
-      // reads as parametric is written as OpenSCAD by the selected design model
-      // (see api/projects/[id]/image), and only the other path goes to TRELLIS.
-      // So the design selector belongs here — without it the user cannot choose
-      // the model that actually writes their script.
-      usesDesignModel: true,
+      usesDesignModel: false,
       usesImageModel: false,
       needsUpload: true,
-      // Reconstruction needs the mesh service; reading an image into a
-      // parametric brief does not, and .env.local.example promises that path
-      // keeps working without it. Disabling the whole method broke that promise.
       available: true,
       unavailableReason: null,
       note: mesh
-        ? "The design model is used only if the image reads as a parametric shape — a reconstruction ignores it."
-        : "Without the mesh service, only images that read as parametric shapes can be built; anything organic will be refused.",
+        ? "Uploads use mesh reconstruction by default. SCAD requires an explicit choice."
+        : "The mesh service is unavailable. An explicit parametric request is a separate alternative.",
     },
   ];
 }
