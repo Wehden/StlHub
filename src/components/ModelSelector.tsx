@@ -12,8 +12,8 @@ export function ModelSelector({ models, value, onChange, disabled = false }: {
   return (
     <div className="max-w-2xl">
       <label className="flex flex-wrap items-center gap-2 text-xs text-neutral-400">
-        Design model
-        <select aria-label="Design model" value={value ?? ""} disabled={disabled || value === null}
+        Chat / parametric model
+        <select aria-label="Chat / parametric model" value={value ?? ""} disabled={disabled || value === null}
           onChange={event => onChange(event.target.value as ModelChoice)}
           className="max-w-full rounded-lg border border-border bg-surface-2 px-2 py-1.5 text-xs text-neutral-200 outline-none focus:border-accent">
           {value && !selected && <option value={value}>{value} — unavailable</option>}

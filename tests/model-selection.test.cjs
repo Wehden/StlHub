@@ -177,6 +177,8 @@ test('upstream rejection and 200 error bodies never trigger another paid model; 
   completionBody = { model: 'preferred/vision', choices: [{ message: { content: '```openscad\ncube(10);\n```' } }] };
 });
 
+require("../.test-build/lib/llm").routeMeshChat = async () => "scad";
+
 // Mock geometry and separate vision review: route regressions perform no GPU, CLI or inference work.
 require('../.test-build/lib/openscad').renderScad = () => ({ stlOk: true, thumbnailOk: false, error: null });
 require('../.test-build/lib/enrich').reviewWithinBudget = async () => ({ pending: false });
@@ -263,7 +265,7 @@ test('selector visibly explains Auto and preserves an unavailable stored exact c
   const models = [{ value: 'auto', label: 'Select best available', available: true, unavailableReason: null,
     description: 'preferred/vision — configured preference, not a benchmark ranking.' }];
   const html = renderToStaticMarkup(React.createElement(ModelSelector, { models, value: 'auto', onChange: () => {} }));
-  assert.match(html, /aria-label="Design model"/);
+  assert.match(html, /aria-label="Chat \/ parametric model"/);
   assert.match(html, /Select best available/);
   assert.match(html, /preferred\/vision/);
   assert.match(html, /not a benchmark ranking/);
@@ -320,4 +322,24 @@ test('optional surcharge omission does not accept invalid prices or erase explic
   }
   const surcharge = snap([raw('charged/vision', { pricing: { ...tokenPrices, image: '0.02', request: '0.001' } })]).models[0];
   assert.equal(catalog.withinBudget(surcharge, { prompt: 2, completion: 10, image: 0, request: 0 }), false);
+});
+
+test('interactive requests apply the reasoning budget and retain safe completion diagnostics', async () => {
+  const model = catalog.parseCatalogue({data:[raw('reasoning/vision', {supported_parameters:['max_tokens','reasoning'],reasoning:{default_enabled:true,supported_efforts:['high','low']}})]})[0];
+  const resolved = {model:'openrouter:reasoning/vision',vision:true,catalogueModel:model,maxPrice:caps,attribution:{provider:'openrouter',modelId:model.id}};
+  completionBody={id:'gen-budget-test',model:model.id,choices:[{finish_reason:'stop',message:{content:'A response'}}],usage:{completion_tokens:123}};
+  const result=await design.generateDesign(resolved,[],'cube',{});
+  const sent=JSON.parse(requests.at(-1).options.body);
+  assert.equal(sent.max_tokens,4096);
+  assert.equal(sent.reasoning,undefined, 'Do not silently lower the model reasoning effort');
+  assert.equal(result.diagnostics.requestId,'gen-budget-test');
+
+  const project=queries.createProject('karl@wehden.com','exhaustion','auto');
+  completionBody={id:'gen-exhausted',model:'preferred/vision',choices:[{finish_reason:'length',message:{content:null,reasoning:'PRIVATE'}}],usage:{completion_tokens:8192,completion_tokens_details:{reasoning_tokens:8191}}};
+  await assert.rejects(design.runDesign(project.id,'auto',[],'cube',{}),/budget/);
+  const row=db.prepare('SELECT * FROM design_runs WHERE project_id = ?').get(project.id);
+  const diagnostics=JSON.parse(row.provider_diagnostics);
+  assert.equal(diagnostics.reasoningTokens,8191);
+  assert.equal(diagnostics.finishReason,'length');
+  assert.doesNotMatch(row.provider_diagnostics,/PRIVATE/);
 });

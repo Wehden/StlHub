@@ -1,3 +1,4 @@
+import { readCompletion, designOutputLimit } from "./completion";
 import type { MessageRow } from "./db";
 import {
   systemPromptFor,
@@ -21,7 +22,7 @@ const API_KEY = process.env.OPENAI_KEY ?? process.env.OPENAI_API_KEY;
 // catalogue 2026-09-17). Override with OPENAI_MODEL — which account has access
 // to which model is not something this code can know.
 const MODEL = process.env.OPENAI_MODEL ?? "gpt-5.2";
-const TIMEOUT_MS = Number(process.env.OPENAI_TIMEOUT_MS ?? 180_000);
+const TIMEOUT_MS = Number(process.env.OPENAI_TIMEOUT_MS ?? 600_000);
 
 export function isOpenAIConfigured(): boolean {
   return Boolean(API_KEY);
@@ -60,16 +61,30 @@ async function post(body: Record<string, unknown>): Promise<Response> {
   });
 }
 
-async function callOpenAI(messages: ChatMessage[]): Promise<string> {
+/** Unknown overrides use the provider default unless their output ceiling is
+ * explicitly configured. Never assign the default model's capacity to an alias. */
+function outputLimit(): number | undefined {
+  const capacity = process.env.OPENAI_MODEL_MAX_OUTPUT_TOKENS;
+  if (capacity !== undefined) {
+    const maxOutput = Number(capacity);
+    if (!Number.isInteger(maxOutput) || maxOutput < 1)
+      throw new Error("OPENAI_MODEL_MAX_OUTPUT_TOKENS must be a positive integer for OPENAI_MODEL.");
+    return designOutputLimit({ maxOutput });
+  }
+  return MODEL === "gpt-5.2" ? designOutputLimit({ maxOutput: 32768 }) : undefined;
+}
+
+async function callOpenAI(messages: ChatMessage[]) {
   if (!API_KEY) {
     throw new Error(
       "No OpenAI key is set (OPENAI_KEY or OPENAI_API_KEY), so the OpenAI model is unavailable."
     );
   }
 
+  const limit = outputLimit();
   let res: Response;
   try {
-    res = await post({ model: MODEL, messages, max_completion_tokens: 8192 });
+    res = await post({ model: MODEL, messages, ...(limit === undefined ? {} : { max_completion_tokens: limit }) });
   } catch (err) {
     if (err instanceof Error && ["AbortError", "TimeoutError"].includes(err.name)) {
       throw new Error("The OpenAI request timed out.");
@@ -80,8 +95,10 @@ async function callOpenAI(messages: ChatMessage[]): Promise<string> {
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     // Retry once with the legacy parameter name if that is what it objected to.
-    if (res.status === 400 && /max_completion_tokens|max_tokens/i.test(body)) {
-      res = await post({ model: MODEL, messages, max_tokens: 8192 });
+    if (res.status === 400 && limit !== undefined &&
+        /unsupported_parameter|unsupported parameter|not supported/i.test(body) &&
+        /max_completion_tokens/i.test(body)) {
+      res = await post({ model: MODEL, messages, max_tokens: limit });
       if (!res.ok) {
         const retryBody = await res.text().catch(() => "");
         throw new Error(`OpenAI request failed (${res.status}): ${retryBody.slice(0, 300)}`);
@@ -95,18 +112,7 @@ async function callOpenAI(messages: ChatMessage[]): Promise<string> {
   if (data?.error) {
     throw new Error(`OpenAI returned an error: ${String(data.error?.message ?? data.error)}`);
   }
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content !== "string" || !content.trim()) {
-    // An empty completion with a length finish_reason means reasoning consumed
-    // the whole budget — worth saying, because raising the limit is the fix.
-    const reason = data?.choices?.[0]?.finish_reason;
-    throw new Error(
-      reason === "length"
-        ? "OpenAI returned no text: the output budget was exhausted before it answered."
-        : "OpenAI returned an empty response."
-    );
-  }
-  return content;
+  return readCompletion(data, "OpenAI");
 }
 
 export async function generateDesignWithOpenAI(
@@ -120,6 +126,6 @@ export async function generateDesignWithOpenAI(
     { role: "user", content: buildUserPayload(latestUserMessage, context) },
   ];
 
-  const assistantText = await callOpenAI(messages);
-  return { assistantText, scadCode: extractScadCode(assistantText) };
+  const { text: assistantText, diagnostics } = await callOpenAI(messages);
+  return { assistantText, scadCode: extractScadCode(assistantText), diagnostics };
 }

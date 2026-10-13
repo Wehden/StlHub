@@ -1,3 +1,4 @@
+import { CompletionError } from "./completion";
 import { safeFailure } from "./providerErrors";
 import type { MessageRow } from "./db";
 import type { ModelChoice, ModelAttribution, ModelAvailability } from "./types";
@@ -47,6 +48,7 @@ export async function resolveModel(requested: ModelChoice, catalogue?: Catalogue
     attribution.reason = selection.reason;
   } else {
     const id = requested === "openrouter" ? routerConfig().model : requested.slice("openrouter:".length);
+    if (id.endsWith(":batch")) throw new Error("This model is for batch processing and cannot run an interactive build. Select a non-batch model.");
     const found = snapshot.models.find(m => m.id === id);
     if (!found) throw new Error(`The selected model ${id} is not in the account-eligible catalogue. Select another model.`);
     if (!found.parameters.includes("max_tokens") || !withinBudget(found, policy.maxPrice)) {
@@ -90,11 +92,11 @@ export async function runDesign(projectId: string, requested: ModelChoice, histo
       resolved.attribution.reason += " Image interpreted from a written description; this exact model is text-only.";
     }
     const result = await generateDesign(resolved, history, text, context);
-    finishDesignRun(runId, result.attribution);
+    finishDesignRun(runId, result.attribution, null, result.diagnostics);
     return { ...result, modelSawImage: Boolean(context.referenceImage) };
   } catch (error) {
     const message = safeFailure(error);
-    finishDesignRun(runId, resolved.attribution, message);
+    finishDesignRun(runId, resolved.attribution, message, error instanceof CompletionError ? error.diagnostics : undefined);
     console.error(JSON.stringify({ event: "design_failed", runId, projectId, provider: resolved.attribution.provider, model: resolved.attribution.modelId, error: message }));
     throw error;
   }

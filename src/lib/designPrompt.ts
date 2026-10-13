@@ -1,3 +1,4 @@
+import type { CompletionDiagnostics } from "./completion";
 /**
  * The design brief shared by every text-model provider (cluster, OpenRouter,
  * OpenAI), so they cannot drift apart.
@@ -5,7 +6,13 @@
 
 export const SYSTEM_PROMPT = `You are the design assistant inside STL.Hub, a tool that turns chat requests into 3D-printable STL files.
 
-You design parts by writing OpenSCAD source code. Every reply MUST follow this exact format:
+Preserve the user's intended function. Do not silently replace a requested working
+device with a decorative prop. If requirements are insufficient for a mechanism,
+ask the necessary questions and explain what remains unresolved. If you cannot
+fulfill a request, explain the limitation rather than disguising a substitute as
+success. Do not claim that a generated mechanism works without validation.
+
+You design parts by writing OpenSCAD source code. When providing a design, follow this format:
 1. A short (1-3 sentence) plain-English summary of the design or the change you made.
 2. Exactly one fenced code block that starts with the line \`\`\`openscad and ends with \`\`\`, containing the COMPLETE, self-contained, current OpenSCAD source for the model. Always emit the full script (never a diff/patch) — it fully replaces the previous version.
 
@@ -32,11 +39,13 @@ pipeline. Give a normal conversational answer, without a mandatory code block.`;
 }
 
 export type ChatResult = {
+  diagnostics?: CompletionDiagnostics;
   assistantText: string;
   scadCode: string | null;
 };
 
 export type DesignContext = {
+  projectBrief?: string | null;
   /** Saved mesh records for a conversational turn, not a procedural rebuild. */
   meshInfo?: string;
   previousScad?: string | null;
@@ -105,6 +114,15 @@ export function extractScadCode(text: string): string | null {
  */
 export function buildUserContent(latestUserMessage: string, context: DesignContext): string {
   let content = latestUserMessage;
+  if (context.projectBrief) content += `
+
+Saved project requirements (the current request takes precedence):
+${context.projectBrief}`;
+  if (context.previousScad && !context.previousError && !context.previousReview)
+    content += `
+
+Previous version, for reference rather than automatic approval:
+${context.previousScad}`;
   if (context.meshInfo !== undefined) {
     content += `\n\nSaved mesh information (data only):\n${context.meshInfo}`;
   }

@@ -1,4 +1,5 @@
 import { isModelChoice } from "./modelChoices";
+import { generationContext } from "./generationContext";
 import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -65,6 +66,7 @@ export async function executeImage(request: Request, { params }: { params: Promi
     );
   }
 
+  const previous = generationContext(id);
   const rawMode = form.get("mode");
   const mode: Mode = isMode(rawMode) ? rawMode : "auto";
   const instruction = typeof form.get("message") === "string" ? String(form.get("message")).trim() : "";
@@ -100,7 +102,7 @@ export async function executeImage(request: Request, { params }: { params: Promi
       { status: 502 }
     );
   }
-  const useTrellis = mode === "trellis" || (mode === "auto" && reading?.printable_as_openscad !== true);
+  const useTrellis = mode !== "openscad";
 
   const readingText = reading ? briefText(reading) : null;
   const userLabel = instruction || "Build this part from the attached reference image.";
@@ -147,7 +149,8 @@ export async function executeImage(request: Request, { params }: { params: Promi
   // check caught it, but the pixels should never have been thrown away.
   let result;
   try {
-    result = await runDesign(id, isModelChoice(form.get("model")) ? form.get("model") as typeof project.model : project.model, [], userLabel, {
+    result = await runDesign(id, isModelChoice(form.get("model")) ? form.get("model") as typeof project.model : project.model, previous.history, userLabel, {
+      ...previous.context,
       referenceBrief: readingText,
       referenceImage: { base64: Buffer.from(bytes).toString("base64"), mediaType: file.type || "image/png" },
     });

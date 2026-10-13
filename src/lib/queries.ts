@@ -1,3 +1,4 @@
+import type { CompletionDiagnostics } from "./completion";
 import { randomUUID } from "node:crypto";
 import type { ModelAttribution } from "./types";
 import {
@@ -431,9 +432,9 @@ export function startDesignRun(projectId: string, attribution: ModelAttribution)
   return id;
 }
 
-export function finishDesignRun(id: string, attribution: ModelAttribution, error: string | null = null) {
-  db.prepare("UPDATE design_runs SET attribution = ?, status = ?, error = ? WHERE id = ?")
-    .run(JSON.stringify(attribution), error ? "failed" : "completed", error, id);
+export function finishDesignRun(id: string, attribution: ModelAttribution, error: string | null = null, diagnostics?: CompletionDiagnostics) {
+  db.prepare("UPDATE design_runs SET attribution = ?, status = ?, error = ?, provider_diagnostics = ? WHERE id = ?")
+    .run(JSON.stringify(attribution), error ? "failed" : "completed", error, diagnostics ? JSON.stringify(diagnostics) : null, id);
 }
 
 export function setMeshMetadata(id: string, metadata: { report?: string; parent?: string; raw?: boolean }) {

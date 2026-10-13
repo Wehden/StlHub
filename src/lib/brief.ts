@@ -13,7 +13,6 @@
  */
 
 const REFINEMENTS_HEADER = "Refinements, in order:";
-const MAX_BRIEF_CHARS = 6000;
 
 function split(brief: string): { base: string; refinements: string[] } {
   const at = brief.indexOf(`\n\n${REFINEMENTS_HEADER}\n`);
@@ -44,11 +43,7 @@ export function withRefinement(brief: string | null, refinement: string): string
   }
   refinements.push(text);
 
-  // Bounded, oldest refinement first. The base is never dropped: it names the
-  // object, and every refinement is relative to it.
-  while (refinements.length > 1 && join(base, refinements).length > MAX_BRIEF_CHARS) {
-    refinements.shift();
-  }
+  // Requirements remain verbatim; never silently delete early dimensions.
   return join(base, refinements);
 }
 
