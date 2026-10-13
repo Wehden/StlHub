@@ -31,8 +31,7 @@ export type { ChatResult };
 type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
 async function callOllama(messages: ChatMessage[]): Promise<string> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
 
   let res: Response;
   try {
@@ -48,15 +47,13 @@ async function callOllama(messages: ChatMessage[]): Promise<string> {
         temperature: 0.4,
         max_tokens: 4096,
       }),
-      signal: controller.signal,
+      signal,
     });
   } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") {
+    if (err instanceof Error && ["AbortError", "TimeoutError"].includes(err.name)) {
       throw new Error("The Ollama request timed out.");
     }
     throw new Error(`Failed to reach the Ollama endpoint: ${(err as Error).message}`);
-  } finally {
-    clearTimeout(timer);
   }
 
   if (!res.ok) {

@@ -1,3 +1,4 @@
+import { providerFailure } from "./providerErrors";
 /**
  * Text → reference image, via an OpenRouter image-output model.
  *
@@ -178,33 +179,31 @@ export async function generateReferenceImage(
       signal: controller.signal,
     });
   } catch (err) {
+    clearTimeout(timer);
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error("The image generation request timed out.");
     }
     throw new Error(`Failed to reach OpenRouter for image generation: ${(err as Error).message}`);
-  } finally {
-    clearTimeout(timer);
   }
 
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`Image generation failed (${res.status}): ${body.slice(0, 300)}`);
-  }
+  try {
+    if (!res.ok) throw providerFailure(res.status, await res.json().catch(() => null));
 
-  const data = await res.json();
-  if (data?.error) {
-    throw new Error(`Image generation returned an error: ${String(data.error?.message ?? data.error)}`);
-  }
+    const data = await res.json();
+    if (data?.error) {
+      throw providerFailure(res.status, data);
+    }
 
-  const message = data?.choices?.[0]?.message;
-  const bytes = await extractImage(data);
-  if (bytes.length === 0) {
-    throw new Error("The image model returned an empty image.");
-  }
+    const message = data?.choices?.[0]?.message;
+    const bytes = await extractImage(data);
+    if (bytes.length === 0) {
+      throw new Error("The image model returned an empty image.");
+    }
 
-  const note = typeof message?.content === "string" && message.content.trim()
-    ? message.content.trim()
-    : null;
+    const note = typeof message?.content === "string" && message.content.trim()
+      ? message.content.trim()
+      : null;
 
-  return { bytes, model, note };
+    return { bytes, model, note };
+  } finally { clearTimeout(timer); }
 }
