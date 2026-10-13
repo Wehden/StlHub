@@ -123,6 +123,8 @@ function migrate(db: Database.Database) {
     error TEXT
   )`);
 
+  addColumn(db, "design_runs", "provider_diagnostics", "TEXT");
+
   // Pre-upgrade projects have no brief, which disables "try another method" for
   // them permanently. Their thread IS their brief: the first user message names
   // the object and each later one refined it — folded in the same way a live

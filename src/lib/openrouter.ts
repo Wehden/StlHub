@@ -1,3 +1,4 @@
+import { readCompletion, reasoningForDesign, type CompletionDiagnostics } from "./completion";
 import { providerFailure } from "./providerErrors";
 import type { MessageRow } from "./db";
 import { routerConfig, type CatalogueModel, type PriceCaps } from "./modelCatalogue";
@@ -33,7 +34,7 @@ type ChatMessage = {
   content: string | ContentPart[];
 };
 
-async function callOpenRouter(messages: ChatMessage[], model: CatalogueModel, maxPrice: PriceCaps): Promise<{ text: string; responseModelId: string | null }> {
+async function callOpenRouter(messages: ChatMessage[], model: CatalogueModel, maxPrice: PriceCaps): Promise<{ text: string; responseModelId: string | null; diagnostics: CompletionDiagnostics }> {
   const { baseUrl: BASE_URL, key: API_KEY } = routerConfig();
   if (!API_KEY) {
     throw new Error(
@@ -59,6 +60,7 @@ async function callOpenRouter(messages: ChatMessage[], model: CatalogueModel, ma
         messages,
         ...(model.parameters.includes("temperature") ? { temperature: 0.4 } : {}),
         max_tokens: Math.min(8192, model.maxOutput),
+        ...reasoningForDesign(model),
         provider: { require_parameters: true, max_price: maxPrice },
       }),
       signal: controller.signal,
@@ -76,9 +78,8 @@ async function callOpenRouter(messages: ChatMessage[], model: CatalogueModel, ma
     const data = await res.json();
     // Providers may return HTTP 200 with an error body.
     if (data?.error) throw providerFailure(res.status, data);
-    const content = data?.choices?.[0]?.message?.content;
-    if (typeof content !== "string" || !content.trim()) throw new Error("OpenRouter returned an empty response.");
-    return { text: content, responseModelId: typeof data.model === "string" ? data.model : null };
+    const result = readCompletion(data, "OpenRouter");
+    return { ...result, responseModelId: typeof data.model === "string" ? data.model : null };
   } catch (error) {
     if (controller.signal.aborted) throw new Error("The OpenRouter response timed out. No alternate model was called.");
     if (error instanceof SyntaxError) throw new Error(`OpenRouter returned an invalid response (HTTP ${res.status}).`);
@@ -101,8 +102,8 @@ export async function generateDesignWithOpenRouter(
     { role: "user", content: buildUserPayload(latestUserMessage, context) },
   ];
 
-  const { text: assistantText, responseModelId } = await callOpenRouter(messages, model, maxPrice);
-  return { assistantText, scadCode: extractScadCode(assistantText), responseModelId };
+  const { text: assistantText, responseModelId, diagnostics } = await callOpenRouter(messages, model, maxPrice);
+  return { assistantText, scadCode: extractScadCode(assistantText), responseModelId, diagnostics };
 }
 
 export function openRouterConfig() {

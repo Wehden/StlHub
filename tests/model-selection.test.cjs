@@ -321,3 +321,23 @@ test('optional surcharge omission does not accept invalid prices or erase explic
   const surcharge = snap([raw('charged/vision', { pricing: { ...tokenPrices, image: '0.02', request: '0.001' } })]).models[0];
   assert.equal(catalog.withinBudget(surcharge, { prompt: 2, completion: 10, image: 0, request: 0 }), false);
 });
+
+test('interactive requests apply the reasoning budget and retain safe completion diagnostics', async () => {
+  const model = catalog.parseCatalogue({data:[raw('reasoning/vision', {supported_parameters:['max_tokens','reasoning'],reasoning:{default_enabled:true,supported_efforts:['high','low']}})]})[0];
+  const resolved = {model:'openrouter:reasoning/vision',vision:true,catalogueModel:model,maxPrice:caps,attribution:{provider:'openrouter',modelId:model.id}};
+  completionBody={id:'gen-budget-test',model:model.id,choices:[{finish_reason:'stop',message:{content:'A response'}}],usage:{completion_tokens:123}};
+  const result=await design.generateDesign(resolved,[],'cube',{});
+  const sent=JSON.parse(requests.at(-1).options.body);
+  assert.equal(sent.max_tokens,4096);
+  assert.deepEqual(sent.reasoning,{effort:'low',exclude:true});
+  assert.equal(result.diagnostics.requestId,'gen-budget-test');
+
+  const project=queries.createProject('karl@wehden.com','exhaustion','auto');
+  completionBody={id:'gen-exhausted',model:'preferred/vision',choices:[{finish_reason:'length',message:{content:null,reasoning:'PRIVATE'}}],usage:{completion_tokens:8192,completion_tokens_details:{reasoning_tokens:8191}}};
+  await assert.rejects(design.runDesign(project.id,'auto',[],'cube',{}),/budget/);
+  const row=db.prepare('SELECT * FROM design_runs WHERE project_id = ?').get(project.id);
+  const diagnostics=JSON.parse(row.provider_diagnostics);
+  assert.equal(diagnostics.reasoningTokens,8191);
+  assert.equal(diagnostics.finishReason,'length');
+  assert.doesNotMatch(row.provider_diagnostics,/PRIVATE/);
+});

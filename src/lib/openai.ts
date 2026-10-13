@@ -1,3 +1,4 @@
+import { readCompletion } from "./completion";
 import type { MessageRow } from "./db";
 import {
   systemPromptFor,
@@ -60,7 +61,7 @@ async function post(body: Record<string, unknown>): Promise<Response> {
   });
 }
 
-async function callOpenAI(messages: ChatMessage[]): Promise<string> {
+async function callOpenAI(messages: ChatMessage[]) {
   if (!API_KEY) {
     throw new Error(
       "No OpenAI key is set (OPENAI_KEY or OPENAI_API_KEY), so the OpenAI model is unavailable."
@@ -95,18 +96,7 @@ async function callOpenAI(messages: ChatMessage[]): Promise<string> {
   if (data?.error) {
     throw new Error(`OpenAI returned an error: ${String(data.error?.message ?? data.error)}`);
   }
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content !== "string" || !content.trim()) {
-    // An empty completion with a length finish_reason means reasoning consumed
-    // the whole budget — worth saying, because raising the limit is the fix.
-    const reason = data?.choices?.[0]?.finish_reason;
-    throw new Error(
-      reason === "length"
-        ? "OpenAI returned no text: the output budget was exhausted before it answered."
-        : "OpenAI returned an empty response."
-    );
-  }
-  return content;
+  return readCompletion(data, "OpenAI");
 }
 
 export async function generateDesignWithOpenAI(
@@ -120,6 +110,6 @@ export async function generateDesignWithOpenAI(
     { role: "user", content: buildUserPayload(latestUserMessage, context) },
   ];
 
-  const assistantText = await callOpenAI(messages);
-  return { assistantText, scadCode: extractScadCode(assistantText) };
+  const { text: assistantText, diagnostics } = await callOpenAI(messages);
+  return { assistantText, scadCode: extractScadCode(assistantText), diagnostics };
 }
