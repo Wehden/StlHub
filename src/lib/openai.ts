@@ -61,6 +61,19 @@ async function post(body: Record<string, unknown>): Promise<Response> {
   });
 }
 
+/** Unknown overrides use the provider default unless their output ceiling is
+ * explicitly configured. Never assign the default model's capacity to an alias. */
+function outputLimit(): number | undefined {
+  const capacity = process.env.OPENAI_MODEL_MAX_OUTPUT_TOKENS;
+  if (capacity !== undefined) {
+    const maxOutput = Number(capacity);
+    if (!Number.isInteger(maxOutput) || maxOutput < 1)
+      throw new Error("OPENAI_MODEL_MAX_OUTPUT_TOKENS must be a positive integer for OPENAI_MODEL.");
+    return designOutputLimit({ maxOutput });
+  }
+  return MODEL === "gpt-5.2" ? designOutputLimit({ maxOutput: 32768 }) : undefined;
+}
+
 async function callOpenAI(messages: ChatMessage[]) {
   if (!API_KEY) {
     throw new Error(
@@ -68,9 +81,10 @@ async function callOpenAI(messages: ChatMessage[]) {
     );
   }
 
+  const limit = outputLimit();
   let res: Response;
   try {
-    res = await post({ model: MODEL, messages, max_completion_tokens: designOutputLimit({ maxOutput: 32768 }) });
+    res = await post({ model: MODEL, messages, ...(limit === undefined ? {} : { max_completion_tokens: limit }) });
   } catch (err) {
     if (err instanceof Error && ["AbortError", "TimeoutError"].includes(err.name)) {
       throw new Error("The OpenAI request timed out.");
@@ -81,8 +95,10 @@ async function callOpenAI(messages: ChatMessage[]) {
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     // Retry once with the legacy parameter name if that is what it objected to.
-    if (res.status === 400 && /max_completion_tokens|max_tokens/i.test(body)) {
-      res = await post({ model: MODEL, messages, max_tokens: designOutputLimit({ maxOutput: 32768 }) });
+    if (res.status === 400 && limit !== undefined &&
+        /unsupported_parameter|unsupported parameter|not supported/i.test(body) &&
+        /max_completion_tokens/i.test(body)) {
+      res = await post({ model: MODEL, messages, max_tokens: limit });
       if (!res.ok) {
         const retryBody = await res.text().catch(() => "");
         throw new Error(`OpenAI request failed (${res.status}): ${retryBody.slice(0, 300)}`);

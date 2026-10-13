@@ -627,8 +627,8 @@ function Help({ methods }: { methods: MethodInfo[] }) {
         <h3 className="text-sm font-medium text-neutral-200">What happens to every version</h3>
         <ul className="mt-1 list-inside list-disc space-y-1">
           <li>
-            <span className="text-neutral-300">Compiled and rendered</span> — you get an STL and a
-            preview. If a script fails to compile, the error is fed back on your next message.
+            <span className="text-neutral-300">Generated and rendered</span> — you get an STL and a
+            preview. Parametric builds compile OpenSCAD; a compile error is fed back on your next message.
           </li>
           <li>
             <span className="text-neutral-300">Visually checked</span> — a vision model describes

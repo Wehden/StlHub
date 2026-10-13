@@ -3,7 +3,7 @@ import { isImageGenConfigured } from "./imagegen";
 import { isMeshServiceConfigured } from "./mesh";
 
 /**
- * Automatic routing and the three explicit ways to build a version.
+ * The default image pipeline and the three explicit ways to build a version.
  *
  * Method is the primary choice because it decides everything downstream: what
  * you get (an editable script vs a fixed mesh), how long it takes (seconds vs
@@ -19,27 +19,31 @@ export function buildMethods(): MethodInfo[] {
   const imageGen = isImageGenConfigured();
   const mesh = isMeshServiceConfigured();
 
+  const imageUnavailable = !imageGen
+    ? "Needs an OpenRouter key (STL_HUB_KEY) to draw the reference."
+    : !mesh ? "Needs the mesh service for reconstruction." : null;
+
   return [
     {
       value: "auto",
-      label: "Automatic",
-      tagline: "Image-to-3D first",
+      label: "Image → 3D (default)",
+      tagline: "Generate a reference image, then reconstruct it in 3D",
       output: "A generated reference image reconstructed as a mesh",
-      speed: "Seconds to minutes",
+      speed: "Minutes — queued on one shared GPU",
       bestFor: "Start here: the primary mesh pipeline",
       usesDesignModel: false,
       usesImageModel: true,
       needsUpload: false,
-      available: true,
-      unavailableReason: null,
-      note: "Image-to-3D is primary. Choose Parametric explicitly when you need the SCAD alternative; failures never silently switch methods.",
+      available: imageGen && mesh,
+      unavailableReason: imageUnavailable,
+      note: "Uses image-based generation. Select Parametric for an editable OpenSCAD design.",
     },
     {
       value: "parametric",
       label: "Parametric",
       tagline: "A model writes OpenSCAD, the app compiles it",
       output: "An STL plus the script that made it — editable, re-runnable",
-      speed: "Seconds",
+      speed: "Seconds to minutes",
       bestFor: "Geometric parts: brackets, clips, spacers, enclosures, anything dimensioned",
       usesDesignModel: true,
       usesImageModel: false,
@@ -59,11 +63,7 @@ export function buildMethods(): MethodInfo[] {
       usesImageModel: true,
       needsUpload: false,
       available: imageGen && mesh,
-      unavailableReason: !imageGen
-        ? "Needs an OpenRouter key (STL_HUB_KEY) to draw the reference."
-        : !mesh
-          ? "Needs the mesh service for reconstruction."
-          : null,
+      unavailableReason: imageUnavailable,
       note: null,
     },
     {
@@ -76,8 +76,8 @@ export function buildMethods(): MethodInfo[] {
       usesDesignModel: false,
       usesImageModel: false,
       needsUpload: true,
-      available: true,
-      unavailableReason: null,
+      available: mesh,
+      unavailableReason: mesh ? null : "Needs the mesh service for reconstruction.",
       note: mesh
         ? "Uploads use mesh reconstruction by default. SCAD requires an explicit choice."
         : "The mesh service is unavailable. An explicit parametric request is a separate alternative.",

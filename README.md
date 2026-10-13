@@ -2,32 +2,28 @@
 
 Design 3D-printable parts by chatting, store them, and see every model in one gallery.
 
-STL.Hub is a self-hosted Next.js app that runs on the laminarflow K3s cluster. You
-describe a part in a chat interface, an LLM writes an [OpenSCAD](https://openscad.org/)
-script for it, and the app compiles that script to an STL (and a preview thumbnail)
-with the OpenSCAD CLI. Every model lives in its own chat thread so you can keep
-refining it, and every version is kept.
+STL.Hub is a self-hosted Next.js app on the laminarflow K3s cluster. By default,
+an image model draws a reference from your description and TRELLIS reconstructs
+it into a mesh STL. Select **Parametric** explicitly to have a text model write
+an [OpenSCAD](https://openscad.org/) script that the app compiles into an STL.
+Every model has its own conversation and saved versions.
 
-Two things then look at the result: a vision model checks the render and critiques
-its printability, and — for shapes that scripted CAD cannot express — TRELLIS can
-reconstruct a mesh from a photo instead.
+Vision models inspect the render and critique printability. Image reconstruction
+does not establish exact dimensions or mechanical function.
 
 ## Models it uses
 
 | Role | Model | Where |
 |---|---|---|
-| Design (default) | any OpenRouter slug, default `anthropic/claude-sonnet-5` | OpenRouter, needs a key |
-| Design (fallback) | `qwen2.5:7b` | laminarflow qwen pool, keyless in-cluster |
+| Chat / parametric (preferred) | any OpenRouter slug, default `anthropic/claude-sonnet-5` | OpenRouter, needs a key |
+| Chat / parametric (local option) | `qwen2.5:7b` | laminarflow qwen pool, keyless in-cluster |
 | Reference images | `google/gemini-3-pro-image` | OpenRouter, needs a key |
 | Vision | `qwen2.5vl:7b` | eisbox GPU, with two CPU fallbacks |
 | Image → 3D | TRELLIS | thorzero, via the mesh service |
 
-OpenRouter is the default rather than the free local model because qwen2.5:7b does
-not reliably write valid OpenSCAD — measured 2026-09-17, it emitted a
-`difference()` with a single child (a no-op) for a cube with a through-hole, and a
-parse error for a hex prism. It remains the automatic fallback whenever no
-OpenRouter key is set, and `DEFAULT_MODEL_CHOICE` overrides the default per
-deployment without an image rebuild.
+The text-model selector controls chat and explicit parametric builds. Image-based
+builds use the separate image-model selector. Model selection and method selection
+are independent; a provider failure never silently changes the build method.
 
 Vision deliberately does **not** use the qwen pool: one pool member carries only
 `qwen2.5:7b`, so vision through it 404s about one call in four. See
@@ -91,17 +87,22 @@ version is appended to it, so trying another method rebuilds the design as it
 stands now — hole and all — not as it was first described, and the visual check
 judges each render against the whole brief rather than the last message alone.
 
-## The three build methods
+## Build methods
 
 Method is the primary choice, because it decides what you end up holding, how
 long it takes, and whether a design model is involved at all. Which model to use
 is a detail inside that.
 
+**Image → 3D (default)** uses the generated-image pipeline below. Its API value
+remains `auto` for compatibility; it no longer classifies a brief into methods.
+Select **Parametric** when you want an editable SCAD design. Image methods are
+unavailable when their required services are missing.
+
 | Method | How it works | You get | Speed | Best for |
 |---|---|---|---|---|
 | **Parametric** | A model writes OpenSCAD, the app compiles it | STL **plus the script** — editable, re-runnable | Seconds | Geometric parts: brackets, clips, spacers, enclosures |
-| **Generated image → 3D** | An image model draws a clean reference, TRELLIS rebuilds it | Mesh STL, no script | Minutes, queued on one shared GPU | Organic or sculptural shapes scripted CAD cannot express |
-| **Your image → 3D** | You attach a photo or sketch; it is read, then rebuilt | Mesh STL, or a script if the shape turns out parametric | Minutes, queued | Recreating something you can photograph |
+| **Generated image → 3D** | An image model draws a clean reference, TRELLIS rebuilds it | Mesh STL, no script | Minutes, queued on one shared GPU | Organic, sculptural, or freeform shapes |
+| **Your image → 3D** | You attach a photo or sketch; it is read, then rebuilt | Mesh STL, no script | Minutes, queued | Recreating something you can photograph |
 
 Both reconstruction methods keep the reference image they were built from and
 serve it at `/api/jobs/<id>/reference` — when a reconstruction comes out wrong it
@@ -110,8 +111,8 @@ at it.
 
 ## What happens to every version
 
-- **Compiled and rendered** — an STL and a preview. A compile error is fed back to
-  the model on your next message.
+- **Generated and rendered**: an STL and a preview. Parametric builds compile
+  OpenSCAD; a compile error is fed back on your next message.
 - **Visually checked** — see below; a mismatch is fed back like a compile error.
 - **Captioned and tagged**, which is what makes the model zoo searchable.
 - **Critiqued for printing** — visible overhangs, thin walls, footprint, and a
@@ -129,9 +130,9 @@ at it.
 - If the OpenSCAD fails to compile, the error is shown and fed back to the model
   on the next message. If it compiles but the visual check rejects it, that
   finding is fed back the same way.
-- Attaching an image creates either a generation (parametric path) or a **job**
-  (TRELLIS path). Jobs are polled, because a reconstruction takes minutes on a
-  single shared Jetson.
+- Attaching an image starts a **job** on the TRELLIS path by default. Only an
+  explicit parametric choice uses SCAD. Jobs are polled while reconstruction runs
+  on the shared GPU.
 
 ## Data
 
