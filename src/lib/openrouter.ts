@@ -34,7 +34,8 @@ type ChatMessage = {
   content: string | ContentPart[];
 };
 
-async function callOpenRouter(messages: ChatMessage[], model: CatalogueModel, maxPrice: PriceCaps): Promise<{ text: string; responseModelId: string | null; diagnostics: CompletionDiagnostics }> {
+export async function callOpenRouter(messages: ChatMessage[], model: CatalogueModel, maxPrice: PriceCaps, responseFormat?: object, maxOutput?: number): Promise<{ text: string; responseModelId: string | null; diagnostics: CompletionDiagnostics }> {
+  const outputLimit = maxOutput === undefined ? designOutputLimit(model) : Math.min(maxOutput, model.maxOutput);
   const { baseUrl: BASE_URL, key: API_KEY } = routerConfig();
   if (!API_KEY) {
     throw new Error(
@@ -58,8 +59,9 @@ async function callOpenRouter(messages: ChatMessage[], model: CatalogueModel, ma
       body: JSON.stringify({
         model: model.id,
         messages,
+        ...(responseFormat ? { response_format: responseFormat } : {}),
         ...(model.parameters.includes("temperature") ? { temperature: 0.4 } : {}),
-        max_tokens: designOutputLimit(model),
+        max_tokens: outputLimit,
         provider: { require_parameters: true, max_price: maxPrice },
       }),
       signal: controller.signal,
@@ -78,11 +80,11 @@ async function callOpenRouter(messages: ChatMessage[], model: CatalogueModel, ma
     // Providers may return HTTP 200 with an error body.
     if (data?.error) throw providerFailure(res.status, data);
     const result = readCompletion(data, "OpenRouter");
-    Object.assign(result.diagnostics, { ...requestContextStats(messages), outputLimit: designOutputLimit(model) });
+    Object.assign(result.diagnostics, { ...requestContextStats(messages), outputLimit });
     return { ...result, responseModelId: typeof data.model === "string" ? data.model : null };
   } catch (error) {
     if (error instanceof CompletionError) Object.assign(error.diagnostics, {
-      ...requestContextStats(messages), outputLimit: designOutputLimit(model),
+      ...requestContextStats(messages), outputLimit,
     });
     if (controller.signal.aborted) throw new Error("The OpenRouter response timed out. No alternate model was called.");
     if (error instanceof SyntaxError) throw new Error(`OpenRouter returned an invalid response (HTTP ${res.status}).`);
