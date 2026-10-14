@@ -6,7 +6,7 @@ import { isModelChoice } from "./modelChoices";
 import { safeFailure } from "./providerErrors";
 
 export type BuildTask = {
-  id: string; project_id: string; kind: "generate" | "chat" | "image";
+  id: string; project_id: string; kind: "generate" | "chat" | "image" | "review";
   status: "queued" | "running" | "done" | "error";
   error: string | null; result: string | null; created_at: number; updated_at: number;
 };
@@ -64,6 +64,7 @@ export async function runBuildTask() {
     const context = { params: Promise.resolve({ id: task.project_id }) };
     const response = task.kind === "generate"
       ? await (await import("./generateTask")).executeGenerate(request, context)
+      : task.kind === "review" ? await (await import("./engineeringReviewTask")).executeReview(request, context)
       : task.kind === "image" ? await (await import("./imageTask")).executeImage(request, context)
       : await (await import("./chatTask")).executeChat(request, context);
     const result = await response.json();
@@ -116,10 +117,17 @@ export async function enqueueBuildRequest(request: Request, projectId: string, k
     if (!(typeof body.message === "string" && body.message.trim()) && !project.brief)
       return privateJson({ error: "Describe what you want first." }, { status: 400 });
   }
+  if (kind === "review") {
+    const generation = typeof body.generationId === "string" ? db.prepare("SELECT id FROM generations WHERE id = ? AND project_id = ? AND has_stl = 1").get(body.generationId, projectId) : null;
+    if (!generation) return privateJson({ error: "Printable version not found." }, { status: 404 });
+    body = { generationId: body.generationId, brief: project.brief ?? "" };
+  }
   // A retry while work is outstanding returns the same task rather than charging
   // twice. The per-project unique index enforces this across simultaneous requests.
-  if (kind !== "generate") body.model = project.model;
-  else body.model ??= project.model;
+  if (kind !== "review") {
+    if (kind !== "generate") body.model = project.model;
+    else body.model ??= project.model;
+  }
   const task = db.transaction(() => {
     const active = db.prepare("SELECT * FROM build_tasks WHERE project_id = ? AND status IN ('queued','running')").get(projectId) as StoredTask | undefined;
     if (active) return active.kind === kind && active.body === JSON.stringify(body) ? active : null;

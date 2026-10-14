@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { ModelSelector, ModelProvenance } from "@/components/ModelSelector";
+import EngineeringReview from "@/components/EngineeringReview";
 import { MeshTools, MeshReport as OperationReportView } from "@/components/MeshTools";
 import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
 import { ModelViewer } from "@/components/ModelViewer";
@@ -677,6 +678,7 @@ function ProjectWorkspace({ id }: { id: string }) {
             </p>
           )}
           <MeshTools projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} onSaved={async () => { setPinnedGenerationId(null); await load(); }} />
+          <EngineeringReview projectId={id} generation={latestGeneration} busy={busy} onQueued={task => setTasks(previous => [task, ...previous.filter(t => t.id !== task.id)])} />
           {latestGeneration?.operation_report && <div className="border-t border-border p-4"><OperationReportView report={JSON.parse(latestGeneration.operation_report) as OperationReport}/></div>}
           {/* The SELECTED version's source, like the viewer and the download
               beside it — not the newest generation's, which may be a mesh with
@@ -865,7 +867,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                 );
               })}
 
-            {busy && <div className="text-xs text-neutral-500">{working ? "Build queued or running. You can leave this page and return." : "Submitting…"}</div>}
+            {busy && <div className="text-xs text-neutral-500">{working ? "Request queued or running. You can leave this page and return." : "Submitting…"}</div>}
             {!working && tasks[0]?.status === "error" && (
               <p role="alert" className="text-sm text-red-400">{tasks[0].error}</p>
             )}

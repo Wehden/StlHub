@@ -11,6 +11,8 @@ Every model has its own conversation and saved versions.
 Vision models inspect the render and critique printability. Image reconstruction
 does not establish exact dimensions or mechanical function.
 
+Optional post-generation [engineering review](docs/engineering-review.md) uses Gemini 4 Argon to assess the selected version against its brief, without changing geometry.
+
 ## Models it uses
 
 | Role | Model | Where |

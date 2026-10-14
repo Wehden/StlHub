@@ -74,6 +74,7 @@ function migrate(db: Database.Database) {
   `);
 
   addColumn(db, "generations", "operation_report", "TEXT");
+  addColumn(db, "generations", "engineering_review", "TEXT");
   addColumn(db, "generations", "parent_generation_id", "TEXT");
   addColumn(db, "generations", "raw_available", "INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "projects", "model", "TEXT NOT NULL DEFAULT 'qwen'");
@@ -256,6 +257,7 @@ export type GenerationSource = "openscad" | "trellis";
 export type BuildMethod = "parametric" | "generated-image" | "uploaded-image";
 
 export type GenerationRow = {
+  engineering_review: string | null;
   operation_report: string | null;
   parent_generation_id: string | null;
   raw_available: number;
