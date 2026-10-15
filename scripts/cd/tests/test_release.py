@@ -1,0 +1,85 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location('release', Path(__file__).parents[1] / 'release.py')
+r = importlib.util.module_from_spec(spec); spec.loader.exec_module(r)
+SHA = 'a' * 40
+
+
+def event(**changes):
+    job = {'event': 'push', 'head_branch': 'main', 'name': 'CI', 'conclusion': 'success', 'head_sha': SHA, 'head_repository': {'full_name': r.REPOSITORY}}
+    job.update(changes)
+    return {'repository': {'full_name': r.REPOSITORY}, 'workflow_run': job}
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_only_successful_main_push_from_this_repository_is_eligible(self):
+        self.assertTrue(r.eligible(event()))
+        for change in [{'event':'pull_request'}, {'head_branch':'codex/live-baseline-20261009'}, {'conclusion':'failure'}, {'name':'Other'}, {'head_sha':'bad'}, {'head_repository':{'full_name':'fork/StlHub'}}]:
+            self.assertFalse(r.eligible(event(**change)))
+        with patch.object(r, 'current', return_value=False):
+            self.assertIsNone(r.gate(event()))
+        with patch.object(r, 'current', return_value=True):
+            self.assertEqual(r.gate(event()), SHA)
+
+    def fixture(self, root):
+        for component in r.COMPONENTS:
+            (root / (component+'.txt')).write_text(r.REGISTRY+'/'+component+'@sha256:'+'b'*64)
+        (root/'source.json').write_text(json.dumps({'sha':SHA}))
+
+    def test_digest_and_source_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); self.fixture(root)
+            self.assertEqual(len(r.read_images(root,SHA)),3)
+            with self.assertRaises(ValueError): r.read_images(root,'c'*40)
+            (root/'app.txt').write_text(r.REGISTRY+'/app:latest')
+            with self.assertRaises(ValueError): r.read_images(root,SHA)
+
+    def exercise(self, *, stale=False, backup_failure=False, rollout_failure=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); self.fixture(root); calls=[]
+            def kube(*args, **kwargs):
+                calls.append(args)
+                if args[:2]==('get','deployment'):
+                    comp=next(k for k,v in r.COMPONENTS.items() if v==args[2])
+                    return json.dumps({'spec':{'template':{'spec':{'containers':[{'name':comp,'image':'old@sha256:123'}]}}}})
+                if args[:2]==('get','cronjob'): return json.dumps({'spec':{'jobTemplate':{'spec':{'template':{'spec':{}}}}}})
+                if args[0]=='wait' and backup_failure: raise RuntimeError('backup failed')
+                if args[0]=='rollout' and rollout_failure: raise RuntimeError('rollout failed')
+                return ''
+            checks = [True,not stale]
+            with patch.object(r,'current',side_effect=checks), patch.object(r,'kubectl',side_effect=kube), patch.dict(os.environ,{'GITHUB_RUN_ID':'42','GITHUB_RUN_ATTEMPT':'1'}):
+                if backup_failure or rollout_failure:
+                    with self.assertRaises(RuntimeError): r.promote(SHA,root,root/'receipt.json')
+                else: r.promote(SHA,root,root/'receipt.json')
+            return calls,json.loads((root/'receipt.json').read_text())
+
+    def test_backup_completes_before_promotion_and_receipt_retains_previous_images(self):
+        calls,receipt=self.exercise()
+        self.assertEqual(receipt['status'],'healthy')
+        self.assertEqual(receipt['deployed'],['mesh','app','welcome'])
+        self.assertLess(next(i for i,c in enumerate(calls) if c[0]=='wait'),next(i for i,c in enumerate(calls) if c[0]=='patch'))
+        self.assertEqual(len(receipt['previous']),3)
+
+    def test_failed_backup_or_newer_main_prevents_any_patch(self):
+        for args in [{'backup_failure':True},{'stale':True}]:
+            calls,receipt=self.exercise(**args)
+            self.assertFalse(any(c[0]=='patch' for c in calls))
+            self.assertIn(receipt['status'],['failed','superseded'])
+
+    def test_failed_rollout_stops_without_automatic_database_or_image_rollback(self):
+        calls,receipt=self.exercise(rollout_failure=True)
+        self.assertEqual(receipt['status'],'failed')
+        self.assertEqual(len([c for c in calls if c[0]=='patch']),1)
+
+    def test_publication_name_collision_never_deletes_existing_pod(self):
+        with patch.object(r,'current',return_value=True), patch.object(r,'run',side_effect=RuntimeError('AlreadyExists')) as run, patch.dict(os.environ,{'GITHUB_RUN_ID':'42','GITHUB_RUN_ATTEMPT':'1'}), tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(RuntimeError): r.publish(SHA,Path(tmp),Path(tmp)/'images')
+            self.assertEqual(run.call_count,1)
+
+if __name__ == '__main__': unittest.main()

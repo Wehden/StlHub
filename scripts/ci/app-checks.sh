@@ -24,6 +24,7 @@ echo "::endgroup::"
 
 echo "::group::CI failure handling"
 python3 -m unittest discover -s scripts/ci/tests -v
+python3 -m unittest discover -s scripts/cd/tests -v
 echo "::endgroup::"
 
 echo "::group::next build"
