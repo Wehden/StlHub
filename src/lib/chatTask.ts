@@ -89,10 +89,12 @@ export async function executeChat(request: Request, { params }: { params: Promis
       try {
         const preview = await previewMeshOperation(id, identity, previousGeneration.id, route === "repair" ? "repair" : "smooth", route === "repair" ? "medium" : route.slice(7));
         addMessage(id, "user", userText);
-        const assistantMessage = addMessage(id, "assistant", "Prepared a mesh preview. Compare Before and After in Repair & smoothing, then save it as a new version if you want to keep it.");
+        const assistantMessage = addMessage(id, "assistant", `Prepared ${preview.report.operation} on version ${previousGeneration.id.slice(0, 8)}: ${preview.report.faces_in} → ${preview.report.faces_out} triangles, maximum measured movement ${preview.report.max_displacement_mm.toFixed(3)} mm. ${preview.report.warnings.join(" ")} Compare the preview before saving a new version. This does not resolve scale, orientation, thickness, or missing mechanisms.`);
         return privateJson({preview, assistantMessage, generation:null});
       } catch (error) {
-        return privateJson({error: error instanceof Error ? error.message : "Mesh operation failed; original retained"}, {status:502});
+        addMessage(id, "user", userText);
+        const assistantMessage = addMessage(id, "assistant", error instanceof Error ? error.message : "Mesh operation failed; original retained");
+        return privateJson({ assistantMessage, generation: null });
       }
     }
     canGenerateScad = canGenerateScad || route === "scad";
@@ -102,7 +104,10 @@ export async function executeChat(request: Request, { params }: { params: Promis
       brief: project.brief,
       caption: previousGeneration?.caption,
       printability: previousGeneration?.printability_json,
-      review: previousGeneration?.review_json,
+      visualReview: previousGeneration?.review_json,
+      engineeringReview: previousGeneration?.engineering_review,
+      savedOperation: previousGeneration?.operation_report,
+      generationId: previousGeneration?.id,
     }),
   };
 

@@ -236,6 +236,10 @@ Return {"route":"generate-mesh"} when the user explicitly asks to create, regene
 or retry a model, unless they explicitly choose SCAD. Questions about failed
 builds or methods are discussion, not requests to start another paid generation.
 Return {"route":"repair"} for a request to repair/close/make watertight the selected mesh.
+A generic request to address review findings is discussion until the intended operation is clear.
+If an update combines repair or smoothing with orientation, scale, thickening, or mechanism changes,
+use discussion to separate the requested changes rather than executing only one part.
+Orientation uses the explicit axis/angle controls in Mesh tools; do not regenerate to rotate a mesh.
 Return {"route":"smooth-light"}, {"route":"smooth-medium"}, or {"route":"smooth-strong"}
 for a request to smooth the selected mesh, using medium unless a strength is specified.
 Questions about these operations are discussion, not requests to execute them.

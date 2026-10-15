@@ -60,7 +60,8 @@ export async function POST(
       });
     if (
       !body ||
-      !["repair", "smooth"].includes(body.operation) ||
+      !["repair", "smooth", "orient"].includes(body.operation) ||
+      (body.operation === "orient" && (!["x", "y", "z"].includes(body.rotation?.axis) || ![-90, 90, 180].includes(body.rotation?.degrees))) ||
       !["light", "medium", "strong"].includes(body.strength ?? "medium") ||
       typeof body.generationId !== "string"
     )
@@ -76,6 +77,7 @@ export async function POST(
         body.operation,
         body.strength ?? "medium",
         body.original === true,
+        body.rotation,
       ),
     });
   } catch (error) {

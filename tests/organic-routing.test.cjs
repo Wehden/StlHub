@@ -237,3 +237,24 @@ test('generation context restores only this project’s uploaded reference pixel
   assert.equal(context.referenceImage.mediaType, 'image/jpeg');
   assert.equal(context.referenceImage.base64, pixels.toString('base64'));
 });
+
+test('chat receives the selected version Argon report, not a newer version report', async () => {
+  const originalRun = design.runDesign;
+  const p = project('Gothic squirrel trap');
+  const selected = q.addGeneration(p.id,'',true,false,null,undefined,'trellis','generated-image');
+  const newer = q.addGeneration(p.id,'',true,false,null,undefined,'trellis','generated-image');
+  db.prepare('UPDATE generations SET engineering_review=?, operation_report=? WHERE id=?').run('{"summary":"Door fused shut"}','{"operation":"orient"}',selected.id);
+  db.prepare('UPDATE generations SET engineering_review=? WHERE id=?').run('{"summary":"Different mesh"}',newer.id);
+  design.runDesign = async (id, model, history, text, context) => {
+    const info = JSON.parse(context.meshInfo);
+    assert.equal(info.generationId,selected.id);
+    assert.equal(JSON.parse(info.engineeringReview).summary,'Door fused shut');
+    assert.equal(JSON.parse(info.savedOperation).operation,'orient');
+    return {assistantText:'The selected version has a fused door.',scadCode:null,attribution:{}};
+  };
+  try {
+    const response = await route('chat').POST(req(JSON.stringify({message:'Address the Argon findings',generationId:selected.id})),ctx(p));
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).generation,null);
+  } finally { design.runDesign = originalRun; }
+});

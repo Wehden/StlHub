@@ -51,8 +51,8 @@ def distances(source, target):
     return np.asarray(chunks)
 
 
-def operate(input_path: Path, output_path: Path, operation: str, strength="medium"):
-    if operation not in {"repair", "smooth"} or strength not in PASSES:
+def operate(input_path: Path, output_path: Path, operation: str, strength="medium", rotation=None):
+    if operation not in {"repair", "smooth", "orient"} or strength not in PASSES:
         raise ValueError("Unknown operation or strength")
     original = load_mesh(input_path)
     if len(original.faces) > 1_000_000:
@@ -63,7 +63,15 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
     result = original.copy()
     details = []
     warnings = []
-    if operation == "smooth":
+    if operation == "orient":
+        if not isinstance(rotation, dict) or rotation.get("axis") not in ("x", "y", "z") or rotation.get("degrees") not in (-90, 90, 180):
+            raise ValueError("Specify an axis and a quarter or half turn")
+        axis = np.eye(3)[("x", "y", "z").index(rotation["axis"])]
+        result.apply_transform(trimesh.transformations.rotation_matrix(np.deg2rad(rotation["degrees"]), axis))
+        result.apply_translation([0, 0, -result.bounds[0, 2]])
+        displacement = np.zeros(len(result.vertices))
+        details.append(f"Rotated {rotation['degrees']} degrees around {rotation['axis'].upper()}; placed lowest point at Z=0. Rigid transform; topology unchanged.")
+    elif operation == "smooth":
         edges, counts = np.unique(result.edges_sorted, axis=0, return_counts=True)
         sharp = result.face_adjacency_edges[
             result.face_adjacency_angles > np.deg2rad(45)
@@ -132,13 +140,15 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
     material = p95 > 0.15 or maximum > 0.5
     if material:
         warnings.append(
-            "Surface change exceeds the fidelity threshold (0.15 mm at 95% or 0.5 mm maximum). Inspect before saving."
+            "Surface change exceeds the fidelity threshold (0.15 mm at 95% or 0.5 mm maximum). "
+            + ("Repair rejected; original retained." if operation == "repair" else "Inspect before saving.")
         )
     if not result.is_watertight:
-        warnings.append("Result is not watertight; smoothing does not repair topology.")
+        warnings.append("Result is not watertight; orientation and smoothing do not repair topology.")
     warnings.append("Self-intersections are not certified by these checks.")
     report = dict(
         operation=operation,
+        rotation=rotation if operation == "orient" else None,
         strength=strength if operation == "smooth" else None,
         input_watertight=bool(original.is_watertight),
         watertight=bool(result.is_watertight),
@@ -149,6 +159,7 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
         displacement_measure=(
             "corresponding vertices"
             if operation == "smooth"
+            else "rigid transform; no deformation" if operation == "orient"
             else "bidirectional sampled vertex-to-surface (up to 4096 each way)"
         ),
         volume_change_pct=(
@@ -161,8 +172,8 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
         material_change=material,
         details=details,
         warnings=warnings,
-        can_save=operation == "smooth"
-        or bool(result.is_watertight and result.is_winding_consistent),
+        can_save=operation in {"smooth", "orient"}
+        or bool(result.is_watertight and result.is_winding_consistent and not material),
     )
     original.export(output_path.parent / "baseline.stl")
     result.export(output_path)
@@ -175,6 +186,6 @@ if __name__ == "__main__":
     resource.setrlimit(resource.RLIMIT_DATA, (4 * 2**30, 4 * 2**30))
     Path(sys.argv[3]).write_text(
         json.dumps(
-            operate(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[4], sys.argv[5])
+            operate(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[4], sys.argv[5], json.loads(sys.argv[6]) if len(sys.argv) > 6 else None)
         )
     )

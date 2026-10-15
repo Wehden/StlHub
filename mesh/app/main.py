@@ -151,16 +151,23 @@ async def mesh_operation(
     mesh: UploadFile = File(...),
     operation: str = Form(...),
     strength: str = Form("medium"),
+    rotation: str = Form("null"),
 ) -> dict:
     import asyncio, base64, json, signal, subprocess, sys, tempfile
     from pathlib import Path
 
-    if operation not in {"repair", "smooth"} or strength not in {
+    if operation not in {"repair", "smooth", "orient"} or strength not in {
         "light",
         "medium",
         "strong",
     }:
         raise HTTPException(400, "Unknown operation or strength")
+    try:
+        turn = json.loads(rotation)
+        if operation == "orient" and (not isinstance(turn, dict) or turn.get("axis") not in ("x", "y", "z") or turn.get("degrees") not in (-90, 90, 180)):
+            raise ValueError()
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Specify a valid axis and rotation")
     suffix = Path(mesh.filename or "").suffix.lower()
     if suffix not in {".stl", ".glb"}:
         raise HTTPException(400, "Expected STL or GLB")
@@ -187,6 +194,7 @@ async def mesh_operation(
                     str(report),
                     operation,
                     strength,
+                    rotation,
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
