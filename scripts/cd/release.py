@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Main-only release gate and bounded Kubernetes image promotion."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+REPOSITORY = 'Wehden/StlHub'
+COMPONENTS = {'app': 'stlhub', 'mesh': 'stlhub-mesh', 'welcome': 'stlhub-welcome'}
+REGISTRY = 'laminarflow:30500/stlhub'
+CRANE = 'gcr.io/go-containerregistry/crane@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b'
+
+
+def run(args, *, data=None, timeout=120):
+    return subprocess.run(args, input=data, text=True, capture_output=True, check=True, timeout=timeout).stdout.strip()
+
+
+def github(path):
+    request = urllib.request.Request('https://api.github.com/repos/' + REPOSITORY + '/' + path,
+        headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json'})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
+def eligible(event):
+    job = event.get('workflow_run', {})
+    return (event.get('repository', {}).get('full_name', '').lower() == REPOSITORY.lower()
+        and job.get('head_repository', {}).get('full_name', '').lower() == REPOSITORY.lower()
+        and job.get('event') == 'push' and job.get('head_branch') == 'main'
+        and job.get('name') == 'CI' and job.get('conclusion') == 'success'
+        and re.fullmatch('[0-9a-f]{40}', job.get('head_sha', '')) is not None)
+
+
+def current(sha):
+    if not re.fullmatch('[0-9a-f]{40}', sha):
+        raise ValueError('Invalid release SHA')
+    return github('git/ref/heads/main')['object']['sha'] == sha
+
+
+def gate(event):
+    if not eligible(event):
+        return None
+    sha = event['workflow_run']['head_sha']
+    return sha if current(sha) else None
+
+
+def kubectl(*args, data=None, timeout=120):
+    return run(['kubectl', '-n', 'stlhub', *args], data=data, timeout=timeout)
+
+
+def read_images(directory, sha):
+    result = {}
+    for component in COMPONENTS:
+        image = (directory / (component + '.txt')).read_text().strip()
+        if not re.fullmatch(re.escape(REGISTRY + '/' + component) + r'@sha256:[a-f0-9]{64}', image):
+            raise ValueError('Invalid image digest for ' + component)
+        result[component] = image
+    if json.loads((directory / 'source.json').read_text())['sha'] != sha:
+        raise ValueError('Images belong to a different source commit')
+    return result
+
+
+def promote(sha, directory, receipt_file):
+    images = read_images(directory, sha)
+    receipt = {'sha': sha, 'status': 'starting', 'images': images, 'previous': {}, 'deployed': []}
+    def record():
+        receipt_file.write_text(json.dumps(receipt, indent=2) + '\n')
+    record()
+    try:
+        if not current(sha):
+            receipt['status'] = 'superseded'; return
+        for component, deployment in COMPONENTS.items():
+            existing = json.loads(kubectl('get', 'deployment', deployment, '-o', 'json'))
+            containers = existing['spec']['template']['spec']['containers']
+            receipt['previous'][component] = next(c['image'] for c in containers if c['name'] == component)
+        record()
+        cron = json.loads(kubectl('get', 'cronjob', 'stlhub-backup', '-o', 'json'))
+        backup_name = 'stlhub-release-' + os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']
+        backup = {'apiVersion': 'batch/v1', 'kind': 'Job', 'metadata': {'name': backup_name, 'namespace': 'stlhub'}, 'spec': cron['spec']['jobTemplate']['spec']}
+        backup['spec'].update({'ttlSecondsAfterFinished': 604800, 'activeDeadlineSeconds': 1200, 'backoffLimit': 0})
+        kubectl('create', '-f', '-', data=json.dumps(backup))
+        receipt['backupJob'] = backup_name; record()
+        kubectl('wait', '--for=condition=complete', 'job/' + backup_name, '--timeout=1250s', timeout=1270)
+        # A newer merge during the build or backup makes this release stale.
+        if not current(sha):
+            receipt['status'] = 'superseded'; return
+        # Mesh first so the app sees its matching backend on startup.
+        for component in ['mesh', 'app', 'welcome']:
+            deployment = COMPONENTS[component]
+            patch = {'spec': {'template': {'metadata': {'annotations': {'stlhub.wehden.com/source-sha': sha}},
+                'spec': {'containers': [{'name': component, 'image': images[component]}]}}}}
+            kubectl('patch', 'deployment', deployment, '--type=strategic', '-p', json.dumps(patch))
+            kubectl('rollout', 'status', 'deployment/' + deployment, '--timeout=300s', timeout=320)
+            receipt['deployed'].append(component); record()
+        receipt['status'] = 'healthy'
+    except Exception:
+        receipt['status'] = 'failed'
+        # Do not restore an old database or image automatically across unknown migrations.
+        raise
+    finally:
+        record()
+
+
+def publish(sha, artifacts, destination):
+    if not current(sha):
+        raise RuntimeError('Release superseded before publishing')
+    destination.mkdir(parents=True, exist_ok=True)
+    name = 'stlhub-publish-' + os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']
+    manifest = {'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': name, 'namespace': 'stlhub-ci'},
+        'spec': {'restartPolicy': 'Never', 'activeDeadlineSeconds': 1800, 'automountServiceAccountToken': False,
+            'nodeSelector': {'kubernetes.io/hostname': 'standpunkt'},
+            'securityContext': {'runAsUser': 1000, 'runAsGroup': 1000, 'fsGroup': 1000, 'runAsNonRoot': True, 'seccompProfile': {'type': 'RuntimeDefault'}},
+            'containers': [{'name': 'publish', 'image': CRANE, 'command': ['/busybox/sh', '-c', 'sleep 1800'],
+                'securityContext': {'allowPrivilegeEscalation': False, 'capabilities': {'drop': ['ALL']}},
+                'resources': {'requests': {'cpu': '250m', 'memory': '256Mi'}, 'limits': {'cpu': '2', 'memory': '2Gi'}},
+                'volumeMounts': [{'name': 'images', 'mountPath': '/images'}]}],
+            'volumes': [{'name': 'images', 'emptyDir': {'sizeLimit': '12Gi'}}]}}
+    prefix = ['kubectl', '-n', 'stlhub-ci']
+    run(prefix + ['create', '-f', '-'], data=json.dumps(manifest))
+    try:
+        run(prefix + ['wait', '--for=condition=Ready', 'pod/' + name, '--timeout=180s'], timeout=200)
+        for component in COMPONENTS:
+            archive = artifacts / component / 'image.tar'
+            run(prefix + ['cp', str(archive), name + ':/images/image.tar'], timeout=600)
+            tag = REGISTRY + '/' + component + ':git-' + sha
+            run(prefix + ['exec', name, '--', '/ko-app/crane', 'push', '/images/image.tar', tag, '--insecure'], timeout=600)
+            digest = run(prefix + ['exec', name, '--', '/ko-app/crane', 'digest', tag, '--insecure'])
+            image = REGISTRY + '/' + component + '@' + digest
+            config = json.loads(run(prefix + ['exec', name, '--', '/ko-app/crane', 'config', image, '--insecure']))
+            if config.get('config', {}).get('Labels', {}).get('org.opencontainers.image.revision') != sha:
+                raise ValueError('Published image has the wrong source revision')
+            (destination / (component + '.txt')).write_text(image + '\n')
+        (destination / 'source.json').write_text(json.dumps({'sha': sha}))
+        read_images(destination, sha)
+    finally:
+        run(prefix + ['delete', 'pod', name, '--wait=true', '--timeout=60s'], timeout=80)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('action', choices=['gate', 'publish', 'deploy'])
+    parser.add_argument('--sha')
+    parser.add_argument('--directory', type=Path, default=Path('release'))
+    args = parser.parse_args()
+    if args.action == 'gate':
+        sha = gate(json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()))
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+            output.write('sha=' + (sha or '') + '\n')
+    elif args.action == 'publish':
+        publish(args.sha, args.directory / 'artifacts', args.directory / 'images')
+    else:
+        # Credentials exist only for this step, never in checkout/artifacts or the CI worker.
+        with tempfile.TemporaryDirectory(prefix='stlhub-deploy-') as temp:
+            config = Path(temp) / 'config'; config.write_text(os.environ.pop('PRODUCTION_KUBECONFIG')); config.chmod(0o600)
+            os.environ['KUBECONFIG'] = str(config)
+            promote(args.sha, args.directory / 'images', args.directory / 'receipt.json')
+
+if __name__ == '__main__':
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        print(error.stderr[-4000:] if error.stderr else str(error), file=sys.stderr)
+        raise SystemExit(1)

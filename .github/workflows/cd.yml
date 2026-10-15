@@ -1,0 +1,112 @@
+name: CD
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: stlhub-production
+  cancel-in-progress: false
+jobs:
+  gate:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.gate.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/cd/release.py gate
+  build:
+    needs: gate
+    if: needs.gate.outputs.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: app
+            context: .
+            dockerfile: Dockerfile
+          - component: mesh
+            context: mesh
+            dockerfile: mesh/Dockerfile
+          - component: welcome
+            context: .
+            dockerfile: welcome/Dockerfile
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - name: Build exact tested source
+        env:
+          RELEASE_SHA: ${{ needs.gate.outputs.sha }}
+          COMPONENT: ${{ matrix.component }}
+          CONTEXT: ${{ matrix.context }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          docker build --label "org.opencontainers.image.revision=$RELEASE_SHA" -t "stlhub-release:$COMPONENT" -f "$DOCKERFILE" "$CONTEXT"
+          docker save "stlhub-release:$COMPONENT" -o image.tar
+      - uses: actions/upload-artifact@v7.0.1
+        with:
+          name: release-${{ matrix.component }}
+          path: image.tar
+          compression-level: 0
+          retention-days: 3
+  deploy:
+    needs: [gate, build]
+    runs-on: [self-hosted, Linux, X64, stlhub-local, standpunkt]
+    environment: production
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: release-app
+          path: release/artifacts/app
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: release-mesh
+          path: release/artifacts/mesh
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: release-welcome
+          path: release/artifacts/welcome
+      - name: Publish to cluster registry by digest
+        env:
+          KUBECONFIG: /runner/kubeconfig
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.gate.outputs.sha }}
+        run: python3 scripts/cd/release.py publish --sha "$RELEASE_SHA"
+      - name: Back up and deploy main
+        env:
+          PRODUCTION_KUBECONFIG: ${{ secrets.PRODUCTION_KUBECONFIG }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.gate.outputs.sha }}
+        run: python3 scripts/cd/release.py deploy --sha "$RELEASE_SHA"
+      - name: Save release receipt
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: release-receipt
+          path: |
+            release/receipt.json
+            release/images
+          if-no-files-found: warn
+      - name: Remove local image archives
+        if: always()
+        run: rm -rf release/artifacts
