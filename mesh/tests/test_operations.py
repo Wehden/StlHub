@@ -73,3 +73,44 @@ def test_failed_surface_repair_cannot_be_saved(tmp_path, monkeypatch):
     report = operate(source, tmp_path / "retained.stl", "repair")
     assert not report["can_save"]
     assert any("No voxel" in w for w in report["warnings"])
+
+
+@pytest.mark.parametrize('axis', ['x', 'y', 'z'])
+@pytest.mark.parametrize('degrees', [-90, 90, 180])
+def test_orientation_preserves_shape_and_open_topology(tmp_path, axis, degrees):
+    mesh = trimesh.creation.box(extents=(10, 20, 30))
+    mesh.update_faces(np.arange(10))
+    mesh.apply_translation([3, -8, 12])
+    source = tmp_path / 'source.stl'
+    mesh.export(source)
+    before = source.read_bytes()
+    report = operate(source, tmp_path / 'oriented.stl', 'orient', rotation={'axis': axis, 'degrees': degrees})
+    result = trimesh.load(tmp_path / 'oriented.stl', force='mesh')
+    assert report['can_save'] and not report['material_change']
+    assert not report['watertight']
+    assert report['faces_in'] == report['faces_out'] == 10
+    assert result.bounds[0, 2] == pytest.approx(0)
+    assert sorted(result.extents) == pytest.approx(sorted(mesh.extents))
+    assert result.area == pytest.approx(mesh.area)
+    assert source.read_bytes() == before
+
+
+def test_destructive_watertight_repair_is_not_acceptable(tmp_path, monkeypatch):
+    import app.operations as operations
+    mesh = trimesh.creation.icosphere(subdivisions=2, radius=30)
+    mesh.update_faces(np.arange(len(mesh.faces))[:-40])
+    source = tmp_path / 'source.stl'
+    mesh.export(source)
+    monkeypatch.setattr(operations, '_mend', lambda mesh: (trimesh.creation.box(), 'collapsed shape'))
+    report = operate(source, tmp_path / 'rejected.stl', 'repair')
+    assert report['watertight']
+    assert report['material_change']
+    assert not report['can_save']
+
+
+def test_orientation_requires_explicit_valid_transform(tmp_path):
+    source = tmp_path / 'source.stl'
+    trimesh.creation.box().export(source)
+    for rotation in [None, {}, {'axis': 'q', 'degrees': 90}, {'axis': 'x', 'degrees': 45}]:
+        with pytest.raises(ValueError):
+            operate(source, tmp_path / 'output.stl', 'orient', rotation=rotation)

@@ -153,10 +153,11 @@ export async function fetchOriginalMesh(remoteJobId: string): Promise<Buffer | n
   return Buffer.from(await res.arrayBuffer());
 }
 
-export async function operateMesh(bytes: Buffer, filename: string, operation: string, strength: string): Promise<{ stl: string; source_stl: string; report: import("./meshOperations").OperationReport }> {
+export async function operateMesh(bytes: Buffer, filename: string, operation: string, strength: string, rotation?: import("./meshOperations").Rotation): Promise<{ stl: string; source_stl: string; report: import("./meshOperations").OperationReport }> {
   const form = new FormData();
   form.set("mesh", new Blob([new Uint8Array(bytes)]), filename);
   form.set("operation", operation); form.set("strength", strength);
+  if (rotation) form.set("rotation", JSON.stringify(rotation));
   const response = await fetch(`${BASE_URL}/operations`, { method: "POST", body: form, signal: AbortSignal.timeout(200_000) });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));

@@ -15,7 +15,7 @@ export function MeshReport({ report }: { report: OperationReport }) {
       <p>
         {report.operation === "repair"
           ? "Sampled surface change"
-          : "Vertex movement"}
+          : report.operation === "orient" ? "Shape deformation (rigid movement excluded)" : "Vertex movement"}
         : 95% ≤ {report.p95_displacement_mm.toFixed(3)} mm; maximum{" "}
         {report.max_displacement_mm.toFixed(3)} mm (
         {report.displacement_measure}).
@@ -45,12 +45,14 @@ export function MeshTools({
   generation: Generation | null;
   preview: MeshPreview | null;
   onPreview: (preview: MeshPreview | null) => void;
-  onSaved: () => Promise<void>;
+  onSaved: (generationId: string) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (preview) dialog.current?.showModal();
   }, [preview]);
+  const [axis, setAxis] = useState("x");
+  const [degrees, setDegrees] = useState(90);
   const [strength, setStrength] = useState("medium");
   const [original, setOriginal] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -70,7 +72,7 @@ export function MeshTools({
       if (data.preview) onPreview(data.preview);
       else {
         onPreview(null);
-        await onSaved();
+        await onSaved(data.generation.id);
       }
     } catch (error) {
       setError(
@@ -83,7 +85,7 @@ export function MeshTools({
   if (!generation?.has_stl) return null;
   return (
     <section className="space-y-3 border-t border-border p-4">
-      <p className="text-sm font-medium">Repair & smoothing</p>
+      <p className="text-sm font-medium">Mesh tools</p>
       <p className="text-xs text-neutral-400">
         Preview an operation on the selected version, then save a separate
         version. Its source stays unchanged.
@@ -137,6 +139,16 @@ export function MeshTools({
           Preview smoothing
         </button>
       </div>
+      <div className="flex flex-wrap gap-2">
+        <select aria-label="Rotation axis" value={axis} onChange={e => setAxis(e.target.value)} className="rounded bg-surface-2 px-2 text-xs">
+          <option value="x">X axis</option><option value="y">Y axis</option><option value="z">Z axis</option>
+        </select>
+        <select aria-label="Rotation angle" value={degrees} onChange={e => setDegrees(Number(e.target.value))} className="rounded bg-surface-2 px-2 text-xs">
+          <option value={90}>+90°</option><option value={-90}>−90°</option><option value={180}>180°</option>
+        </select>
+        <button disabled={busy} onClick={() => void request({ generationId: generation.id, operation: "orient", rotation: { axis, degrees } })} className="rounded border border-border px-3 py-2 text-xs disabled:opacity-40">Preview orientation</button>
+      </div>
+      <p className="text-xs text-neutral-400">Orientation preserves geometry and places the lowest point on Z=0. Save and select the new version before applying another edit.</p>
       {busy && (
         <p role="status" className="text-xs">
           Processing mesh…
@@ -157,7 +169,7 @@ export function MeshTools({
           <p className="text-xs">
             {preview.report.operation === "smooth"
               ? `${preview.report.strength} smoothing`
-              : "Repair"}{" "}
+              : preview.report.operation === "orient" ? "Orientation" : "Repair"}{" "}
             preview · source version {preview.parent.slice(0, 8)}
             {preview.original ? " · original TRELLIS surface" : ""}
           </p>

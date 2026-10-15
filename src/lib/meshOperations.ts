@@ -13,8 +13,10 @@ import {
 } from "./queries";
 import { renderStlThumbnail } from "./openscad";
 
+export type Rotation = { axis: "x" | "y" | "z"; degrees: -90 | 90 | 180 };
 export type OperationReport = {
-  operation: "repair" | "smooth";
+  operation: "repair" | "smooth" | "orient";
+  rotation?: Rotation | null;
   strength: string | null;
   watertight: boolean;
   input_watertight: boolean;
@@ -60,9 +62,10 @@ export async function previewMeshOperation(
   projectId: string,
   identity: string,
   parentId: string,
-  operation: "repair" | "smooth",
+  operation: "repair" | "smooth" | "orient",
   strength: string,
   original = false,
+  rotation?: Rotation,
 ) {
   if (!getOwnedProject(projectId, identity))
     throw new Error("Project not found");
@@ -79,7 +82,10 @@ export async function previewMeshOperation(
     original ? "original.glb" : "version.stl",
     operation,
     strength,
+    rotation,
   );
+  if (operation === "repair" && (!result.report.can_save || result.report.material_change))
+    throw new Error(`Repair rejected: ${result.report.faces_in.toLocaleString()} → ${result.report.faces_out.toLocaleString()} triangles; sampled surface change ${result.report.p95_displacement_mm.toFixed(2)} mm at 95%, ${result.report.max_displacement_mm.toFixed(2)} mm maximum. The result failed topology or detail-preservation checks. Source version retained; no preview published.`);
   // No asynchronous gap between this check and publication: deletion wins.
   if (!getOwnedProject(projectId, identity) || !getGeneration(parentId))
     throw new Error("Project or version was deleted");
@@ -118,7 +124,7 @@ export async function saveMeshPreview(
 ) {
   const preview = readMeshPreview(projectId, id);
   if (preview.savedId) return getGeneration(preview.savedId);
-  if (!preview.report.can_save)
+  if (!preview.report.can_save || (preview.report.operation === "repair" && preview.report.material_change))
     throw new Error("Repair is incomplete; the original has been retained");
   if (preview.report.material_change && !acceptMaterialChange)
     throw new Error("Inspect and acknowledge the surface change before saving");

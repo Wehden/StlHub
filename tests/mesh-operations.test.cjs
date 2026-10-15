@@ -137,7 +137,7 @@ test("material changes require explicit acknowledgement when saving", async () =
   report.material_change = true;
   const { preview } = await (
     await api.POST(
-      req(owner, { generationId: g.id, operation: "repair" }),
+      req(owner, { generationId: g.id, operation: "smooth" }),
       ctx(p.id),
     )
   ).json();
@@ -201,7 +201,7 @@ test("incomplete repairs cannot be saved and expired previews cannot be read", a
   report.can_save = false;
   const { preview } = await (
     await api.POST(
-      req(owner, { generationId: g.id, operation: "repair" }),
+      req(owner, { generationId: g.id, operation: "smooth" }),
       ctx(p.id),
     )
   ).json();
@@ -319,4 +319,57 @@ test("async thumbnail rendering keeps duplicate saves idempotent and handles del
       } else assert.equal(q.getGeneration(renderedId).has_thumbnail,1);
     }
   } finally {renderer.renderStlThumbnail=original;}
+});
+
+test('orientation validates the explicit transform and preserves version lineage', async () => {
+  const { p, g, owner } = seed();
+  const previous = mesh.operateMesh;
+  mesh.operateMesh = async (bytes, filename, operation, strength, rotation) => {
+    assert.equal(operation, 'orient');
+    assert.deepEqual(rotation, {axis:'x',degrees:90});
+    return {stl:Buffer.from('rotated').toString('base64'), source_stl:bytes.toString('base64'), report:{...report,operation:'orient',rotation}};
+  };
+  try {
+    assert.equal((await api.POST(req(owner,{generationId:g.id,operation:'orient'}),ctx(p.id))).status,400);
+    const response = await api.POST(req(owner,{generationId:g.id,operation:'orient',rotation:{axis:'x',degrees:90}}),ctx(p.id));
+    assert.equal(response.status,200);
+    const {preview} = await response.json();
+    const saved = await (await api.POST(req(owner,{previewId:preview.id}),ctx(p.id))).json();
+    assert.equal(saved.generation.parent_generation_id,g.id);
+    assert.equal(JSON.parse(saved.generation.operation_report).rotation.axis,'x');
+    assert.equal(fs.readFileSync(storage.stlPath(g.id),'utf8'),'original');
+  } finally { mesh.operateMesh = previous; }
+});
+
+test('rejects destructive repair before publishing even when an older mesh service permits saving', async () => {
+  const {p,g,owner} = seed();
+  const previous = mesh.operateMesh;
+  mesh.operateMesh = async () => ({stl:'',source_stl:'',report:{...report,operation:'repair',material_change:true,can_save:true,faces_in:197343,faces_out:6294,p95_displacement_mm:40.708,max_displacement_mm:51.552}});
+  try {
+    const response = await api.POST(req(owner,{generationId:g.id,operation:'repair'}),ctx(p.id));
+    assert.equal(response.status,422);
+    const body = await response.json();
+    assert.match(body.error,/Repair rejected/);
+    assert.equal(body.preview,undefined);
+    assert.equal(q.getGenerations(p.id).length,1);
+    assert.equal(fs.readFileSync(storage.stlPath(g.id),'utf8'),'original');
+  } finally { mesh.operateMesh = previous; }
+});
+
+test('chat records rejected operation facts without opening a preview or generating a replacement', async () => {
+  const {p,g,owner} = seed();
+  const llm = require('../.test-build/lib/llm');
+  const previousRoute = llm.routeMeshChat, previousOperation = mesh.operateMesh;
+  llm.routeMeshChat = async () => 'repair';
+  mesh.operateMesh = async () => ({report:{...report,operation:'repair',material_change:true,faces_in:197343,faces_out:6294,p95_displacement_mm:40.708,max_displacement_mm:51.552}});
+  try {
+    const response = await require('../.test-build/lib/chatTask').executeChat(req(owner,{message:'retain detail',generationId:g.id}),ctx(p.id));
+    const body = await response.json();
+    assert.equal(response.status,200);
+    assert.equal(body.preview,undefined);
+    assert.equal(body.generation,null);
+    assert.match(body.assistantMessage.content,/Repair rejected.*40.71/);
+    assert.equal(q.getMessages(p.id).at(-1).content,body.assistantMessage.content);
+    assert.equal(q.getGenerations(p.id).length,1);
+  } finally { llm.routeMeshChat = previousRoute; mesh.operateMesh = previousOperation; }
 });

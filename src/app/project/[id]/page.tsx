@@ -698,7 +698,7 @@ function ProjectWorkspace({ id }: { id: string }) {
               This surface was rebuilt on a voxel grid. Fine detail may have been lost and gaps bridged, even though the result is watertight.
             </p>
           )}
-          <MeshTools projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} onSaved={async () => { setPinnedGenerationId(null); await load(); }} />
+          <MeshTools projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} onSaved={async (generationId) => { await load(); setPinnedGenerationId(generationId); }} />
           <EngineeringReview projectId={id} generation={latestGeneration} busy={busy} onQueued={task => setTasks(previous => [task, ...previous.filter(t => t.id !== task.id)])} />
           {latestGeneration?.operation_report && <div className="border-t border-border p-4"><OperationReportView report={JSON.parse(latestGeneration.operation_report) as OperationReport}/></div>}
           {/* The SELECTED version's source, like the viewer and the download
