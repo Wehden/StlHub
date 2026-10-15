@@ -5,7 +5,7 @@ For whoever operates the laminarflow cluster. This states what the workload
 DNS, certificates, admission, scheduling order — is yours. Nothing here is a
 procedure you are expected to follow.
 
-Prepared 2026-09-17. Manifests referenced are in `k8s/` in this repo.
+Prepared 2026-09-17; model endpoints updated 2026-10-15. Manifests referenced are in `k8s/` in this repo.
 
 ## Live deployment status
 
@@ -130,8 +130,8 @@ pod holds no volume and can be moved freely.
 | Service consumed | Address the workload uses | If unavailable |
 |---|---|---|
 | qwen text pool | `ollama-qwen-pool.ollama.svc:11434` (keyless) | Design chat fails with a 502; app stays up |
-| Vision (GPU) | `eisbox.localdomain:11434` | Falls through to the next endpoint |
-| Vision (CPU fallbacks) | `eisbox.localdomain:11435`, `laminarflow.localdomain:11436` | Inspection features silently skipped; renders unaffected |
+| Vision (GPU) | `ollama-eisbox.ollama.svc:11434` | Falls through to the next endpoint |
+| Vision (CPU fallbacks) | `ollama-eisbox-cpu.ollama.svc:11434` | Inspection features silently skipped; renders unaffected |
 | TRELLIS | `trellis2.trellis2.svc:7860` | Image-to-3D jobs fail; parametric path unaffected |
 | Container registry | `laminarflow:30500` | Image pulls fail if a node has no cached copy (`imagePullPolicy: IfNotPresent`) |
 | **Outbound HTTPS to `openrouter.ai`** | from the `stlhub` pod only | Design falls back to the cluster qwen pool; reference-image generation unavailable |

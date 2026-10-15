@@ -76,27 +76,16 @@ spec:
           env:
             - name: STORAGE_ROOT
               value: /data
-            # Local text model. NOT the qwen pool: gpt-oss:20B exists only in
-            # laminarflow's model store, and the pool round-robins over four
-            # members of which only one has it. Same reason vision bypasses the
-            # pool — see docs/cluster-integration.md.
-            #
-            # Tradeoff accepted deliberately: gpt-oss:20B occupies ~14.5GB of
-            # laminarflow's ~16GB card and laminarflow is also a pool member, so
-            # pool traffic for qwen2.5:7b will evict it and back. Measured
-            # 2026-09-17: gpt-oss writes correct OpenSCAD (proper two-child
-            # difference) where qwen2.5:7b emitted a no-op, at 8.6s warm.
+            # Shared text pool; the selected model is installed on every member.
             - name: OLLAMA_BASE_URL
-              value: http://ollama-laminarflow.ollama.svc.cluster.local:11434/v1
+              value: http://ollama-qwen-pool.ollama.svc:11434/v1
             - name: OLLAMA_MODEL
-              value: gpt-oss:20B
-            # Vision: NOT the pool. The pool's AMD member carries only
-            # qwen2.5:7b, so vision through it 404s about one call in four.
-            # GPU first, then the two CPU fallbacks.
+              value: qwen3.5:9b-q4_K_M
+            # Dedicated vision services: GPU first, CPU fallback.
             - name: VLM_MODEL
-              value: qwen2.5vl:7b
+              value: qwen3.5:27b-q4_K_M
             - name: VLM_ENDPOINTS
-              value: http://eisbox.localdomain:11434,http://eisbox.localdomain:11435,http://laminarflow.localdomain:11436
+              value: http://ollama-eisbox.ollama.svc:11434,http://ollama-eisbox-cpu.ollama.svc:11434
             - name: MESH_SERVICE_URL
               value: http://stlhub-mesh.stlhub.svc.cluster.local:8000
             - name: OPENROUTER_MODEL

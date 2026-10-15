@@ -15,8 +15,8 @@ import { OLLAMA_BASE_URL, OLLAMA_MODEL } from "./ollamaConfig";
  * never leaves the cluster. The LAN/public doors (`:11435`, ollama.wehden.com)
  * require `Authorization: Bearer <key>`; set OLLAMA_API_KEY for those.
  *
- * The pool round-robins over four Ollama members and `qwen2.5:7b` is the only
- * model present on all of them — do not point this at a VLM or a larger model.
+ * The pool serves qwen3.5:9b-q4_K_M on all three current members.
+ * Keep vision on the dedicated GPU/CPU services.
  * See docs/cluster-integration.md and src/lib/vlm.ts.
  */
 
