@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -84,7 +85,7 @@ export async function renderStlThumbnail(generationId: string): Promise<boolean>
   const stlFile = stlPath(generationId);
   if (!fs.existsSync(stlFile)) return false;
 
-  const wrapper = path.join(SCAD_DIR, `${generationId}.preview.scad`);
+  const wrapper = path.join(SCAD_DIR, `${generationId}.${randomUUID()}.preview.scad`);
   // JSON.stringify gives correct quoting/escaping for the OpenSCAD string literal.
   fs.writeFileSync(wrapper, `import(${JSON.stringify(stlFile)});\n`, "utf8");
 

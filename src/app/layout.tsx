@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import Link from "next/link";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -23,7 +24,22 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col bg-background text-foreground">{children}</body>
+      <body className="min-h-full flex flex-col bg-background text-foreground">
+        <header className="border-b border-border">
+          <nav aria-label="Main" className="mx-auto flex w-full max-w-7xl items-center justify-between px-6 py-4">
+            <Link href="/app" className="text-sm font-semibold tracking-tight hover:text-accent">
+              STL.Hub
+            </Link>
+            <a
+              href="/cdn-cgi/access/logout"
+              className="rounded border border-border px-3 py-1.5 text-sm text-neutral-300 hover:border-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+              Log out
+            </a>
+          </nav>
+        </header>
+        {children}
+      </body>
     </html>
   );
 }

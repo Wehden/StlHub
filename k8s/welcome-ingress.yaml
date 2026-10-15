@@ -1,0 +1,24 @@
+# TASK-108 candidate: apply only with the reviewed matching Access exception.
+# The existing stlhub-protected Prefix / ingress remains the protected fallback.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: stlhub-welcome
+  namespace: stlhub
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+    traefik.ingress.kubernetes.io/router.priority: "1000"
+    traefik.ingress.kubernetes.io/router.middlewares: laminarauth-laminarauth-strip-identity@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: stl.wehden.com
+      http:
+        paths:
+          - path: /
+            pathType: Exact
+            backend:
+              service:
+                name: stlhub-welcome
+                port:
+                  name: web

@@ -239,3 +239,60 @@ def test_condition_end_to_end_scales_and_closes(tmp_path: Path) -> None:
     assert report.diagnosis.startswith("coherent"), (
         "a welded single-surface mesh must not be diagnosed as fragmented"
     )
+
+
+def test_failed_mend_rolls_back_instead_of_chaining_surface_loss(monkeypatch) -> None:
+    import importlib
+    module = importlib.import_module("app.condition")
+    original = trimesh.creation.icosphere(subdivisions=2, radius=10)
+    original.update_faces(np.arange(len(original.faces))[:-2])
+    damaged = original.copy()
+    damaged.update_faces(np.arange(len(damaged.faces))[:-10])
+    monkeypatch.setattr(module, "_mend", lambda body: (damaged, "removed detail"))
+    out, rung = rung_mend(original)
+    assert rung.result == "failed"
+    assert out is original
+    assert len(out.faces) > len(damaged.faces)
+
+
+@pytest.mark.parametrize("fragmented", [False, True])
+def test_automatic_conditioning_never_voxelizes_failed_repairs(tmp_path, monkeypatch, fragmented) -> None:
+    import importlib
+    module = importlib.import_module("app.condition")
+    shell = trimesh.creation.box(extents=(10, 10, 10))
+    shell.update_faces(np.arange(len(shell.faces))[:-1])
+    shells = []
+    for i in range(10 if fragmented else 1):
+        part = shell.copy()
+        part.apply_translation([i * 12, 0, 0])
+        shells.append(part)
+    original = trimesh.util.concatenate(shells)
+    monkeypatch.setattr(module, "load_mesh", lambda path: original.copy())
+    monkeypatch.setattr(module, "rung_mend", lambda body: (body, module.Rung("pymeshfix", "failed", "still open")))
+    def forbidden(*args):
+        pytest.fail("automatic conditioning must not rebuild a failed repair as voxels")
+    monkeypatch.setattr(module, "rung_voxel_remesh", forbidden)
+    destination = tmp_path / "retained.stl"
+    report = condition(tmp_path / "unused.glb", destination)
+    assert not report.watertight
+    assert report.refused
+    assert report.faces_out == len(original.faces)
+    assert any(r.name == "voxel remesh" and r.result == "refused" for r in report.rungs)
+    assert destination.exists()
+
+
+def test_voxel_rebuilding_requires_explicit_opt_in(tmp_path, monkeypatch) -> None:
+    import importlib
+    module = importlib.import_module("app.condition")
+    shell = trimesh.creation.box(extents=(10, 10, 10))
+    shell.update_faces(np.arange(len(shell.faces))[:-1])
+    monkeypatch.setattr(module, "load_mesh", lambda path: shell.copy())
+    monkeypatch.setattr(module, "rung_mend", lambda body: (body, module.Rung("pymeshfix", "failed")))
+    called = []
+    def voxel(surface, target):
+        called.append(True)
+        return trimesh.creation.box(extents=(60, 60, 60)), module.Rung("voxel remesh", "applied")
+    monkeypatch.setattr(module, "rung_voxel_remesh", voxel)
+    report = condition(tmp_path / "unused.glb", tmp_path / "opt-in.stl", allow_voxel_remesh=True)
+    assert called == [True]
+    assert report.watertight

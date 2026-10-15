@@ -25,13 +25,13 @@ after(() => { db.close(); fs.rmSync(storage, { recursive: true, force: true }); 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 test('recovery is serial, preserves geometry and existing previews, and uses historical intent', async () => {
-  const p = q.createProject('recovery', 'qwen', 'new unrelated brief');
+  const p = q.createProject("karl@wehden.com", 'recovery', 'qwen', 'new unrelated brief');
   q.addMessage(p.id, 'user', 'original cube');
   const missing = q.addGeneration(p.id, 'cube(1);', true, false, null);
   const existing = q.addGeneration(p.id, 'sphere(1);', true, true, null);
   const future = q.addMessage(p.id, 'user', 'later sphere');
   db.prepare('UPDATE messages SET created_at = ? WHERE id = ?').run(missing.created_at + 100, future.id);
-  const event = q.listActivity().find(e => e.generation_id === missing.id);
+  const event = q.listActivity("karl@wehden.com").find(e => e.generation_id === missing.id);
   assert.equal(event.status, 'warn');
   assert.match(event.detail, /preview unavailable/);
   recoverMissingPreview(); recoverMissingPreview();
@@ -47,7 +47,7 @@ test('recovery is serial, preserves geometry and existing previews, and uses his
 
 test('failed previews are throttled and never enriched or claimed successful', async () => {
   calls.length = 0;
-  const p = q.createProject('failed');
+  const p = q.createProject("karl@wehden.com", 'failed');
   const g = q.addGeneration(p.id, 'cube(1);', true, false, null);
   recoverMissingPreview(); finish(false); await flush(); recoverMissingPreview();
   assert.equal(q.getGeneration(g.id).has_thumbnail, 0);
@@ -58,7 +58,7 @@ test('blocked enrichment does not hold local recovery, while enrichment remains 
   calls.length = 0;
   const previousReview = enrich.reviewGeneration;
   let releaseReview;
-  const p = q.createProject('slow vision');
+  const p = q.createProject("karl@wehden.com", 'slow vision');
   q.addMessage(p.id, 'user', 'cube');
   const first = q.addGeneration(p.id, 'cube(1);', true, false, null);
   const second = q.addGeneration(p.id, 'cube(2);', true, false, null);
@@ -91,7 +91,7 @@ test('a failed enrichment task does not strand queued work and deleted generatio
   calls.length = 0;
   const previousReview = enrich.reviewGeneration;
   let rejectReview;
-  const p = q.createProject('enrichment failure');
+  const p = q.createProject("karl@wehden.com", 'enrichment failure');
   q.addMessage(p.id, 'user', 'cube');
   const first = q.addGeneration(p.id, 'cube(1);', true, false, null);
   const deleted = q.addGeneration(p.id, 'cube(2);', true, false, null);

@@ -1,12 +1,20 @@
 "use client";
 
+import type { BuildTask } from "@/lib/buildTasks";
+import { readApiResponse, requestFailure } from "@/lib/clientResponse";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 import { ModelSelector, ModelProvenance } from "@/components/ModelSelector";
 import { MessageContent } from "@/components/MessageContent";
+import EngineeringReview from "@/components/EngineeringReview";
+import { MeshTools, MeshReport as OperationReportView } from "@/components/MeshTools";
+import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
 import { ModelViewer } from "@/components/ModelViewer";
 import type {
   BuildMethod,
+  BuildChoice,
   Generation,
   Job,
   MeshReport,
@@ -42,6 +50,10 @@ const SEVERITY_COLOR: Record<string, string> = {
 
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>();
+  return <ProjectWorkspace key={id} id={id} />;
+}
+
+function ProjectWorkspace({ id }: { id: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
 
@@ -50,7 +62,10 @@ export default function ProjectPage() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [generations, setGenerations] = useState<Generation[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [meshPreview, setMeshPreview] = useState<MeshPreview | null>(null);
   const [input, setInput] = useState("");
+  const [tasks, setTasks] = useState<BuildTask[]>([]);
+  const completedTasks = useRef(new Set<string>());
   const [sending, setSending] = useState(false);
   const [showCode, setShowCode] = useState(false);
   const [notFound, setNotFound] = useState(false);
@@ -70,19 +85,10 @@ export default function ProjectPage() {
   // Which version the viewer is showing. Null follows the newest, so a fresh
   // build takes over; picking one pins it so methods can be compared.
   const [pinnedGenerationId, setPinnedGenerationId] = useState<string | null>(null);
-  const [retrying, setRetrying] = useState<BuildMethod | null>(null);
+  const [retrying, setRetrying] = useState<BuildChoice | null>(null);
   // A build whose visual check outlived the response. The check still finishes
   // server-side; this is how long the page keeps looking for its verdict.
   const [reviewWatch, setReviewWatch] = useState<{ id: string; until: number } | null>(null);
-  // Advice from the route check, when a brief looks better suited to another
-  // method. Held rather than auto-applied — the method was an explicit choice.
-  const [recommendation, setRecommendation] = useState<{
-    suggested: BuildMethod;
-    requested: BuildMethod;
-    reason: string;
-    detail: string;
-    prompt?: string;
-  } | null>(null);
   // Two-step, because this removes the thread and every generated file with it.
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -91,26 +97,40 @@ export default function ProjectPage() {
   // The landing page navigates here with ?q=…&path=…; this fires that first
   // request exactly once. A ref, not state, because a remount must not resend.
   const autoSent = useRef(false);
+  const accessVersion = useRef(0);
 
   // Fetching and applying are split so the mount effect can call a function that
   // touches no state, and setState happens only in its .then callback —
   // react-hooks/set-state-in-effect rejects a setState-calling function invoked
   // directly from an effect body.
   const fetchProject = useCallback(async () => {
-    const res = await fetch(`/api/projects/${id}`);
-    if (res.status === 404) return null;
-    return res.json();
+    const version = accessVersion.current;
+    const res = await fetch(`/api/projects/${id}`, { cache: "no-store", redirect: "error" });
+    if (version !== accessVersion.current) return undefined;
+    if ([401, 403, 404].includes(res.status)) return null;
+    if (!res.ok) throw new Error(`Could not refresh this model (HTTP ${res.status}).`);
+    const data = await res.json();
+    return version === accessVersion.current ? data : undefined;
   }, [id]);
 
-  const apply = useCallback((data: Record<string, unknown> | null) => {
+  const apply = useCallback((data: Record<string, unknown> | null | undefined) => {
+    if (data === undefined) return;
     if (data === null) {
+      accessVersion.current++;
+      setProject(null);
+      setMessages([]);
+      setGenerations([]);
+      setJobs([]);
+      setTasks([]);
       setNotFound(true);
       return;
     }
+    setNotFound(false);
     setProject(data.project as Project);
     setMessages(data.messages as Message[]);
     setGenerations(data.generations as Generation[]);
     setJobs((data.jobs as Job[]) ?? []);
+    setTasks((data.tasks as BuildTask[]) ?? []);
     setModels((data.models as ModelAvailability[]) ?? []);
     setMethods((data.methods as MethodInfo[]) ?? []);
     setImageModels((data.imageModels as { value: string; label: string }[]) ?? []);
@@ -118,7 +138,7 @@ export default function ProjectPage() {
   }, []);
 
   const load = useCallback(async () => {
-    apply(await fetchProject());
+    try { apply(await fetchProject()); } catch (error) { setError(requestFailure(error)); }
   }, [fetchProject, apply]);
 
   useEffect(() => {
@@ -127,11 +147,27 @@ export default function ProjectPage() {
       .then((data) => {
         if (!cancelled) apply(data);
       })
-      .catch(() => {
-        if (!cancelled) setError("Failed to load this model.");
+      .catch((error) => {
+        if (!cancelled) setError(requestFailure(error));
       });
     return () => {
       cancelled = true;
+    };
+  }, [fetchProject, apply]);
+
+  useEffect(() => {
+    let active = true;
+    const visible = () => {
+      if (document.hidden) return;
+      apply(null);
+      fetchProject().then((data) => { if (active) apply(data); }).catch(() => {});
+    };
+    window.addEventListener("pageshow", visible);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      active = false;
+      window.removeEventListener("pageshow", visible);
+      document.removeEventListener("visibilitychange", visible);
     };
   }, [fetchProject, apply]);
 
@@ -145,29 +181,81 @@ export default function ProjectPage() {
     [jobs]
   );
 
+  const working = tasks.some(t => t.status === "queued" || t.status === "running");
+  const busy = sending || working;
+  useEffect(() => {
+    if (!working) return;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      const version = accessVersion.current;
+      try {
+        const response = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store", redirect: "error" });
+        if (cancelled || version !== accessVersion.current) return;
+        if ([401, 403, 404].includes(response.status)) { apply(null); return; }
+        const data = await readApiResponse(response);
+        if (cancelled || version !== accessVersion.current) return;
+        setTasks(data.tasks);
+        for (const task of data.tasks as BuildTask[]) {
+          if (!["done", "error"].includes(task.status) || completedTasks.current.has(task.id)) continue;
+          completedTasks.current.add(task.id);
+          // Only deliver results from work observed as active on this page.
+          if (!tasks.some(t => t.id === task.id && ["queued", "running"].includes(t.status))) continue;
+          if (task.error) setError(task.error);
+          if (task.result && task.status === "done") {
+            const result = JSON.parse(task.result);
+            if (result.preview) setMeshPreview(result.preview);
+            if (result.generation) setPinnedGenerationId(null);
+            if (result.reviewPending && result.generation)
+              setReviewWatch({ id: result.generation.id, until: Date.now() + 7 * 60 * 1000 });
+          }
+          await load();
+        }
+      } catch (error) {
+        if (!cancelled && version === accessVersion.current) setError(requestFailure(error));
+      }
+    }, 2000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [working, tasks, id, apply, load]);
+
+  useEffect(() => {
+    const task = tasks[0];
+    if (!task || task.status !== "done" || !task.result || completedTasks.current.has(task.id)) return;
+    completedTasks.current.add(task.id);
+    const result = JSON.parse(task.result);
+    Promise.resolve().then(() => {
+      if (result.preview && Date.now() - task.updated_at < 30 * 60_000) setMeshPreview(result.preview);
+      if (result.reviewPending && result.generation && Date.now() - task.updated_at < 7 * 60_000)
+        setReviewWatch({ id: result.generation.id, until: task.updated_at + 7 * 60_000 });
+    });
+  }, [tasks]);
+
   // TRELLIS reconstructions take minutes on a single shared Jetson, so the page
   // polls rather than holding a request open.
   useEffect(() => {
     if (activeJobs.length === 0) return;
     const timer = setInterval(async () => {
+      const version = accessVersion.current;
       let anyFinished = false;
       for (const job of activeJobs) {
-        const res = await fetch(`/api/jobs/${job.id}`);
-        if (!res.ok) continue;
-        const data = await res.json();
+        const res = await fetch(`/api/jobs/${job.id}`, { cache: "no-store", redirect: "error" }).catch(() => null);
+        if (version !== accessVersion.current) return;
+        if (!res?.ok) { if (res && [401, 403, 404].includes(res.status)) apply(null); return; }
+        const data = await readApiResponse(res).catch(() => null);
+        if (!data || version !== accessVersion.current) return;
         setJobs((prev) => prev.map((j) => (j.id === data.job.id ? data.job : j)));
         if (data.job.status === "done" || data.job.status === "error") anyFinished = true;
       }
       if (anyFinished) void load();
     }, 4000);
     return () => clearInterval(timer);
-  }, [activeJobs, load]);
+  }, [activeJobs, load, apply]);
 
   useEffect(() => {
     if (!reviewWatch) return;
     const timer = setInterval(async () => {
-      const data = await fetchProject().catch(() => null);
-      if (!data) return;
+      const data = await fetchProject().catch(() => undefined);
+      if (data === undefined) return;
+      if (data === null) { apply(null); setReviewWatch(null); return; }
       apply(data);
       const watched = (data.generations as Generation[]).find((g) => g.id === reviewWatch.id);
       if (!watched || (watched.review_json !== null && watched.caption !== null && watched.printability_json !== null) || Date.now() > reviewWatch.until) {
@@ -182,7 +270,8 @@ export default function ProjectPage() {
     if (!missingPreviews) return;
     const timer = setInterval(() => {
       void fetchProject().then(data => {
-        if (!data) return;
+        if (data === undefined) return;
+        if (data === null) { apply(null); return; }
         apply(data);
         const pending = (data.generations as Generation[]).find(g =>
           g.has_thumbnail && (!g.review_json || !g.caption || !g.printability_json)
@@ -220,7 +309,7 @@ export default function ProjectPage() {
   /** Methods not yet tried on this brief — the interesting ones to offer. */
   const untried = useMemo(() => {
     const done = new Set(generations.map((g) => g.method));
-    return methods.filter((m) => m.available && !done.has(m.value));
+    return methods.filter((m) => m.available && (m.value !== "auto" && !done.has(m.value)));
   }, [methods, generations]);
 
   const lastGeneration = generations[generations.length - 1] ?? null;
@@ -257,7 +346,7 @@ export default function ProjectPage() {
     try {
       const res = await fetch(`/api/projects/${id}`, { method: "DELETE" });
       if (res.ok) {
-        router.push("/");
+        router.push("/app");
         return;
       }
       setError("Could not delete this model.");
@@ -270,7 +359,7 @@ export default function ProjectPage() {
   }
 
   async function changeModel(model: ModelChoice) {
-    if (sending) return;
+    if (busy) return;
     setSending(true);
     setError(null);
     try {
@@ -291,7 +380,7 @@ export default function ProjectPage() {
 
   function sendMessage() {
     const text = input.trim();
-    if (!text || sending) return;
+    if (!text || busy) return;
     setInput("");
     void refine(text);
   }
@@ -316,15 +405,17 @@ export default function ProjectPage() {
       const res = await fetch(`/api/projects/${id}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({ message: text, generationId: latestGeneration?.id }),
       });
-      const data = await res.json();
+      const data = await readApiResponse(res);
       if (!res.ok) {
         setError(data.error ?? "Something went wrong.");
         await load();
         return;
       }
+      if (data.task) { setTasks(prev => [data.task, ...prev.filter(t => t.id !== data.task.id)]); return; }
       setMessages((prev) => [...prev, data.assistantMessage]);
+      if (data.preview) setMeshPreview(data.preview);
       if (data.generation) setGenerations((prev) => [...prev, data.generation]);
       watchForReview(data);
       if (data.modelFellBackFrom) {
@@ -333,10 +424,10 @@ export default function ProjectPage() {
         );
       }
       // A new build should be what you see.
-      setPinnedGenerationId(null);
+      if (!data.preview) setPinnedGenerationId(null);
       renameIfFirstTurn(text);
-    } catch {
-      setError("Failed to reach the server.");
+    } catch (error) {
+      setError(requestFailure(error));
     } finally {
       setSending(false);
     }
@@ -349,9 +440,8 @@ export default function ProjectPage() {
    * the same question and the results are comparable.
    */
   async function runMethod(
-    m: BuildMethod,
+    m: BuildChoice,
     promptOverride?: string,
-    force = false,
     // Passed explicitly by the landing-page handover: `setImageModel` only
     // schedules an update, so a call made in the same tick still closes over the
     // previous value and the server would fall back to its default.
@@ -362,7 +452,6 @@ export default function ProjectPage() {
       return;
     }
     setError(null);
-    setRecommendation(null);
     setRetrying(m);
     setSending(true);
     try {
@@ -373,25 +462,20 @@ export default function ProjectPage() {
           method: m,
           message: promptOverride ?? undefined,
           model: project?.model,
-          imageModel: m === "generated-image" ? imageModelOverride || imageModel : undefined,
-          force,
+          imageModel: m === "generated-image" || m === "auto" ? imageModelOverride || imageModel : undefined,
         }),
       });
-      const data = await res.json();
-      // 409: the brief looks better suited to another method. Offer, don't decide.
-      if (res.status === 409 && data.recommendation) {
-        setRecommendation({ ...data.recommendation, prompt: promptOverride });
-        return;
-      }
+      const data = await readApiResponse(res);
       if (!res.ok) {
         setError(data.error ?? "That build could not be started.");
       }
+      if (data.task) setTasks(prev => [data.task, ...prev.filter(t => t.id !== data.task.id)]);
       watchForReview(data);
       setPinnedGenerationId(null);
       await load();
       if (promptOverride) renameIfFirstTurn(promptOverride);
-    } catch {
-      setError("Failed to reach the server.");
+    } catch (error) {
+      setError(requestFailure(error));
     } finally {
       setRetrying(null);
       setSending(false);
@@ -411,16 +495,16 @@ export default function ProjectPage() {
     const raw = searchParams.get("method");
     if (!q && !raw) return;
     autoSent.current = true;
-    const m: BuildMethod =
+    const m: BuildChoice =
       raw === "generated-image" || raw === "uploaded-image" || raw === "parametric"
         ? raw
-        : "parametric";
+        : "auto";
     const chosenImageModel = searchParams.get("imageModel");
     // Drop the query string so a refresh does not re-run the build.
     router.replace(`/project/${id}`);
     Promise.resolve().then(() => {
       if (chosenImageModel) setImageModel(chosenImageModel);
-      void runMethod(m, q ?? undefined, false, chosenImageModel ?? undefined);
+      void runMethod(m, q ?? undefined, chosenImageModel ?? undefined);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, id, router]);
@@ -438,17 +522,18 @@ export default function ProjectPage() {
       if (instruction) form.append("message", instruction);
 
       const res = await fetch(`/api/projects/${id}/image`, { method: "POST", body: form });
-      const data = await res.json();
+      const data = await readApiResponse(res);
       if (!res.ok) {
         setError(data.error ?? "The image could not be processed.");
         return;
       }
+      if (data.task) setTasks(prev => [data.task, ...prev.filter(t => t.id !== data.task.id)]);
       // Either path may have added messages, a generation, or a job.
       watchForReview(data);
       await load();
       renameIfFirstTurn(instruction || file.name);
-    } catch {
-      setError("Failed to upload the image.");
+    } catch (error) {
+      setError(requestFailure(error));
     } finally {
       setSending(false);
       if (fileRef.current) fileRef.current.value = "";
@@ -458,13 +543,13 @@ export default function ProjectPage() {
   if (notFound) {
     return (
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col items-center justify-center px-6 py-10 text-center">
-        <p className="text-neutral-300">This model doesn&apos;t exist.</p>
-        <button
-          onClick={() => router.push("/")}
+        <p className="text-neutral-300">This model is unavailable.</p>
+        <Link
+          href="/app"
           className="mt-4 text-sm text-accent hover:underline"
         >
           Back to gallery
-        </button>
+        </Link>
       </main>
     );
   }
@@ -472,12 +557,12 @@ export default function ProjectPage() {
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-6 py-6">
       <header className="mb-4 flex flex-wrap items-center gap-3">
-        <button
-          onClick={() => router.push("/")}
+        <Link
+          href="/app"
           className="text-sm text-neutral-400 hover:text-neutral-200"
         >
           ← Gallery
-        </button>
+        </Link>
         <h1 className="truncate text-lg font-medium">{project?.name ?? "Loading…"}</h1>
         {project && (
           <span className="max-w-full break-words rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-neutral-400">
@@ -522,15 +607,19 @@ export default function ProjectPage() {
       </header>
       {project && (
         <div className="mb-4">
-          <ModelSelector models={models} value={project.model} onChange={(value) => void changeModel(value)} disabled={sending} />
+          <ModelSelector models={models} value={project.model} onChange={(value) => void changeModel(value)} disabled={busy} />
         </div>
       )}
 
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
-        <section className="flex min-w-0 flex-col rounded-xl border border-border bg-surface">
-          <div className="h-[320px] shrink-0 overflow-hidden rounded-t-xl sm:h-[420px]">
-            <ModelViewer url={latestGeneration ? `/api/files/${latestGeneration.id}/stl` : null} />
+      <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+        <section className="flex min-w-0 min-h-[420px] flex-col self-start rounded-xl border border-border bg-surface lg:sticky lg:top-6 lg:h-[calc(100dvh-3rem)] lg:min-h-0">
+          <div className="h-[clamp(280px,55dvh,560px)] shrink-0 overflow-hidden rounded-t-xl lg:h-auto lg:min-h-0 lg:flex-1">
+            <ModelViewer
+              url={latestGeneration ? `/api/files/${latestGeneration.id}/stl?private=1` : null}
+              colorUrl={latestGeneration?.scad_code ? `/api/files/${latestGeneration.id}/preview` : undefined}
+            />
           </div>
+          <div className="min-h-0 overflow-y-auto lg:max-h-[40%] lg:shrink-0">
           {versions.length > 1 && (
             <div className="border-t border-border px-4 py-2">
               <p className="mb-1.5 text-[10px] uppercase tracking-wide text-neutral-500">
@@ -545,7 +634,7 @@ export default function ProjectPage() {
                       onClick={() => setPinnedGenerationId(v.id)}
                       aria-pressed={selected}
                       aria-label={`Version ${generations.indexOf(v) + 1}, ${METHOD_BADGE[v.method] ?? v.method}`}
-                      title={`${METHOD_BADGE[v.method] ?? v.method} · ${new Date(
+                      title={`${v.operation_report ? "Mesh edit" : (METHOD_BADGE[v.method] ?? v.method)} · ${new Date(
                         v.created_at
                       ).toLocaleString()}`}
                       className={`shrink-0 overflow-hidden rounded-lg border transition ${
@@ -556,7 +645,7 @@ export default function ProjectPage() {
                         {v.has_thumbnail ? (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img
-                            src={`/api/files/${v.id}/thumbnail`}
+                            src={`/api/files/${v.id}/thumbnail?private=1`}
                             alt={v.caption ?? "version"}
                             className="h-full w-full object-cover"
                           />
@@ -591,7 +680,7 @@ export default function ProjectPage() {
               </button>
               {latestGeneration && (
                 <a
-                  href={`/api/files/${latestGeneration.id}/stl`}
+                  href={`/api/files/${latestGeneration.id}/stl?private=1`}
                   className="text-xs font-medium text-accent hover:underline"
                 >
                   Download STL
@@ -599,6 +688,19 @@ export default function ProjectPage() {
               )}
             </div>
           </div>
+          {sourceReport && !sourceReport.watertight && (
+            <p className="border-t border-border px-4 py-3 text-xs text-amber-400">
+              This mesh is not watertight. Surface detail was retained; further repair is needed before printing.
+            </p>
+          )}
+          {sourceReport?.rungs.some((rung) => rung.name === "voxel remesh" && rung.result === "applied") && (
+            <p className="border-t border-border px-4 py-3 text-xs text-amber-400">
+              This surface was rebuilt on a voxel grid. Fine detail may have been lost and gaps bridged, even though the result is watertight.
+            </p>
+          )}
+          <MeshTools projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} onSaved={async () => { setPinnedGenerationId(null); await load(); }} />
+          <EngineeringReview projectId={id} generation={latestGeneration} busy={busy} onQueued={task => setTasks(previous => [task, ...previous.filter(t => t.id !== task.id)])} />
+          {latestGeneration?.operation_report && <div className="border-t border-border p-4"><OperationReportView report={JSON.parse(latestGeneration.operation_report) as OperationReport}/></div>}
           {/* The SELECTED version's source, like the viewer and the download
               beside it — not the newest generation's, which may be a mesh with
               no source at all while an older scripted version is on screen. */}
@@ -625,7 +727,7 @@ export default function ProjectPage() {
               </p>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={`/api/jobs/${sourceJob.id}/reference`}
+                src={`/api/jobs/${sourceJob.id}/reference?private=1`}
                 alt="reference this version was reconstructed from"
                 className="mt-2 max-h-48 rounded border border-border object-contain"
                 onError={(e) => {
@@ -716,6 +818,7 @@ export default function ProjectPage() {
               )}
             </div>
           )}
+          </div>
         </section>
 
         <section className="flex min-w-0 h-[min(700px,85dvh)] min-h-[440px] lg:h-[calc(100dvh-220px)] flex-col rounded-xl border border-border bg-surface lg:sticky lg:top-4">
@@ -764,7 +867,7 @@ export default function ProjectPage() {
                         first place to look when a reconstruction is wrong. */}
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
-                      src={`/api/jobs/${job.id}/reference`}
+                      src={`/api/jobs/${job.id}/reference?private=1`}
                       alt="reference the reconstruction was built from"
                       className="mt-2 max-h-32 rounded border border-border object-contain"
                       onError={(e) => {
@@ -788,7 +891,10 @@ export default function ProjectPage() {
                 );
               })}
 
-            {sending && <div className="text-xs text-neutral-500">Working…</div>}
+            {busy && <div className="text-xs text-neutral-500">{working ? "Request queued or running. You can leave this page and return." : "Submitting…"}</div>}
+            {!working && tasks[0]?.status === "error" && (
+              <p role="alert" className="text-sm text-red-400">{tasks[0].error}</p>
+            )}
             {error && <div className="text-xs text-red-400">{error}</div>}
           </div>
 
@@ -816,7 +922,7 @@ export default function ProjectPage() {
                 <button
                   type="button"
                   onClick={() => void uploadImage(pendingImage, imageMode)}
-                  disabled={sending}
+                  disabled={busy}
                   className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 >
                   Build
@@ -827,7 +933,7 @@ export default function ProjectPage() {
                     setPendingImage(null);
                     if (fileRef.current) fileRef.current.value = "";
                   }}
-                  disabled={sending}
+                  disabled={busy}
                   className="text-xs text-neutral-400 hover:text-neutral-200 disabled:opacity-50"
                 >
                   Cancel
@@ -840,49 +946,6 @@ export default function ProjectPage() {
                     ? "The image is read into a geometric brief, then built as an editable OpenSCAD script."
                     : "Parametric for geometric parts, reconstruction for organic or scanned shapes."}
               </p>
-            </div>
-          )}
-
-          {recommendation && (
-            <div className="border-t border-border bg-amber-950/20 px-3 py-3">
-              <p className="text-xs font-medium text-amber-300">
-                This looks like a job for the {recommendation.suggested} method
-              </p>
-              {recommendation.reason && (
-                <p className="mt-1 text-[11px] text-neutral-400">{recommendation.reason}</p>
-              )}
-              <p className="mt-1 text-[11px] leading-snug text-neutral-500">
-                {recommendation.detail}
-              </p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void runMethod(recommendation.suggested, recommendation.prompt, true)
-                  }
-                  disabled={sending}
-                  className="rounded-lg bg-accent px-3 py-1 text-[11px] font-medium text-white disabled:opacity-50"
-                >
-                  Use {recommendation.suggested}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void runMethod(recommendation.requested, recommendation.prompt, true)
-                  }
-                  disabled={sending}
-                  className="rounded-lg border border-border px-3 py-1 text-[11px] text-neutral-300 disabled:opacity-50"
-                >
-                  Reconstruct anyway
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRecommendation(null)}
-                  className="px-1 text-[11px] text-neutral-500 hover:text-neutral-300"
-                >
-                  Dismiss
-                </button>
-              </div>
             </div>
           )}
 
@@ -899,7 +962,7 @@ export default function ProjectPage() {
                   key={m.value}
                   type="button"
                   onClick={() => void runMethod(m.value)}
-                  disabled={sending || !project?.brief}
+                  disabled={busy || !project?.brief}
                   title={
                     project?.brief
                       ? `${m.tagline} · ${m.speed}${m.note ? ` · ${m.note}` : ""}`
@@ -947,7 +1010,7 @@ export default function ProjectPage() {
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
-              disabled={sending}
+              disabled={busy}
               title="Attach a photo or sketch"
               aria-label="Attach a photo or sketch"
               className="rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-neutral-300 hover:border-accent disabled:opacity-50"
@@ -963,7 +1026,7 @@ export default function ProjectPage() {
             />
             <button
               type="submit"
-              disabled={sending || !input.trim()}
+              disabled={busy || !input.trim()}
               className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
             >
               Send

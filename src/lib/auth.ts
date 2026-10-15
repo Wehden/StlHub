@@ -3,16 +3,14 @@ import { createHash, timingSafeEqual } from "node:crypto";
 /**
  * Optional HTTP Basic authentication for the whole app.
  *
- * Nothing else in STL.Hub authenticates anyone: whoever can reach it can list and
- * delete every model and spend the server's OpenRouter/OpenAI credit and the
- * shared TRELLIS GPU. On a trusted LAN that may be acceptable; exposed any wider
- * it is not. Set BOTH variables to require a login:
+ * This is an optional additional gate. Private model APIs always require the
+ * verified per-user identity from LaminarAuth; Basic credentials never identify
+ * a model owner. Set BOTH variables to enable the additional gate:
  *
  *   STLHUB_AUTH_USER, STLHUB_AUTH_PASSWORD
  *
- * Basic, not sessions: there are no user accounts to model, browsers handle the
- * prompt and resend the header on every same-origin request (fetch, <img>,
- * downloads) without any client code, and it is only ever served over TLS here.
+ * Browsers handle the prompt and resend the Basic header on same-origin requests
+ * (fetch, <img>, downloads), and it is only ever served over TLS here.
  *
  * Network allowlisting is NOT an alternative on this cluster: klipper's service
  * load balancer masquerades source addresses, so the app and Traefik both see a

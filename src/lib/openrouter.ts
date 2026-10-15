@@ -1,7 +1,9 @@
+import { readCompletion, designOutputLimit, requestContextStats, type CompletionDiagnostics, CompletionError } from "./completion";
+import { providerFailure } from "./providerErrors";
 import type { MessageRow } from "./db";
 import { routerConfig, type CatalogueModel, type PriceCaps } from "./modelCatalogue";
 import {
-  SYSTEM_PROMPT,
+  systemPromptFor,
   type ContentPart,
   buildUserPayload,
   extractScadCode,
@@ -16,7 +18,7 @@ import {
  * cluster's own endpoint — only the host and key differ.
  */
 
-const TIMEOUT_MS = Number(process.env.OPENROUTER_TIMEOUT_MS ?? 180_000);
+const TIMEOUT_MS = Number(process.env.OPENROUTER_TIMEOUT_MS ?? 600_000);
 // OpenRouter attributes traffic with these; both are optional.
 const REFERER = process.env.OPENROUTER_REFERER;
 const TITLE = process.env.OPENROUTER_TITLE ?? "STL.Hub";
@@ -32,7 +34,8 @@ type ChatMessage = {
   content: string | ContentPart[];
 };
 
-async function callOpenRouter(messages: ChatMessage[], model: CatalogueModel, maxPrice: PriceCaps): Promise<{ text: string; responseModelId: string | null }> {
+export async function callOpenRouter(messages: ChatMessage[], model: CatalogueModel, maxPrice: PriceCaps, responseFormat?: object, maxOutput?: number): Promise<{ text: string; responseModelId: string | null; diagnostics: CompletionDiagnostics }> {
+  const outputLimit = maxOutput === undefined ? designOutputLimit(model) : Math.min(maxOutput, model.maxOutput);
   const { baseUrl: BASE_URL, key: API_KEY } = routerConfig();
   if (!API_KEY) {
     throw new Error(
@@ -56,35 +59,39 @@ async function callOpenRouter(messages: ChatMessage[], model: CatalogueModel, ma
       body: JSON.stringify({
         model: model.id,
         messages,
+        ...(responseFormat ? { response_format: responseFormat } : {}),
         ...(model.parameters.includes("temperature") ? { temperature: 0.4 } : {}),
-        max_tokens: Math.min(8192, model.maxOutput),
+        max_tokens: outputLimit,
         provider: { require_parameters: true, max_price: maxPrice },
       }),
       signal: controller.signal,
     });
   } catch (err) {
+    clearTimeout(timer);
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error("The OpenRouter request timed out.");
     }
     throw new Error("Failed to reach OpenRouter. No alternate model was called.");
+  }
+
+  try {
+    if (!res.ok) throw providerFailure(res.status, await res.json().catch(() => null));
+    const data = await res.json();
+    // Providers may return HTTP 200 with an error body.
+    if (data?.error) throw providerFailure(res.status, data);
+    const result = readCompletion(data, "OpenRouter");
+    Object.assign(result.diagnostics, { ...requestContextStats(messages), outputLimit });
+    return { ...result, responseModelId: typeof data.model === "string" ? data.model : null };
+  } catch (error) {
+    if (error instanceof CompletionError) Object.assign(error.diagnostics, {
+      ...requestContextStats(messages), outputLimit,
+    });
+    if (controller.signal.aborted) throw new Error("The OpenRouter response timed out. No alternate model was called.");
+    if (error instanceof SyntaxError) throw new Error(`OpenRouter returned an invalid response (HTTP ${res.status}).`);
+    throw error;
   } finally {
     clearTimeout(timer);
   }
-
-  if (!res.ok) {
-    throw new Error(`OpenRouter request failed (${res.status}). No alternate model was called.`);
-  }
-
-  const data = await res.json();
-  // OpenRouter surfaces upstream provider failures as a 200 with an error body.
-  if (data?.error) {
-    throw new Error("OpenRouter returned a provider error. No alternate model was called.");
-  }
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content !== "string" || !content.trim()) {
-    throw new Error("OpenRouter returned an empty response.");
-  }
-  return { text: content, responseModelId: typeof data.model === "string" ? data.model : null };
 }
 
 export async function generateDesignWithOpenRouter(
@@ -95,13 +102,13 @@ export async function generateDesignWithOpenRouter(
   maxPrice: PriceCaps
 ): Promise<ChatResult & { responseModelId: string | null }> {
   const messages: ChatMessage[] = [
-    { role: "system", content: SYSTEM_PROMPT },
+    { role: "system", content: systemPromptFor(context) },
     ...history.map((m) => ({ role: m.role, content: m.content })),
     { role: "user", content: buildUserPayload(latestUserMessage, context) },
   ];
 
-  const { text: assistantText, responseModelId } = await callOpenRouter(messages, model, maxPrice);
-  return { assistantText, scadCode: extractScadCode(assistantText), responseModelId };
+  const { text: assistantText, responseModelId, diagnostics } = await callOpenRouter(messages, model, maxPrice);
+  return { assistantText, scadCode: extractScadCode(assistantText), responseModelId, diagnostics };
 }
 
 export function openRouterConfig() {

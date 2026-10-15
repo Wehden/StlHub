@@ -13,9 +13,12 @@ export type ModelAttribution = {
 
 /** How a version was produced. A project can hold versions from all three. */
 export type BuildMethod = "parametric" | "generated-image" | "uploaded-image";
+/** Auto is a request policy; versions always store the method actually used. */
+export type BuildChoice = BuildMethod | "auto";
 
 export type Project = {
   id: string;
+  owner_identity: string;
   name: string;
   model: ModelChoice;
   /** The instruction set every version in this group is an attempt at. */
@@ -45,6 +48,10 @@ export type Message = {
 export type GenerationSource = "openscad" | "trellis";
 
 export type Generation = {
+  engineering_review: string | null;
+  operation_report: string | null;
+  parent_generation_id: string | null;
+  raw_available: number;
   id: string;
   project_id: string;
   scad_code: string;
@@ -125,7 +132,7 @@ export type MeshReport = {
  * shape the server had stopped sending.
  */
 export type MethodInfo = {
-  value: BuildMethod;
+  value: BuildChoice;
   label: string;
   tagline: string;
   /** What the user ends up holding. */

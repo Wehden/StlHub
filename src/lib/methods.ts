@@ -3,7 +3,7 @@ import { isImageGenConfigured } from "./imagegen";
 import { isMeshServiceConfigured } from "./mesh";
 
 /**
- * The three ways to build a version, as the UI presents them.
+ * The default image pipeline and the three explicit ways to build a version.
  *
  * Method is the primary choice because it decides everything downstream: what
  * you get (an editable script vs a fixed mesh), how long it takes (seconds vs
@@ -19,13 +19,31 @@ export function buildMethods(): MethodInfo[] {
   const imageGen = isImageGenConfigured();
   const mesh = isMeshServiceConfigured();
 
+  const imageUnavailable = !imageGen
+    ? "Needs an OpenRouter key (STL_HUB_KEY) to draw the reference."
+    : !mesh ? "Needs the mesh service for reconstruction." : null;
+
   return [
+    {
+      value: "auto",
+      label: "Image → 3D (default)",
+      tagline: "Generate a reference image, then reconstruct it in 3D",
+      output: "A generated reference image reconstructed as a mesh",
+      speed: "Minutes — queued on one shared GPU",
+      bestFor: "Start here: the primary mesh pipeline",
+      usesDesignModel: false,
+      usesImageModel: true,
+      needsUpload: false,
+      available: imageGen && mesh,
+      unavailableReason: imageUnavailable,
+      note: "Uses image-based generation. Select Parametric for an editable OpenSCAD design.",
+    },
     {
       value: "parametric",
       label: "Parametric",
       tagline: "A model writes OpenSCAD, the app compiles it",
       output: "An STL plus the script that made it — editable, re-runnable",
-      speed: "Seconds",
+      speed: "Seconds to minutes",
       bestFor: "Geometric parts: brackets, clips, spacers, enclosures, anything dimensioned",
       usesDesignModel: true,
       usesImageModel: false,
@@ -40,41 +58,29 @@ export function buildMethods(): MethodInfo[] {
       tagline: "An image model draws it, TRELLIS rebuilds it in 3D",
       output: "A mesh STL. No script, so it cannot be re-edited parametrically",
       speed: "Minutes — queued on one shared GPU",
-      bestFor: "Organic or sculptural shapes that scripted CAD cannot express",
+      bestFor: "Organic, sculptural, lifelike, or freeform shapes",
       usesDesignModel: false,
       usesImageModel: true,
       needsUpload: false,
       available: imageGen && mesh,
-      unavailableReason: !imageGen
-        ? "Needs an OpenRouter key (STL_HUB_KEY) to draw the reference."
-        : !mesh
-          ? "Needs the mesh service for reconstruction."
-          : null,
+      unavailableReason: imageUnavailable,
       note: null,
     },
     {
       value: "uploaded-image",
       label: "Your image → 3D",
       tagline: "Attach a photo or sketch and rebuild it in 3D",
-      output: "A mesh STL, or a script if the shape turns out to be parametric",
+      output: "A mesh STL; SCAD is available only through an explicit method switch",
       speed: "Minutes — queued on one shared GPU",
       bestFor: "Recreating something you can photograph, or working from a sketch",
-      // An upload takes one of TWO paths, chosen by the vision model: a shape it
-      // reads as parametric is written as OpenSCAD by the selected design model
-      // (see api/projects/[id]/image), and only the other path goes to TRELLIS.
-      // So the design selector belongs here — without it the user cannot choose
-      // the model that actually writes their script.
-      usesDesignModel: true,
+      usesDesignModel: false,
       usesImageModel: false,
       needsUpload: true,
-      // Reconstruction needs the mesh service; reading an image into a
-      // parametric brief does not, and .env.local.example promises that path
-      // keeps working without it. Disabling the whole method broke that promise.
-      available: true,
-      unavailableReason: null,
+      available: mesh,
+      unavailableReason: mesh ? null : "Needs the mesh service for reconstruction.",
       note: mesh
-        ? "The design model is used only if the image reads as a parametric shape — a reconstruction ignores it."
-        : "Without the mesh service, only images that read as parametric shapes can be built; anything organic will be refused.",
+        ? "Uploads use mesh reconstruction by default. SCAD requires an explicit choice."
+        : "The mesh service is unavailable. An explicit parametric request is a separate alternative.",
     },
   ];
 }
