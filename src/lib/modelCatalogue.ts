@@ -7,6 +7,7 @@ export type CatalogueModel = {
   vision: boolean;
   parameters: string[];
   maxOutput: number;
+  reasoning?: { defaultEnabled: boolean; efforts: string[] | null; supportsMaxTokens: boolean };
   prices: PriceCaps | null;
 };
 export type Catalogue = {
@@ -57,6 +58,9 @@ export function parseCatalogue(body: unknown): CatalogueModel[] {
     let prices = prompt !== null && completion !== null && image !== null && request !== null
       ? { prompt: prompt * 1e6, completion: completion * 1e6, image, request } : null;
     if (prices && !Object.values(prices).every(Number.isFinite)) prices = null;
+    // Batch variants can appear in the catalogue but cannot run on chat/completions.
+    if (m.id.endsWith(":batch")) continue;
+    const reasoning = record(m.reasoning);
     const output = record(m.top_provider).max_completion_tokens;
     models.set(m.id, {
       id: m.id,
@@ -65,6 +69,12 @@ export function parseCatalogue(body: unknown): CatalogueModel[] {
       parameters,
       maxOutput: typeof output === "number" && Number.isFinite(output) && output >= 1 ? Math.floor(output) : 8192,
       prices,
+      reasoning: m.reasoning ? {
+        defaultEnabled: reasoning.default_enabled === true || reasoning.mandatory === true,
+        efforts: reasoning.supported_efforts === null ? null : Array.isArray(reasoning.supported_efforts)
+          ? reasoning.supported_efforts.filter((e): e is string => typeof e === "string") : [],
+        supportsMaxTokens: reasoning.supports_max_tokens === true,
+      } : undefined,
     });
   }
   return [...models.values()].sort((a, b) => a.id.localeCompare(b.id));

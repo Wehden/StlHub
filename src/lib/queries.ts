@@ -1,3 +1,4 @@
+import type { CompletionDiagnostics } from "./completion";
 import { randomUUID } from "node:crypto";
 import type { ModelAttribution } from "./types";
 import {
@@ -14,6 +15,7 @@ import {
 import { DEFAULT_MODEL, selectionFields, type ModelChoice } from "./modelChoices";
 
 export function createProject(
+  ownerIdentity: string,
   name: string,
   model: ModelChoice = DEFAULT_MODEL,
   brief: string | null = null
@@ -21,6 +23,7 @@ export function createProject(
   const now = Date.now();
   const project: ProjectRow = {
     id: randomUUID(),
+    owner_identity: ownerIdentity,
     name,
     model,
     ...selectionFields(model),
@@ -29,8 +32,8 @@ export function createProject(
     updated_at: now,
   };
   db.prepare(
-    `INSERT INTO projects (id, name, model, model_policy, model_provider, model_id, brief, created_at, updated_at)
-     VALUES (@id, @name, @model, @model_policy, @model_provider, @model_id, @brief, @created_at, @updated_at)`
+    `INSERT INTO projects (id, owner_identity, name, model, model_policy, model_provider, model_id, brief, created_at, updated_at)
+     VALUES (@id, @owner_identity, @name, @model, @model_policy, @model_provider, @model_id, @brief, @created_at, @updated_at)`
   ).run(project);
   return project;
 }
@@ -55,7 +58,7 @@ export type ProjectSummary = ProjectRow & {
  * Gallery rows: each project with its newest renderable generation, and that
  * generation's VLM caption so the gallery can be read and searched.
  */
-export function listProjects(): ProjectSummary[] {
+export function listProjects(ownerIdentity: string): ProjectSummary[] {
   return db
     .prepare(
       `SELECT p.*,
@@ -69,9 +72,24 @@ export function listProjects(): ProjectSummary[] {
          WHERE project_id = p.id AND has_stl = 1
          ORDER BY created_at DESC LIMIT 1
        )
-       ORDER BY p.updated_at DESC`
+       WHERE p.owner_identity = ? ORDER BY p.updated_at DESC`
     )
-    .all() as ProjectSummary[];
+    .all(ownerIdentity) as ProjectSummary[];
+}
+
+export function getOwnedProject(id: string, ownerIdentity: string): ProjectRow | undefined {
+  return db.prepare("SELECT * FROM projects WHERE id = ? AND owner_identity = ?")
+    .get(id, ownerIdentity) as ProjectRow | undefined;
+}
+
+export function getOwnedGeneration(id: string, ownerIdentity: string): GenerationRow | undefined {
+  return db.prepare(`SELECT g.* FROM generations g JOIN projects p ON p.id = g.project_id
+    WHERE g.id = ? AND p.owner_identity = ?`).get(id, ownerIdentity) as GenerationRow | undefined;
+}
+
+export function getOwnedJob(id: string, ownerIdentity: string): JobRow | undefined {
+  return db.prepare(`SELECT j.* FROM jobs j JOIN projects p ON p.id = j.project_id
+    WHERE j.id = ? AND p.owner_identity = ?`).get(id, ownerIdentity) as JobRow | undefined;
 }
 
 export function getProject(id: string): ProjectRow | undefined {
@@ -304,12 +322,12 @@ export type ActivityEvent = {
  * to keep true. Three cheap queries merged in JS beats a UNION that has to
  * agree on column shape.
  */
-export function listActivity(limit = 40): ActivityEvent[] {
+export function listActivity(ownerIdentity: string, limit = 40): ActivityEvent[] {
   const events: ActivityEvent[] = [];
 
   const projects = db
-    .prepare("SELECT id, name, created_at FROM projects ORDER BY created_at DESC LIMIT ?")
-    .all(limit) as { id: string; name: string; created_at: number }[];
+    .prepare("SELECT id, name, created_at FROM projects WHERE owner_identity = ? ORDER BY created_at DESC LIMIT ?")
+    .all(ownerIdentity, limit) as { id: string; name: string; created_at: number }[];
   for (const p of projects) {
     events.push({
       at: p.created_at,
@@ -327,9 +345,9 @@ export function listActivity(limit = 40): ActivityEvent[] {
       `SELECT g.id, g.project_id, g.created_at, g.error, g.source, g.method, g.has_stl, g.has_thumbnail,
               g.review_matches, g.caption, p.name AS project_name
          FROM generations g JOIN projects p ON p.id = g.project_id
-        ORDER BY g.created_at DESC LIMIT ?`
+        WHERE p.owner_identity = ? ORDER BY g.created_at DESC LIMIT ?`
     )
-    .all(limit) as {
+    .all(ownerIdentity, limit) as {
     id: string;
     project_id: string;
     created_at: number;
@@ -378,9 +396,9 @@ export function listActivity(limit = 40): ActivityEvent[] {
       `SELECT j.id, j.project_id, j.updated_at, j.status, j.stage, j.error,
               j.reference_source, p.name AS project_name
          FROM jobs j JOIN projects p ON p.id = j.project_id
-        ORDER BY j.updated_at DESC LIMIT ?`
+        WHERE p.owner_identity = ? ORDER BY j.updated_at DESC LIMIT ?`
     )
-    .all(limit) as {
+    .all(ownerIdentity, limit) as {
     id: string;
     project_id: string;
     updated_at: number;
@@ -418,7 +436,12 @@ export function startDesignRun(projectId: string, attribution: ModelAttribution)
   return id;
 }
 
-export function finishDesignRun(id: string, attribution: ModelAttribution, error: string | null = null) {
-  db.prepare("UPDATE design_runs SET attribution = ?, status = ?, error = ? WHERE id = ?")
-    .run(JSON.stringify(attribution), error ? "failed" : "completed", error, id);
+export function finishDesignRun(id: string, attribution: ModelAttribution, error: string | null = null, diagnostics?: CompletionDiagnostics) {
+  db.prepare("UPDATE design_runs SET attribution = ?, status = ?, error = ?, provider_diagnostics = ? WHERE id = ?")
+    .run(JSON.stringify(attribution), error ? "failed" : "completed", error, diagnostics ? JSON.stringify(diagnostics) : null, id);
+}
+
+export function setMeshMetadata(id: string, metadata: { report?: string; parent?: string; raw?: boolean }) {
+  db.prepare("UPDATE generations SET operation_report = COALESCE(?, operation_report), parent_generation_id = COALESCE(?, parent_generation_id), raw_available = COALESCE(?, raw_available) WHERE id = ?")
+    .run(metadata.report ?? null, metadata.parent ?? null, metadata.raw === undefined ? null : Number(metadata.raw), id);
 }

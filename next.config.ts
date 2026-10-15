@@ -8,6 +8,11 @@ const nextConfig: NextConfig = {
   // Emits .next/standalone with only the files the server needs, which is what
   // the container image copies. See node_modules/next/dist/docs -> config/output.
   output: "standalone",
+  // Private artifact requests must go directly through identity/ownership checks.
+  images: { unoptimized: true, localPatterns: [], remotePatterns: [] },
+  async headers() {
+    return [{ source: "/api/:path*", headers: [{ key: "Cache-Control", value: "private, no-store, max-age=0" }] }];
+  },
   experimental: {
     // src/proxy.ts exists (optional Basic auth), and with a proxy Next buffers
     // request bodies up to this cap — default 10MB, silently TRUNCATING beyond it

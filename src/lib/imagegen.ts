@@ -1,3 +1,7 @@
+import { completionDiagnostics, requestContextStats, type CompletionDiagnostics } from "./completion";
+import { buildUserPayload, type DesignContext } from "./designPrompt";
+import type { MessageRow } from "./db";
+import { providerFailure } from "./providerErrors";
 /**
  * Text → reference image, via an OpenRouter image-output model.
  *
@@ -43,7 +47,7 @@ Render it as a clean product photograph for 3D reconstruction:
 - the whole object sharply in focus
 - no text, no labels, no dimensions, no people, no hands, no packaging
 
-The object should look like a manufactured part, not an illustration.`;
+Preserve the requested subject’s anatomy, silhouette, and fine surface detail. Show a solid three-dimensional object, not a flat illustration.`;
 }
 
 /**
@@ -138,6 +142,7 @@ async function extractImage(data: unknown): Promise<Buffer> {
 }
 
 export type GeneratedImage = {
+  diagnostics?: CompletionDiagnostics;
   bytes: Buffer;
   model: string;
   /** Any prose the model returned alongside the image. */
@@ -146,7 +151,9 @@ export type GeneratedImage = {
 
 export async function generateReferenceImage(
   request: string,
-  modelOverride?: string | null
+  modelOverride?: string | null,
+  context: DesignContext = {},
+  history: MessageRow[] = []
 ): Promise<GeneratedImage> {
   const model = modelOverride?.trim() || MODEL;
   if (!API_KEY) {
@@ -155,6 +162,11 @@ export async function generateReferenceImage(
     );
   }
 
+  const messages = [
+    { role: "system", content: "Create a reference image for the primary image-to-3D pipeline. Preserve the user’s requirements across the conversation. Earlier assistant designs are unapproved proposals, not new user requirements. Do not silently substitute a decorative prop for a requested function; disclose any limitation in accompanying text. A rendered image cannot establish mechanical function." },
+    ...history.map(m => ({ role: m.role, content: m.content })),
+    { role: "user", content: buildUserPayload(buildImagePrompt(request), context) },
+  ];
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
@@ -170,7 +182,7 @@ export async function generateReferenceImage(
       },
       body: JSON.stringify({
         model,
-        messages: [{ role: "user", content: buildImagePrompt(request) }],
+        messages,
         // Required for image output; text stays allowed so a refusal or caption
         // still comes back as readable prose rather than an empty response.
         modalities: ["image", "text"],
@@ -178,33 +190,32 @@ export async function generateReferenceImage(
       signal: controller.signal,
     });
   } catch (err) {
+    clearTimeout(timer);
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error("The image generation request timed out.");
     }
     throw new Error(`Failed to reach OpenRouter for image generation: ${(err as Error).message}`);
-  } finally {
-    clearTimeout(timer);
   }
 
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`Image generation failed (${res.status}): ${body.slice(0, 300)}`);
-  }
+  try {
+    if (!res.ok) throw providerFailure(res.status, await res.json().catch(() => null));
 
-  const data = await res.json();
-  if (data?.error) {
-    throw new Error(`Image generation returned an error: ${String(data.error?.message ?? data.error)}`);
-  }
+    const data = await res.json();
+    if (data?.error) {
+      throw providerFailure(res.status, data);
+    }
 
-  const message = data?.choices?.[0]?.message;
-  const bytes = await extractImage(data);
-  if (bytes.length === 0) {
-    throw new Error("The image model returned an empty image.");
-  }
+    const message = data?.choices?.[0]?.message;
+    const bytes = await extractImage(data);
+    if (bytes.length === 0) {
+      throw new Error("The image model returned an empty image.");
+    }
 
-  const note = typeof message?.content === "string" && message.content.trim()
-    ? message.content.trim()
-    : null;
+    const note = typeof message?.content === "string" && message.content.trim()
+      ? message.content.trim()
+      : null;
 
-  return { bytes, model, note };
+    const diagnostics = { ...completionDiagnostics(data, "OpenRouter image"), ...requestContextStats(messages) };
+    return { bytes, model, note, diagnostics };
+  } finally { clearTimeout(timer); }
 }

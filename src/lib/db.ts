@@ -73,11 +73,31 @@ function migrate(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS idx_generations_project ON generations(project_id);
   `);
 
+  addColumn(db, "generations", "operation_report", "TEXT");
+  addColumn(db, "generations", "engineering_review", "TEXT");
+  addColumn(db, "generations", "parent_generation_id", "TEXT");
+  addColumn(db, "generations", "raw_available", "INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "projects", "model", "TEXT NOT NULL DEFAULT 'qwen'");
   // The canonical instruction set for a model group. Every version in the group
   // is an attempt at THIS, whichever method produced it — which is what makes
   // "try another method" meaningful rather than a fresh unrelated request.
   addColumn(db, "projects", "brief", "TEXT");
+
+  const projectColumns = db.prepare("PRAGMA table_info(projects)").all() as { name: string }[];
+  if (!projectColumns.some((column) => column.name === "owner_identity")) {
+    db.exec("ALTER TABLE projects ADD COLUMN owner_identity TEXT");
+    // The owner explicitly assigned all pre-privacy models to this account.
+    db.prepare("UPDATE projects SET owner_identity = ?").run("karl@wehden.com");
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_identity, updated_at);
+    CREATE TRIGGER IF NOT EXISTS projects_require_owner BEFORE INSERT ON projects
+      WHEN NEW.owner_identity IS NULL OR length(trim(NEW.owner_identity)) = 0
+      BEGIN SELECT RAISE(ABORT, 'project owner is required'); END;
+    CREATE TRIGGER IF NOT EXISTS projects_keep_owner BEFORE UPDATE OF owner_identity ON projects
+      WHEN NEW.owner_identity IS NOT OLD.owner_identity
+      BEGIN SELECT RAISE(ABORT, 'project owner is immutable'); END;
+  `);
 
   // Projects made before the Claude CLI provider was removed still say 'claude'.
   // Nothing serves that value any more, so requests would fall through to the
@@ -104,6 +124,8 @@ function migrate(db: Database.Database) {
     error TEXT
   )`);
 
+  addColumn(db, "design_runs", "provider_diagnostics", "TEXT");
+
   // Pre-upgrade projects have no brief, which disables "try another method" for
   // them permanently. Their thread IS their brief: the first user message names
   // the object and each later one refined it — folded in the same way a live
@@ -128,6 +150,22 @@ function migrate(db: Database.Database) {
       }
     })();
   }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS build_tasks (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      body TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'queued',
+      result TEXT,
+      error TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_build_tasks_active ON build_tasks(project_id)
+      WHERE status IN ('queued', 'running');
+  `);
 
   // Where the geometry came from. TRELLIS generations carry an empty scad_code
   // (the column is NOT NULL from the original schema), so `source` — not the
@@ -195,6 +233,7 @@ if (process.env.NODE_ENV !== "production") {
 
 export type ProjectRow = {
   id: string;
+  owner_identity: string;
   name: string;
   model: ModelChoice;
   model_policy: string;
@@ -218,6 +257,10 @@ export type GenerationSource = "openscad" | "trellis";
 export type BuildMethod = "parametric" | "generated-image" | "uploaded-image";
 
 export type GenerationRow = {
+  engineering_review: string | null;
+  operation_report: string | null;
+  parent_generation_id: string | null;
+  raw_available: number;
   model_attribution: string | null;
   id: string;
   project_id: string;

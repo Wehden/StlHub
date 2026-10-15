@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Turn an idea or an image into a 3D-printable model with STL.Hub.">
+  <title>STL.Hub</title>
+  <style>
+    :root { color-scheme: dark; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #101114; color: #f5f5f5; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100svh; display: flex; flex-direction: column; }
+    header, main { width: min(1080px, 100%); margin: 0 auto; padding: 28px 32px; }
+    header { font-size: 19px; font-weight: 650; letter-spacing: -.6px; }
+    .dot { color: #ad9cff; }
+    main { flex: 1; display: grid; grid-template-columns: 1.15fr 1fr; align-items: center; gap: 64px; padding-top: 56px; padding-bottom: 72px; }
+    .eyebrow { color: #ad9cff; font-size: 12px; font-weight: 650; letter-spacing: 2px; text-transform: uppercase; }
+    h1 { max-width: 560px; margin: 20px 0; font-size: clamp(42px, 6vw, 66px); line-height: 1.06; letter-spacing: -2.8px; font-weight: 600; }
+    .intro { max-width: 460px; color: #b7b7c2; font-size: 18px; line-height: 1.7; }
+    .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
+    a { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 12px 18px; border: 1px solid #4b465f; border-radius: 8px; color: #eeeafc; text-decoration: none; font-size: 14px; font-weight: 600; }
+    a.primary { background: #bdadff; color: #171121; border-color: #bdadff; }
+    a:hover { border-color: #ddd2ff; background: #26222f; }
+    a.primary:hover { background: #d0c3ff; }
+    a:focus-visible { outline: 3px solid #e4dcff; outline-offset: 5px; }
+    .note { margin-top: 20px; color: #9998a6; font-size: 13px; line-height: 1.6; }
+    .object { aspect-ratio: 1; display: grid; place-items: center; border: 1px solid #303039; border-radius: 28px; background: radial-gradient(ellipse at 55% 35%, #302842, #19191f 68%); }
+    svg { width: 90%; height: auto; }
+    @media (max-width: 760px) { header, main { padding-left: 24px; padding-right: 24px; } main { grid-template-columns: 1fr; gap: 40px; padding-top: 28px; padding-bottom: 48px; } h1 { letter-spacing: -1.8px; } .object { max-width: 350px; width: 100%; justify-self: center; } }
+    @media (prefers-reduced-motion: no-preference) { a { transition: background .15s, border-color .15s; } }
+  </style>
+</head>
+<body>
+  <header>STL<span class="dot">.</span>Hub</header>
+  <main>
+    <section aria-labelledby="welcome-title">
+      <p class="eyebrow">From idea to print</p>
+      <h1 id="welcome-title">Make something<br>you can hold.</h1>
+      <p class="intro">Describe a part or start with an image. Build a 3D model, refine it in conversation, and download an STL ready for your slicer.</p>
+      <nav class="actions" aria-label="Get started">
+        <a class="primary" href="/app">Sign in with Google</a>
+        <a href="/onboarding">Request access</a>
+      </nav>
+      <p class="note">New here? Request access with your Google account.<br>An operator will review your request.</p>
+    </section>
+    <div class="object" aria-hidden="true">
+      <svg viewBox="0 0 400 400" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M55 293 200 377 345 293 200 209Z" stroke="#494052"/>
+        <path d="M91 314 236 230M127 335 272 251M164 356 309 272M91 272 236 356M127 251 272 335M164 230 309 314" stroke="#302b3a"/>
+        <path d="M97 138 200 78 303 138 303 257 200 317 97 257Z" fill="#252035" stroke="#d1bdff" stroke-width="2"/>
+        <path d="M97 138 200 198 303 138 200 78Z" fill="#b9a0ed"/>
+        <path d="M200 198V317L303 257V138Z" fill="#584373"/>
+        <path d="M97 138 200 198V317L97 257Z" fill="#7c5e9e"/>
+        <path d="M200 112 250 141 200 170 150 141Z" fill="#19161f" stroke="#e1d2fa" stroke-width="2"/>
+        <path d="M200 112V149L218 160M200 149 182 160" stroke="#79608f" stroke-width="2"/>
+        <path d="M97 162 200 222 303 162M97 186 200 246 303 186M97 210 200 270 303 210M97 234 200 294 303 234" stroke="#d6bbfb" stroke-opacity=".24"/>
+        <path d="M97 138 200 198 303 138M200 198V317" stroke="#e1ccff" stroke-width="2"/>
+      </svg>
+    </div>
+  </main>
+  <script>
+    (async () => {
+      try {
+        const session = await fetch('/api/auth/session', {
+          credentials: 'same-origin', redirect: 'manual', cache: 'no-store'
+        });
+        if (session.status === 204) window.location.replace('/app');
+      } catch {}
+    })();
+  </script>
+</body>
+</html>

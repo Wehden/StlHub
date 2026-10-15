@@ -1,0 +1,144 @@
+import { randomUUID } from "node:crypto";
+import { db } from "./db";
+import { getOwnedProject } from "./queries";
+import { authenticationRequired, privateJson, requestIdentity } from "./identity";
+import { isModelChoice } from "./modelChoices";
+import { safeFailure } from "./providerErrors";
+
+export type BuildTask = {
+  id: string; project_id: string; kind: "generate" | "chat" | "image" | "review";
+  status: "queued" | "running" | "done" | "error";
+  error: string | null; result: string | null; created_at: number; updated_at: number;
+};
+type StoredTask = BuildTask & { body: string };
+const LEASE_MS = 10 * 60_000;
+
+export function listBuildTasks(projectId: string): BuildTask[] {
+  return db.prepare("SELECT id, project_id, kind, status, error, result, created_at, updated_at FROM build_tasks WHERE project_id = ? ORDER BY created_at DESC LIMIT 20").all(projectId) as BuildTask[];
+}
+
+export function expireBuildTasks(now = Date.now()) {
+  db.prepare("UPDATE build_tasks SET body = '', status = 'error', error = ?, updated_at = ? WHERE status = 'running' AND updated_at < ?")
+    .run("The server stopped while processing this request. Check existing versions before retrying; no automatic retry was made.", now, now - LEASE_MS);
+}
+
+export function claimBuildTask(): StoredTask | undefined {
+  return db.transaction(() => {
+    expireBuildTasks();
+    // Bound expensive work across server processes sharing this database.
+    const task = db.prepare("SELECT * FROM build_tasks WHERE status = 'queued' AND NOT EXISTS (SELECT 1 FROM build_tasks WHERE status = 'running') ORDER BY created_at LIMIT 1").get() as StoredTask | undefined;
+    if (task) db.prepare("UPDATE build_tasks SET status = 'running', updated_at = ? WHERE id = ?").run(Date.now(), task.id);
+    return task;
+  }).immediate();
+}
+
+export async function runBuildTask() {
+  const task = claimBuildTask();
+  if (!task) return;
+  const heartbeat = setInterval(() => {
+    db.prepare("UPDATE build_tasks SET updated_at = ? WHERE id = ? AND status = 'running'").run(Date.now(), task.id);
+  }, 15_000);
+  heartbeat.unref();
+  try {
+    const project = db.prepare("SELECT owner_identity FROM projects WHERE id = ?").get(task.project_id) as { owner_identity: string } | undefined;
+    if (!project) return;
+    // These headers never leave the process. Reuse the existing ownership checks
+    // and generation logic with the immutable owner of the queued project.
+    let payload: BodyInit = task.body;
+    const headers: Record<string, string> = { "X-Laminarauth-Identity": project.owner_identity,
+      "X-Laminarauth-Identity-Kind": "email", "X-Laminarauth-Route": "stlhub-main" };
+    if (task.kind === "image") {
+      const stored = JSON.parse(task.body);
+      const form = new FormData();
+      form.append("image", new Blob([Buffer.from(stored.image, "base64")], { type: stored.type }), stored.name);
+      form.append("mode", stored.mode);
+      form.append("message", stored.message);
+      form.append("model", stored.model);
+      payload = form;
+    } else headers["Content-Type"] = "application/json";
+    const request = new Request("http://localhost/background-build", {
+      method: "POST",
+      headers,
+      body: payload,
+    });
+    const context = { params: Promise.resolve({ id: task.project_id }) };
+    const response = task.kind === "generate"
+      ? await (await import("./generateTask")).executeGenerate(request, context)
+      : task.kind === "review" ? await (await import("./engineeringReviewTask")).executeReview(request, context)
+      : task.kind === "image" ? await (await import("./imageTask")).executeImage(request, context)
+      : await (await import("./chatTask")).executeChat(request, context);
+    const result = await response.json();
+    const error = response.ok ? null : safeFailure(new Error(result.error || `Build failed (HTTP ${response.status}).`));
+    if (error) result.error = error;
+    db.prepare("UPDATE build_tasks SET body = '', status = ?, result = ?, error = ?, updated_at = ? WHERE id = ? AND status = 'running'")
+      .run(response.ok ? "done" : "error", JSON.stringify(result), error, Date.now(), task.id);
+    if (error) console.error(JSON.stringify({ event: "build_failed", taskId: task.id, projectId: task.project_id, error }));
+  } catch (error) {
+    const message = safeFailure(error);
+    db.prepare("UPDATE build_tasks SET body = '', status = 'error', error = ?, updated_at = ? WHERE id = ? AND status = 'running'")
+      .run(message, Date.now(), task.id);
+    console.error(JSON.stringify({ event: "build_failed", taskId: task.id, error: message }));
+  } finally {
+    clearInterval(heartbeat);
+  }
+}
+
+declare global { var __stlhubBuildWorker: ReturnType<typeof setInterval> | undefined; }
+export function ensureBuildWorker() {
+  if (globalThis.__stlhubBuildWorker) return;
+  const tick = () => { void runBuildTask().catch(error => console.error("Build queue:", safeFailure(error))); };
+  globalThis.__stlhubBuildWorker = setInterval(tick, 1000);
+  globalThis.__stlhubBuildWorker.unref();
+}
+
+export async function enqueueBuildRequest(request: Request, projectId: string, kind: BuildTask["kind"]) {
+  const identity = requestIdentity(request);
+  if (!identity) return authenticationRequired();
+  const project = getOwnedProject(projectId, identity);
+  if (!project) return privateJson({ error: "Project not found" }, { status: 404 });
+  let body;
+  if (kind === "image") {
+    const form = await request.formData().catch(() => null);
+    const file = form?.get("image");
+    if (!(file instanceof File) || !file.size) return privateJson({ error: "An image file is required." }, { status: 400 });
+    const max = Number(process.env.MAX_UPLOAD_BYTES ?? 16 * 1024 * 1024);
+    if (file.size > max) return privateJson({ error: "Image exceeds the upload size limit." }, { status: 413 });
+    body = { image: Buffer.from(await file.arrayBuffer()).toString("base64"), type: file.type, name: file.name,
+      mode: typeof form?.get("mode") === "string" ? form.get("mode") : "auto",
+      message: typeof form?.get("message") === "string" ? form.get("message") : "" };
+  } else body = await request.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) return privateJson({ error: "A JSON object is required." }, { status: 400 });
+  if (kind === "chat" && (typeof body.message !== "string" || !body.message.trim()))
+    return privateJson({ error: "message is required" }, { status: 400 });
+  if (kind === "generate") {
+    if (body.model !== undefined && !isModelChoice(body.model)) return privateJson({ error: "model is not a known choice" }, { status: 400 });
+    if (body.method !== undefined && !["auto", "parametric", "generated-image"].includes(body.method))
+      return privateJson({ error: "Unknown build method; image uploads use the upload control." }, { status: 400 });
+    if (!(typeof body.message === "string" && body.message.trim()) && !project.brief)
+      return privateJson({ error: "Describe what you want first." }, { status: 400 });
+  }
+  if (kind === "review") {
+    const generation = typeof body.generationId === "string" ? db.prepare("SELECT id FROM generations WHERE id = ? AND project_id = ? AND has_stl = 1").get(body.generationId, projectId) : null;
+    if (!generation) return privateJson({ error: "Printable version not found." }, { status: 404 });
+    body = { generationId: body.generationId, brief: project.brief ?? "" };
+  }
+  // A retry while work is outstanding returns the same task rather than charging
+  // twice. The per-project unique index enforces this across simultaneous requests.
+  if (kind !== "review") {
+    if (kind !== "generate") body.model = project.model;
+    else body.model ??= project.model;
+  }
+  const task = db.transaction(() => {
+    const active = db.prepare("SELECT * FROM build_tasks WHERE project_id = ? AND status IN ('queued','running')").get(projectId) as StoredTask | undefined;
+    if (active) return active.kind === kind && active.body === JSON.stringify(body) ? active : null;
+    const id = randomUUID(), now = Date.now();
+    db.prepare("INSERT INTO build_tasks(id, project_id, kind, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(id, projectId, kind, JSON.stringify(body), now, now);
+    return db.prepare("SELECT * FROM build_tasks WHERE id = ?").get(id) as StoredTask;
+  }).immediate();
+  if (!task) return privateJson({ error: "A build is already queued or running for this model. Wait for it to finish before submitting another." }, { status: 409 });
+  ensureBuildWorker();
+  const { body: _body, ...publicTask } = task;
+  void _body;
+  return privateJson({ task: publicTask }, { status: 202 });
+}

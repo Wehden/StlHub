@@ -1,32 +1,37 @@
-import { NextResponse } from "next/server";
+import { listBuildTasks } from "@/lib/buildTasks";
+import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
 import fs from "node:fs";
+import { originalPath, editDirectory } from "@/lib/storage";
 import {
   deleteProject,
   getGenerations,
   getMessages,
-  getProject,
+  getOwnedProject,
   listJobs,
   renameProject,
   setProjectModel,
 } from "@/lib/queries";
-import { referencePath, scadPath, stlPath, thumbnailPath } from "@/lib/storage";
+import { referencePath, scadPath, stlPath, thumbnailPath, previewPath } from "@/lib/storage";
 import { isModelChoice } from "@/lib/modelChoices";
 import { modelAvailability } from "@/lib/design";
 import { IMAGE_MODELS, buildMethods, defaultImageModel } from "@/lib/methods";
 
 export const runtime = "nodejs";
 
-export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const identity = requestIdentity(request);
+  if (!identity) return authenticationRequired();
   const { id } = await params;
-  const project = getProject(id);
+  const project = getOwnedProject(id, identity);
   if (!project) {
-    return NextResponse.json({ error: "Project not found" }, { status: 404 });
+    return privateJson({ error: "Project not found" }, { status: 404 });
   }
-  return NextResponse.json({
+  return privateJson({
     project,
     messages: getMessages(id),
     generations: getGenerations(id),
     jobs: listJobs(id),
+    tasks: listBuildTasks(id),
     models: await modelAvailability(),
     methods: buildMethods(),
     imageModels: IMAGE_MODELS,
@@ -35,26 +40,28 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
 }
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const identity = requestIdentity(request);
+  if (!identity) return authenticationRequired();
   const { id } = await params;
-  const project = getProject(id);
+  const project = getOwnedProject(id, identity);
   if (!project) {
-    return NextResponse.json({ error: "Project not found" }, { status: 404 });
+    return privateJson({ error: "Project not found" }, { status: 404 });
   }
   const body = await request.json().catch(() => ({}));
 
   const hasName = typeof body?.name === "string";
   const hasModel = body?.model !== undefined;
   if (!hasName && !hasModel) {
-    return NextResponse.json({ error: "name or model is required" }, { status: 400 });
+    return privateJson({ error: "name or model is required" }, { status: 400 });
   }
   if (hasModel && !isModelChoice(body.model)) {
-    return NextResponse.json({ error: "model is not a known choice" }, { status: 400 });
+    return privateJson({ error: "model is not a known choice" }, { status: 400 });
   }
 
   if (hasName) {
     const name = String(body.name).trim();
     if (!name) {
-      return NextResponse.json({ error: "name cannot be empty" }, { status: 400 });
+      return privateJson({ error: "name cannot be empty" }, { status: 400 });
     }
     renameProject(id, name);
   }
@@ -63,17 +70,19 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     setProjectModel(id, body.model);
   }
 
-  return NextResponse.json({ project: getProject(id) });
+  return privateJson({ project: getOwnedProject(id, identity) });
 }
 
-export async function DELETE(_request: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const identity = requestIdentity(request);
+  if (!identity) return authenticationRequired();
   const { id } = await params;
-  const project = getProject(id);
+  const project = getOwnedProject(id, identity);
   if (!project) {
-    return NextResponse.json({ error: "Project not found" }, { status: 404 });
+    return privateJson({ error: "Project not found" }, { status: 404 });
   }
   for (const gen of getGenerations(id)) {
-    for (const file of [scadPath(gen.id), stlPath(gen.id), thumbnailPath(gen.id)]) {
+    for (const file of [scadPath(gen.id), stlPath(gen.id), thumbnailPath(gen.id), previewPath(gen.id), originalPath(gen.id)]) {
       fs.rm(file, { force: true }, () => {});
     }
   }
@@ -82,6 +91,7 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
   for (const job of listJobs(id)) {
     fs.rm(referencePath(job.id), { force: true }, () => {});
   }
+  fs.rmSync(editDirectory(id), { recursive: true, force: true });
   deleteProject(id);
-  return NextResponse.json({ ok: true });
+  return privateJson({ ok: true });
 }
