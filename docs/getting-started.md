@@ -2,6 +2,8 @@
 
 Welcome! STL Hub turns a description, photo, or sketch into a 3D model you can inspect and download as an STL file.
 
+The in-app [learning journey](https://stl.wehden.com/getting-started) provides a guided brief builder and checkpoints for inspecting, refining, and exporting your model. It requires the same approved sign-in as your workspace. This route becomes available when the learning-journey change is deployed.
+
 ## Open your workspace
 
 Open [STL Hub](https://stl.wehden.com/app) and sign in with the Google account associated with your approval. The [welcome page](https://stl.wehden.com/) is public; your workspace requires approved access. If you still see an access denial, check which account you used and contact the operator who approved you.

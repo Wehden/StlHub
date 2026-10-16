@@ -28,7 +28,7 @@ review · Gemini 4 Argon** can suggest checks, but it is a paid AI review, not a
 printability or function guarantee. It sends your brief, measurements, and rendered
 views to the review provider.
 
-For help with the build options, open **What can this do?** in your workspace.
+After the learning-journey release is deployed, include: “Follow the guided getting-started journey at https://stl.wehden.com/getting-started.” Until then, link to **What can this do?** in the workspace.
 If you can't get in, check your signed-in account and contact the operator who
 approved your access.
 
@@ -43,13 +43,12 @@ Have fun with your first model!
 | Full getting-started source | https://github.com/Wehden/StlHub/blob/main/docs/getting-started.md | Intended main-branch source link after this documentation change is merged. Not published on main at handoff. The GitHub repository is private; app approval does not grant repository access. Do not use as the recipient's help link. |
 | Existing engineering-review technical documentation | https://github.com/Wehden/StlHub/blob/main/docs/engineering-review.md | Exists in the private repository; requires repository access. Operator/developer reference, not a general recipient link. |
 
-There is currently no published user-guide route at `stl.wehden.com/docs/getting-started`.
-An anonymous redirect on that path only demonstrates the access gate, not that a
-document exists behind it. The app source has no such page, and the public welcome
-backend serves only exact `/`. Until a guide is deliberately published, include
-the first-session sequence in the email and link to the protected workspace's
-built-in help. The full guide in `docs/getting-started.md` can also be incorporated
-into the welcome packet by its owner. Do not promise a public documentation URL.
+The learning-journey change adds `https://stl.wehden.com/getting-started` behind
+the existing approved-user sign-in. It is the intended canonical user-guide link
+once deployed. No public auth exception is needed. Verify the deployed route
+before adding it to outgoing packets; this branch alone does not publish it.
+The guide source remains in `docs/getting-started.md`, and the interactive page
+is implemented in `src/app/getting-started/page.tsx`.
 
 ## Verification and scope
 
@@ -68,4 +67,4 @@ into the welcome packet by its owner. Do not promise a public documentation URL.
 - `docs/onboarding.md` and `docs/privacy.md` are operator implementation documents
   with historical candidate/release instructions, not recipient getting-started guides.
 - No authentication, grants, routes, deployments, mail, or onboarding endpoints changed.
-  Publishing a hosted guide remains separate work; this handoff does not authorize it.
+  The learning-journey page is prepared for the normal PR and CD release process.

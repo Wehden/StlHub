@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { GUIDED_DRAFT_KEY, parseGuidedDraft } from "@/lib/guidedStart";
 import { ModelSelector } from "@/components/ModelSelector";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -64,6 +66,7 @@ export default function HomePage() {
   const [file, setFile] = useState<File | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [guidedDraftLoaded, setGuidedDraftLoaded] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [query, setQuery] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -109,7 +112,21 @@ export default function HomePage() {
     const version = ++fetchVersion.current;
     fetchAll()
       .then((d) => {
-        if (!cancelled && version === fetchVersion.current) apply(d);
+        if (!cancelled && version === fetchVersion.current) {
+          apply(d);
+          if (new URLSearchParams(window.location.search).get("guided") === "1") {
+            try {
+              const draft = parseGuidedDraft(sessionStorage.getItem(GUIDED_DRAFT_KEY));
+              if (draft) {
+                setMethod(draft.method);
+                setPrompt(draft.prompt);
+                setGuidedDraftLoaded(true);
+              }
+              sessionStorage.removeItem(GUIDED_DRAFT_KEY);
+              window.history.replaceState(window.history.state, "", "/app");
+            } catch { /* Storage restrictions do not prevent using the workspace. */ }
+          }
+        }
       })
       .catch((error) => {
         if (!cancelled && version === fetchVersion.current) {
@@ -269,6 +286,10 @@ export default function HomePage() {
               Pick how it should be built, describe the part, and it becomes an STL.
             </p>
 
+            <div className="mt-5 rounded-xl border border-border bg-surface p-4 text-sm">
+              {guidedDraftLoaded ? <p role="status">Your guided draft is ready. Review the method{method === "uploaded-image" ? ", attach your image," : " and model"} below, then select <strong>Design it</strong>. Nothing has been generated yet.</p> : <p>New here? <Link href="/getting-started" className="text-accent underline">Start with guidance</Link> to choose an approach and prepare your first brief.</p>}
+            </div>
+
             {/* ── Step 1: method (primary choice) ──────────────────────────── */}
             <div className="mt-6">
               <p className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
@@ -340,6 +361,7 @@ export default function HomePage() {
                     }
                   }}
                   rows={3}
+                  aria-label="Describe your model"
                   placeholder={
                     active?.needsUpload
                       ? "Optional: anything to add about the image…"

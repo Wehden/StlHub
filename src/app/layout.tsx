@@ -30,12 +30,16 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <Link href="/app" className="text-sm font-semibold tracking-tight hover:text-accent">
               STL.Hub
             </Link>
+            <div className="flex flex-wrap items-center gap-4">
+            <Link href="/getting-started" className="text-sm text-neutral-300 hover:text-accent">Getting started</Link>
+            <Link href="/app" className="text-sm text-neutral-300 hover:text-accent">Expert workspace</Link>
             <a
               href="/cdn-cgi/access/logout"
               className="rounded border border-border px-3 py-1.5 text-sm text-neutral-300 hover:border-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             >
               Log out
             </a>
+            </div>
           </nav>
         </header>
         {children}
