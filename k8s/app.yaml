@@ -81,11 +81,11 @@ spec:
               value: http://ollama-qwen-pool.ollama.svc:11434/v1
             - name: OLLAMA_MODEL
               value: qwen3.5:9b-q4_K_M
-            # Dedicated vision services: GPU first, CPU fallback.
+            # Dedicated GPU vision only; the CPU fallback is retired.
             - name: VLM_MODEL
               value: qwen3.5:27b-q4_K_M
             - name: VLM_ENDPOINTS
-              value: http://ollama-eisbox.ollama.svc:11434,http://ollama-eisbox-cpu.ollama.svc:11434
+              value: http://ollama-eisbox.ollama.svc:11434
             - name: MESH_SERVICE_URL
               value: http://stlhub-mesh.stlhub.svc.cluster.local:8000
             - name: OPENROUTER_MODEL

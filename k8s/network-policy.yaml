@@ -72,7 +72,7 @@ spec:
         - ipBlock: {cidr: 10.43.93.63/32}
       ports:
         - {protocol: TCP, port: 8000}
-    # Dedicated GPU and CPU vision services; no LAN host/port dependency.
+    # Dedicated GPU vision service; no LAN host/port dependency.
     - to:
         - namespaceSelector:
             matchLabels:
@@ -81,9 +81,8 @@ spec:
             matchExpressions:
               - key: localk8s.io/ollama-pool
                 operator: In
-                values: [eisbox, eisbox-cpu]
+                values: [eisbox]
         - ipBlock: {cidr: 10.43.71.151/32}
-        - ipBlock: {cidr: 10.43.164.125/32}
       ports:
         - {protocol: TCP, port: 11434}
     # OpenAI, OpenRouter and provider-returned image URLs use public HTTPS.
