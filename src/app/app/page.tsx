@@ -105,15 +105,12 @@ export default function HomePage() {
     []
   );
 
-  // setState happens only inside the callback — react-hooks/set-state-in-effect
-  // rejects calling a state-setting function directly from an effect body.
+  // Draft transfer is independent of network refreshes and their version counter.
+  // Deferring lets Strict Mode cancel its first mount before consuming storage.
   useEffect(() => {
     let cancelled = false;
-    const version = ++fetchVersion.current;
-    fetchAll()
-      .then((d) => {
-        if (!cancelled && version === fetchVersion.current) {
-          apply(d);
+    queueMicrotask(() => {
+      if (cancelled) return;
           if (new URLSearchParams(window.location.search).get("guided") === "1") {
             try {
               const draft = parseGuidedDraft(sessionStorage.getItem(GUIDED_DRAFT_KEY));
@@ -126,6 +123,20 @@ export default function HomePage() {
               window.history.replaceState(window.history.state, "", "/app");
             } catch { /* Storage restrictions do not prevent using the workspace. */ }
           }
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  // setState happens only inside the callback — react-hooks/set-state-in-effect
+  // rejects calling a state-setting function directly from an effect body.
+  useEffect(() => {
+    let cancelled = false;
+    const version = ++fetchVersion.current;
+    fetchAll()
+      .then((d) => {
+        if (!cancelled && version === fetchVersion.current) {
+          apply(d);
+
         }
       })
       .catch((error) => {
