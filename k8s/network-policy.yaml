@@ -54,16 +54,15 @@ spec:
       ports:
         - {protocol: TCP, port: 3000}
   egress:
-    # Text model: ollama-laminarflow. Match its sole current endpoint pod.
+    # Text pool: permit each member through the shared pool label.
     - to:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: ollama
           podSelector:
             matchLabels:
-              app.kubernetes.io/name: ollama
-              localk8s.io/ollama-pool: laminarflow
-        - ipBlock: {cidr: 10.43.157.120/32}
+              localk8s.io/ollama-pool-group: qwen
+        - ipBlock: {cidr: 10.43.177.34/32}
       ports:
         - {protocol: TCP, port: 11434}
     - to:
@@ -73,14 +72,20 @@ spec:
         - ipBlock: {cidr: 10.43.93.63/32}
       ports:
         - {protocol: TCP, port: 8000}
-    # VLM_ENDPOINTS resolves inside the app pod to eisbox and laminarflow.
+    # Dedicated GPU and CPU vision services; no LAN host/port dependency.
     - to:
-        - ipBlock: {cidr: 192.168.1.198/32}
-        - ipBlock: {cidr: 192.168.1.205/32}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ollama
+          podSelector:
+            matchExpressions:
+              - key: localk8s.io/ollama-pool
+                operator: In
+                values: [eisbox, eisbox-cpu]
+        - ipBlock: {cidr: 10.43.71.151/32}
+        - ipBlock: {cidr: 10.43.164.125/32}
       ports:
         - {protocol: TCP, port: 11434}
-        - {protocol: TCP, port: 11435}
-        - {protocol: TCP, port: 11436}
     # OpenAI, OpenRouter and provider-returned image URLs use public HTTPS.
     - to:
         - ipBlock:

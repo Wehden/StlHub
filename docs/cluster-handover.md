@@ -5,7 +5,7 @@ For whoever operates the laminarflow cluster. This states what the workload
 DNS, certificates, admission, scheduling order — is yours. Nothing here is a
 procedure you are expected to follow.
 
-Prepared 2026-09-17. Manifests referenced are in `k8s/` in this repo.
+Prepared 2026-09-17; model endpoints updated 2026-10-15. Manifests referenced are in `k8s/` in this repo.
 
 ## Live deployment status
 
@@ -130,31 +130,38 @@ pod holds no volume and can be moved freely.
 | Service consumed | Address the workload uses | If unavailable |
 |---|---|---|
 | qwen text pool | `ollama-qwen-pool.ollama.svc:11434` (keyless) | Design chat fails with a 502; app stays up |
-| Vision (GPU) | `eisbox.localdomain:11434` | Falls through to the next endpoint |
-| Vision (CPU fallbacks) | `eisbox.localdomain:11435`, `laminarflow.localdomain:11436` | Inspection features silently skipped; renders unaffected |
+| Vision (GPU) | `ollama-eisbox.ollama.svc:11434` | Falls through to the next endpoint |
+| Vision (CPU fallback) | `ollama-eisbox-cpu.ollama.svc:11434` | Inspection features silently skipped; renders unaffected |
 | TRELLIS | `trellis2.trellis2.svc:7860` | Image-to-3D jobs fail; parametric path unaffected |
 | Container registry | `laminarflow:30500` | Image pulls fail if a node has no cached copy (`imagePullPolicy: IfNotPresent`) |
-| **Outbound HTTPS to `openrouter.ai`** | from the `stlhub` pod only | Design falls back to the cluster qwen pool; reference-image generation unavailable |
+| **Outbound HTTPS to `openrouter.ai`** | from the `stlhub` pod only | OpenRouter-backed requests fail; reference-image generation unavailable |
 
-The outbound dependency is worth calling out because it is the only thing this
-workload needs from outside the LAN. As of 2026-09-17 it is used for two things:
-frontier text generation (small requests) and **reference-image generation**
-(responses carry a base64 PNG, so they are megabytes rather than kilobytes). Both
-are per-user-action, not polled. If egress is restricted, the app degrades to
-cluster-only rather than failing — the design path falls back to `qwen2.5:7b`
-automatically and the image path reports itself unavailable.
+Local text calls use `qwen3.5:9b-q4_K_M` through the text pool. Vision calls use
+`qwen3.5:27b-q4_K_M` through the dedicated GPU service, then the CPU service.
+The three current text-pool members were checked for the selected model on
+2026-10-15. From the app pod, both vision services returned HTTP 200 and structured
+image descriptions; the GPU took about 2 seconds and the CPU about 42 seconds.
 
-Two dependencies worth knowing about because they are easy to break from outside
-this workload:
+OpenRouter provides frontier text, reference-image generation, and Argon review.
+The app also supports direct OpenAI calls. These require outbound HTTPS and their
+configured credentials. A provider failure does not automatically switch the
+request to the local model; users can explicitly select the cluster text model.
 
-- **Vision resolves `.localdomain` names**, which works because cluster DNS
-  forwards to the LAN resolver. Verified from inside a pod on 2026-09-17: all
-  three vision endpoints returned 200. If that forwarding changes, vision stops
-  and renders keep working.
-- **Vision must not be pointed at the qwen pool.** Measured 2026-09-17: 8
-  `model not found`, because one pool member carries only `qwen2.5:7b`. The
-  endpoint list above exists for that reason and is set via the `VLM_ENDPOINTS`
-  env var, not in code.
+Two routing dependencies matter:
+
+- **Vision uses Kubernetes service DNS.** It no longer depends on `.localdomain`
+  forwarding or LAN vision ports. The app NetworkPolicy must allow port 11434
+  to the `ollama` namespace's `localk8s.io/ollama-pool` labels `eisbox` and
+  `eisbox-cpu`, plus the service IP rules recorded in the manifest.
+- **Keep text and vision destinations separate.** Text uses pool members labelled
+  `localk8s.io/ollama-pool-group=qwen`; the larger vision model belongs on the
+  dedicated GPU/CPU services. `VLM_ENDPOINTS` configures that ordered failover
+  list, and the code defaults match it.
+
+The opt-in CI integration lane checks the text route and both vision routes for
+model availability. It runs from a CI worker, so it does not verify the app's
+NetworkPolicy or every text-pool member. After changing routing or policy, also
+verify requests from the app pod.
 
 All vision features are best-effort by design: a vision endpoint being down never
 fails a render, it only leaves inspection fields empty.

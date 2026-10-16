@@ -1,5 +1,23 @@
 # STL.Hub on the laminarflow cluster
 
+## Current local model routes (2026-10-15)
+
+STL Hub uses `qwen3.5:9b-q4_K_M` at `http://ollama-qwen-pool.ollama.svc:11434/v1`
+for local text calls. The model is installed on all three current pool members.
+Vision uses `qwen3.5:27b-q4_K_M` with ordered failover:
+`http://ollama-eisbox.ollama.svc:11434`, then `http://ollama-eisbox-cpu.ollama.svc:11434`.
+The network policy permits the pool label and the dedicated vision pod labels on port 11434.
+
+Outside the cluster, text gateways are `http://laminarflow:11435/v1`,
+`http://polecat:11435/v1`, or `https://ollama.wehden.com/v1`, with a bearer key.
+SigLIP is available at `http://siglip-embed-nodeport.ray.svc:8000/embed` but STL Hub
+currently has no SigLIP caller. Validation metrics at `https://ollama-prober.wehden.com/metrics`
+are bearer protected and are not a model inference endpoint.
+
+The September inventory below is historical; its model names, member counts,
+and LAN vision routes do not describe the current deployment.
+
+
 Verified live 2026-09-17 from `stepwise` (192.168.1.23), a LAN workstation with
 kubectl access — not a cluster node.
 

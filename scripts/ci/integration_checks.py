@@ -36,11 +36,11 @@ def models_on(base: str) -> list[str]:
 
 def main() -> int:
     text_base = os.environ.get(
-        "OLLAMA_BASE_URL", "http://ollama-laminarflow.ollama.svc.cluster.local:11434/v1"
+        "OLLAMA_BASE_URL", "http://ollama-qwen-pool.ollama.svc:11434/v1"
     )
-    text_model = os.environ.get("OLLAMA_MODEL", "gpt-oss:20B")
-    vlm_endpoints = os.environ.get("VLM_ENDPOINTS", "http://eisbox.localdomain:11434")
-    vlm_model = os.environ.get("VLM_MODEL", "qwen2.5vl:7b")
+    text_model = os.environ.get("OLLAMA_MODEL", "qwen3.5:9b-q4_K_M")
+    vlm_endpoints = os.environ.get("VLM_ENDPOINTS", "http://ollama-eisbox.ollama.svc:11434,http://ollama-eisbox-cpu.ollama.svc:11434")
+    vlm_model = os.environ.get("VLM_MODEL", "qwen3.5:27b-q4_K_M")
     mesh_url = os.environ.get(
         "MESH_SERVICE_URL", "http://stlhub-mesh.stlhub.svc.cluster.local:8000"
     )
@@ -52,9 +52,8 @@ def main() -> int:
         if not ok:
             failures.append(name)
 
-    # The text model must exist on the endpoint we actually point at. This is the
-    # check that catches pointing at the qwen pool with a model only one of its
-    # four members carries.
+    # Check the selected endpoint. One pool request samples one member; this
+    # does not certify model availability on every member or app-pod egress.
     try:
         served = models_on(text_base)
         check(f"text model {text_model}", text_model in served,

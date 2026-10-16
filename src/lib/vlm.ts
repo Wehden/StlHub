@@ -1,22 +1,9 @@
 import fs from "node:fs";
 
-/**
- * Vision-language calls against the laminarflow cluster.
- *
- * These deliberately do NOT go through the qwen pool. The pool round-robins over
- * four Ollama members and one of them (backdraft's RX 6600, ROCm,
- * OLLAMA_MAX_LOADED_MODELS=1) carries only qwen2.5:7b — measured 2026-09-17, one
- * request in eight came back `404 model 'qwen2.5vl:7b' not found`. Vision uses the
- * cluster's dedicated endpoint list instead: GPU first, then the two CPU
- * fallbacks that exist precisely so vision keeps serving when the GPU dies.
- *
- * See docs/cluster-integration.md.
- */
-
+/** Dedicated cluster vision services, GPU first and CPU fallback. */
 const DEFAULT_ENDPOINTS = [
-  "http://eisbox.localdomain:11434", // 32GB V100, qwen2.5vl:7b resident
-  "http://eisbox.localdomain:11435", // CPU fallback
-  "http://laminarflow.localdomain:11436", // CPU fallback
+  "http://ollama-eisbox.ollama.svc:11434",
+  "http://ollama-eisbox-cpu.ollama.svc:11434",
 ];
 
 function endpoints(): string[] {
@@ -29,7 +16,7 @@ function endpoints(): string[] {
   return list.length > 0 ? list : DEFAULT_ENDPOINTS;
 }
 
-const MODEL = process.env.VLM_MODEL ?? "qwen2.5vl:7b";
+const MODEL = process.env.VLM_MODEL ?? "qwen3.5:27b-q4_K_M";
 // The GPU endpoint answers a short prompt in well under a second warm, but the
 // CPU fallbacks are minutes-slow on a cold model file. Bounded per endpoint so a
 // hung GPU still leaves time to fail over.
