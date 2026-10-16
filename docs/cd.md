@@ -48,7 +48,7 @@ main commit. A failed main CI run never releases an older green commit instead.
 
 This initial CD updates images only. Manifest changes (RBAC, ingress, PVCs,
 secrets, resource settings, backup definitions) still require an operator to
-apply them deliberately. No paid inference requests are part of CD validation.
+apply them deliberately. No paid inference requests are part of the automatic deployment checks.
 
 The scoped service-account credential is stored only in the Kubernetes token
 Secret and the production GitHub environment, not Git, artifacts or logs. Rotate
@@ -63,3 +63,114 @@ stale commits, image provenance inputs, backup ordering/failure, rollout failure
 and publisher name collisions. The normal CI app checks run these tests.
 A registry-publishing canary uses CI's existing dispatcher permissions and does
 not change deployment images.
+
+## Workload-aware release protocol (candidate)
+
+The candidate requires protocol version 1 at `/api/internal/release`. This route
+uses a separate `RELEASE_CONTROL_TOKEN` (at least 32 characters), not a user's
+identity or Basic credential. App and mesh pods receive it from Kubernetes Secret
+`stlhub-release-control`, key `token`. It must never appear in logs or receipts.
+The controller Job mounts only this Secret and has no service-account token.
+
+Before backup or image replacement, CD verifies `/work` uses the named
+`stlhub-mesh-work` PVC and atomically closes public mutation admissions. Accepted
+background tasks can finish. CD waits for admissions, queued/running tasks,
+reconstructions, and uncollected mesh results to reach zero. Interrupted GPU work
+blocks the release until its previous session has been reconciled. A failed or
+unsupported control endpoint prevents promotion.
+
+After rollout, CD checks application health and the guide route while admissions
+remain closed, verifies the public welcome/authentication boundary, then reopens
+admissions. The receipt uses `ready`, with separate acceptance fields; it never
+claims a complete generated-model test. `availability.json` contains timestamped
+HTTP observations during the release. `STLHUB_ACCEPTANCE_COOKIE` is an optional,
+dedicated test account cookie stored as a GitHub environment secret; without it,
+`authenticatedTested` is false. Cookies, response bodies and login URLs are never
+written to artifacts. Session expiry fails the authenticated probe when configured.
+A fixed monitor User-Agent avoids treating a blocked default Python client as
+application downtime.
+
+Failures leave the drain closed and record the release identifier in the receipt.
+An operator must inspect partial rollouts and active work before reopening it;
+there is no lease that silently reopens admissions during a long rollout.
+
+### Controlled first installation
+
+Do not merge this candidate expecting the existing image-only CD to install its
+prerequisites. Main currently lacks the drain protocol and persistent mesh mount.
+The new CD intentionally refuses that state. Stage the candidate images and
+review this transition before merging/enabling its release:
+
+1. Create the release-control Secret without printing its value. Apply
+   `k8s/mesh-storage.yaml` and the two release-control NetworkPolicies. Preserve
+   live node placement and service addresses, which differ from bootstrap YAML.
+2. Use a temporary authenticated maintenance route to prevent new public mutation
+   requests. Allow already accepted work to finish. Verify app tasks/jobs and the
+   provider's active/pending state, then complete a database backup. A single
+   pending-queue length is insufficient. Preserve the original owl evidence.
+3. Patch the live mesh deployment's `work` volume to the PVC, add the Secret env
+   reference, and use the reviewed candidate digest. Patch the app's Secret env
+   reference and candidate digest. Preserve all unrelated runtime settings and
+   source annotations. Do not reapply stale bootstrap image or placement pins.
+4. Test the authenticated drain endpoint, persistence and artifact collection.
+   Install the welcome outage page and Traefik error middleware. Its backend
+   Service port is 80; the welcome container listens on 8080.
+5. Verify authenticated reads and the public sign-in boundary before removing the
+   temporary maintenance route. Enable normal CD only after this bootstrap proof.
+   Retain the backup and previous image digests. The additive app schema is not a
+   reason to erase or restore a user's database during rollback.
+
+This transition has not been applied by the implementation tests. The local-path
+PVC survives pod replacement on its bound node; it is not node-loss recovery or
+an off-node backup. Add its journal and uncollected artifacts to a tested backup
+policy before claiming either guarantee. Local-path's requested capacity is not
+an enforced per-directory quota; monitor disk availability.
+
+### Recovery operations
+
+- **Interrupted GPU session:** leave the queue held. Check the provider's active
+  session, including other applications. Only after confirming it stopped, call
+  the mesh `POST /jobs/{id}/reconcile` with the release token through an approved
+  operator connection. This enables an explicit owner retry of the saved image;
+  it does not automatically replay the interrupted operation. Existing queued
+  jobs may resume once the hold clears.
+- **Unfinished admission after an unexpected app exit:** inspect the
+  `release_admissions` table and correlate its timestamp with the stopped process
+  and tasks. These records intentionally do not expire. Clear only records proven
+  abandoned, then recheck the drain. Never clear them merely because they are old.
+- **Failed release:** use the exact `releaseId` from its receipt when calling the
+  app control endpoint with `draining:false`, after checking deployed versions and
+  work. A different release cannot take over the lock. A later workflow rerun has
+  a new identifier and therefore fails closed until the old release is resolved.
+- **Corrupt or unwritable journal:** preserve `/work`, stop new admissions, and
+  restore/reconcile from evidence. Do not delete the journal to make readiness
+  green. Uncollected completed results are retained until acknowledged; deleted
+  projects are explicitly abandoned and reaped after terminal completion.
+
+## Acceptance commands
+
+The ordinary CI workflow now includes `HTTP workflow / service replacement`.
+It builds the real Next app and tests it over HTTP with a deterministic mesh
+provider fixture. It replaces mesh and app processes, validates identical STL
+bytes and PNG previews, and checks owner isolation and persisted release drains.
+No provider credentials are supplied to that job.
+
+```sh
+python scripts/diagnostics/mesh_restart.py
+python scripts/diagnostics/workflow_lifecycle.py /tmp/stlhub-lifecycle-receipt
+```
+
+Use a Python environment with `mesh/requirements.txt` plus pytest/httpx installed;
+`workflow_lifecycle.py` also needs a built standalone app, OpenSCAD and Xvfb.
+An explicitly requested live reconstruction can use a saved reference against a
+local operator port-forward to TRELLIS:
+
+```sh
+python scripts/diagnostics/workflow_lifecycle.py /tmp/stlhub-live-receipt \
+  --live-reference /absolute/path/to/reference.png \
+  --trellis-url http://127.0.0.1:17860
+```
+
+That mode uses isolated app data, retains its mesh journal, and does not restart
+the live provider. It tests one reconstruction; it does not test image generation,
+Google login, or the production ingress. Keep those acceptance claims separate.

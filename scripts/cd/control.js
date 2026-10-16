@@ -1,0 +1,39 @@
+// Runs in a short-lived cluster Job. Never print credentials or response bodies.
+const action = process.env.RELEASE_ACTION;
+const releaseId = process.env.RELEASE_ID;
+const base = 'http://stlhub.stlhub.svc.cluster.local:3000';
+const headers = { authorization: `Bearer ${process.env.RELEASE_CONTROL_TOKEN}`, 'content-type': 'application/json' };
+async function control(body) {
+  const r = await fetch(`${base}/api/internal/release`, { headers, ...(body ? {method:'POST',body:JSON.stringify(body)} : {}), signal:AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(`Release protocol HTTP ${r.status}`);
+  const d = await r.json();
+  if (d.protocol !== 1) throw new Error('Unsupported release protocol');
+  return d;
+}
+(async () => {
+  if (action === 'drain') {
+    await control({releaseId,draining:true});
+    const deadline=Date.now()+35*60*1000;
+    while (Date.now()<deadline) {
+      const s=await control();
+      if (s.drain?.release_id !== releaseId) throw new Error('Drain ownership changed');
+      if (s.ready === true) { console.log(JSON.stringify({action,releaseId,ready:true})); return; }
+      await new Promise(r=>setTimeout(r,5000));
+    }
+    throw new Error('Drain timed out; admission stays closed for operator recovery');
+  }
+  if (action === 'resume') {
+    await control({releaseId,draining:false});
+    console.log(JSON.stringify({action,releaseId,resumed:true})); return;
+  }
+  if (action === 'verify') {
+    const state=await control();
+    if (!state.ready || state.drain?.release_id !== releaseId) throw new Error('Release is not drained and ready');
+    const h=await fetch(`${base}/api/health`,{signal:AbortSignal.timeout(15000)});
+    if (!h.ok || (await h.json()).status !== 'ok') throw new Error('Application health failed');
+    const p=await fetch(`${base}/getting-started`,{signal:AbortSignal.timeout(15000)});
+    if (!p.ok || !(await p.text()).includes('The journey from idea to print')) throw new Error('Getting-started route failed');
+    console.log(JSON.stringify({action,releaseId,readiness:true,guide:true,fullGenerationTested:false})); return;
+  }
+  throw new Error('Unknown release action');
+})().catch(e=>{console.error(e.message);process.exitCode=1;});

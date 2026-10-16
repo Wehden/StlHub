@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 spec = importlib.util.spec_from_file_location('release', Path(__file__).parents[1] / 'release.py')
 r = importlib.util.module_from_spec(spec); spec.loader.exec_module(r)
@@ -40,34 +40,42 @@ class ReleaseTests(unittest.TestCase):
             (root/'app.txt').write_text(r.REGISTRY+'/app:latest')
             with self.assertRaises(ValueError): r.read_images(root,SHA)
 
-    def exercise(self, *, stale=False, backup_failure=False, rollout_failure=False):
+    def exercise(self, *, stale=False, backup_failure=False, rollout_failure=False, drain_failure=False, verify_failure=False):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); self.fixture(root); calls=[]
             def kube(*args, **kwargs):
                 calls.append(args)
                 if args[:2]==('get','deployment'):
                     comp=next(k for k,v in r.COMPONENTS.items() if v==args[2])
-                    return json.dumps({'spec':{'template':{'spec':{'containers':[{'name':comp,'image':'old@sha256:123'}]}}}})
+                    return json.dumps({'spec':{'template':{'spec':{'containers':[{'name':comp,'image':'old@sha256:123'}], 'volumes':[{'name':'work','persistentVolumeClaim':{'claimName':'stlhub-mesh-work'}}]}}}})
                 if args[:2]==('get','cronjob'): return json.dumps({'spec':{'jobTemplate':{'spec':{'template':{'spec':{}}}}}})
                 if args[0]=='wait' and backup_failure: raise RuntimeError('backup failed')
                 if args[0]=='rollout' and rollout_failure: raise RuntimeError('rollout failed')
                 return ''
+            def control(action, release_id, image):
+                calls.append(('control', action))
+                if action == 'drain' and drain_failure: raise RuntimeError('drain failed')
+                if action == 'verify' and verify_failure: raise RuntimeError('acceptance failed')
+                return 'control-' + action
+            observer = MagicMock()
+            observer.finish.return_value = {'finalRoutesOk': True}
+            observer.thread.is_alive.return_value = False
             checks = [True,not stale]
-            with patch.object(r,'current',side_effect=checks), patch.object(r,'kubectl',side_effect=kube), patch.dict(os.environ,{'GITHUB_RUN_ID':'42','GITHUB_RUN_ATTEMPT':'1'}):
-                if backup_failure or rollout_failure:
+            with patch.object(r,'Observer',return_value=observer), patch.object(r,'current',side_effect=checks), patch.object(r,'kubectl',side_effect=kube), patch.object(r,'release_control',side_effect=control), patch.dict(os.environ,{'GITHUB_RUN_ID':'42','GITHUB_RUN_ATTEMPT':'1'}):
+                if backup_failure or rollout_failure or drain_failure or verify_failure:
                     with self.assertRaises(RuntimeError): r.promote(SHA,root,root/'receipt.json')
                 else: r.promote(SHA,root,root/'receipt.json')
             return calls,json.loads((root/'receipt.json').read_text())
 
     def test_backup_completes_before_promotion_and_receipt_retains_previous_images(self):
         calls,receipt=self.exercise()
-        self.assertEqual(receipt['status'],'healthy')
+        self.assertEqual(receipt['status'],'ready')
         self.assertEqual(receipt['deployed'],['mesh','app','welcome'])
         self.assertLess(next(i for i,c in enumerate(calls) if c[0]=='wait'),next(i for i,c in enumerate(calls) if c[0]=='patch'))
         self.assertEqual(len(receipt['previous']),3)
 
     def test_failed_backup_or_newer_main_prevents_any_patch(self):
-        for args in [{'backup_failure':True},{'stale':True}]:
+        for args in [{'backup_failure':True},{'stale':True},{'drain_failure':True}]:
             calls,receipt=self.exercise(**args)
             self.assertFalse(any(c[0]=='patch' for c in calls))
             self.assertIn(receipt['status'],['failed','superseded'])
@@ -76,6 +84,18 @@ class ReleaseTests(unittest.TestCase):
         calls,receipt=self.exercise(rollout_failure=True)
         self.assertEqual(receipt['status'],'failed')
         self.assertEqual(len([c for c in calls if c[0]=='patch']),1)
+
+    def test_drain_precedes_backup_and_acceptance_precedes_resume(self):
+        calls, receipt = self.exercise()
+        self.assertLess(calls.index(('control', 'drain')), next(i for i,c in enumerate(calls) if c[0]=='create'))
+        self.assertLess(calls.index(('control', 'verify')), calls.index(('control', 'resume')))
+        self.assertFalse(receipt['acceptance']['fullGenerationTested'])
+
+    def test_failed_acceptance_leaves_admission_closed_for_reconciliation(self):
+        calls, receipt = self.exercise(verify_failure=True)
+        self.assertNotIn(('control', 'resume'), calls)
+        self.assertEqual(receipt['status'], 'failed')
+        self.assertEqual(receipt['drainRecovery']['releaseId'], '42-1')
 
     def test_publication_name_collision_never_deletes_existing_pod(self):
         with patch.object(r,'current',return_value=True), patch.object(r,'run',side_effect=RuntimeError('AlreadyExists')) as run, patch.dict(os.environ,{'GITHUB_RUN_ID':'42','GITHUB_RUN_ATTEMPT':'1'}), tempfile.TemporaryDirectory() as tmp:

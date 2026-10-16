@@ -1,3 +1,5 @@
+import { abandonRemoteJob, MeshTerminalError } from "@/lib/mesh";
+import { withAuthenticatedAdmission } from "@/lib/releaseControl";
 import { listBuildTasks } from "@/lib/buildTasks";
 import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
 import fs from "node:fs";
@@ -39,7 +41,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
-export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
+async function admittedPATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const identity = requestIdentity(request);
   if (!identity) return authenticationRequired();
   const { id } = await params;
@@ -73,13 +75,20 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   return privateJson({ project: getOwnedProject(id, identity) });
 }
 
-export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
+async function admittedDELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const identity = requestIdentity(request);
   if (!identity) return authenticationRequired();
   const { id } = await params;
   const project = getOwnedProject(id, identity);
   if (!project) {
     return privateJson({ error: "Project not found" }, { status: 404 });
+  }
+  for (const job of listJobs(id)) {
+    if (!job.remote_job_id) continue;
+    try { await abandonRemoteJob(job.remote_job_id); }
+    catch (error) {
+      if (!(error instanceof MeshTerminalError)) return privateJson({ error: "Cannot stop this project's mesh work yet. Please retry deletion shortly." }, { status: 503 });
+    }
   }
   for (const gen of getGenerations(id)) {
     for (const file of [scadPath(gen.id), stlPath(gen.id), thumbnailPath(gen.id), previewPath(gen.id), originalPath(gen.id)]) {
@@ -94,4 +103,12 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
   fs.rmSync(editDirectory(id), { recursive: true, force: true });
   deleteProject(id);
   return privateJson({ ok: true });
+}
+
+export async function PATCH(...args: Parameters<typeof admittedPATCH>) {
+  return withAuthenticatedAdmission(args[0], (await args[1].params).id, () => admittedPATCH(...args));
+}
+
+export async function DELETE(...args: Parameters<typeof admittedDELETE>) {
+  return withAuthenticatedAdmission(args[0], (await args[1].params).id, () => admittedDELETE(...args));
 }

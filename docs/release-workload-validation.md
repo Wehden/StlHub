@@ -1,6 +1,7 @@
 # Release workload validation plan
 
-Status: investigation and acceptance plan, 2026-10-16. No production changes made
+Status: implementation on review branch, 2026-10-16. See `docs/cd.md` for the
+controlled first installation and recovery procedure. No production changes made
 as part of this investigation. Baseline: main `405c4d253d7041e3517396f56f9a0d26e1ec0a54`.
 
 ## Evidence and limits
@@ -36,8 +37,8 @@ Run with the mesh dependencies installed:
 python scripts/diagnostics/mesh_restart.py
 ```
 
-Exit 1 means the accepted job disappeared. This deliberately fails on the
-baseline; it must not be described as a passing recovery test. It establishes
+Exit 1 means the accepted job disappeared. This fails on the
+baseline and passes with the candidate journal recovery. It establishes
 registry loss on process replacement even with retained files. Kubernetes pod
 replacement also discards the current `/work` emptyDir.
 

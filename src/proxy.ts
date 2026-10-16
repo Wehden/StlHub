@@ -40,6 +40,6 @@ export const config = {
     //    for callers who are not logged in.
     //  - build assets and the favicon: nothing in them is private, and the login
     //    prompt must not be what blocks a stylesheet.
-    "/((?!api/health$|_next/static|_next/image|favicon.ico).*)",
+    "/((?!api/health$|api/internal/release$|_next/static|_next/image|favicon.ico).*)",
   ],
 };

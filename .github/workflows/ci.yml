@@ -176,3 +176,39 @@ jobs:
         run: bash scripts/ci/app-checks.sh
       - name: Mesh — conditioning ladder regression tests
         run: bash scripts/ci/mesh-checks.sh
+
+  lifecycle:
+    name: HTTP workflow / service replacement
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Install isolated acceptance dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openscad xvfb
+          npm ci
+          python -m venv /tmp/stlhub-lifecycle
+          /tmp/stlhub-lifecycle/bin/pip install -r mesh/requirements.txt pytest httpx
+      - name: Build candidate
+        env:
+          STORAGE_ROOT: /tmp/stlhub-lifecycle-build
+        run: npm run build
+      - name: Exercise HTTP workflow across service replacement
+        run: /tmp/stlhub-lifecycle/bin/python scripts/diagnostics/workflow_lifecycle.py /tmp/stlhub-lifecycle-receipt
+      - name: Preserve acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: workflow-lifecycle-${{ github.run_id }}
+          path: /tmp/stlhub-lifecycle-receipt
+          if-no-files-found: warn

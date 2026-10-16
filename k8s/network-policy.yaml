@@ -130,3 +130,40 @@ spec:
         - ipBlock: {cidr: 10.43.183.7/32}
       ports:
         - {protocol: TCP, port: 7860}
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: stlhub-release-control
+  namespace: stlhub
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: stlhub-release-control
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: stlhub
+      ports:
+        - {protocol: TCP, port: 3000}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: stlhub-release-admission
+  namespace: stlhub
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: stlhub
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: stlhub-release-control
+      ports:
+        - {protocol: TCP, port: 3000}

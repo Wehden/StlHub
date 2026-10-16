@@ -21,6 +21,7 @@ def main():
 from pathlib import Path
 from app import jobs
 jobs.WORK_ROOT=Path(os.environ["DIAGNOSTIC_WORK"])
+jobs.ensure_worker=lambda:None
 '''
         def process(code):
             result = subprocess.run([sys.executable, "-c", common + code], env=env,

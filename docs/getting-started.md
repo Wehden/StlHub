@@ -12,7 +12,7 @@ Open [STL Hub](https://stl.wehden.com/app) and sign in with the Google account a
 
 ## Make your first model
 
-1. Under **How to build it**, keep **Image → 3D (default)** for a sculptural or organic model. It generates a reference image and reconstructs a mesh. For a dimensioned geometric part, explicitly select **Parametric** to generate an editable OpenSCAD design. **Your image → 3D** starts from a photo or sketch you upload.
+1. Under **How to build it**, keep **Generated image → 3D (default)** for a sculptural or organic model. It generates a reference image and reconstructs a mesh. For a dimensioned geometric part, explicitly select **Parametric** to generate an editable OpenSCAD design. **Your image → 3D** starts from a photo or sketch you upload.
 2. Describe one simple object and its important features. For a first image-based build, try: “A small seated owl figurine, folded wings, rounded body, one connected piece, with a flat base.” For a parametric example, try: “A solid spacer, 30 mm outer diameter, 6 mm center hole, 5 mm thick.” Check any requested dimensions in the result before printing.
 3. Select **Design it**. Generation can take minutes, especially while the shared reconstruction GPU is busy. Once the page reports the request is queued or running, you can leave and return. Repeated submissions can create additional work.
 4. Inspect the model in the project viewer. Select version thumbnails to compare saved results. The selected version is the target for chat edits, mesh tools, engineering review, and download.

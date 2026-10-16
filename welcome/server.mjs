@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
+const unavailable = fs.readFileSync(path.join(import.meta.dirname, 'unavailable.html'));
 const html = fs.readFileSync(path.join(import.meta.dirname, 'index.html'));
 const script = html.toString().match(/<script>([\s\S]*?)<\/script>/)[1];
 const scriptHash = createHash('sha256').update(script).digest('base64');
@@ -17,6 +18,11 @@ const headers = {
 
 export function createWelcomeServer() {
   return http.createServer({ requestTimeout: 10000, headersTimeout: 10000 }, (req, res) => {
+    if (req.url === '/unavailable' && ['GET', 'HEAD'].includes(req.method)) {
+      res.writeHead(503, { ...headers, 'Cache-Control': 'private, no-store', 'Retry-After': '30' });
+      res.end(req.method === 'HEAD' ? undefined : unavailable);
+      return;
+    }
     // Compare the raw target: encoded slashes and dot segments are not roots.
     if (req.url.split('?')[0] !== '/') {
       res.writeHead(404, { ...headers, 'Content-Type': 'text/plain; charset=utf-8' });

@@ -31,6 +31,7 @@ export type RemoteJobStatus = {
   progress: number;
   error: string | null;
   report: MeshReport | null;
+  retry_safe?: boolean;
 };
 
 /** What the conditioning ladder did, surfaced to the user rather than hidden. */
@@ -94,9 +95,11 @@ export type TrellisOptions = {
 export async function submitTrellisJob(
   image: Uint8Array,
   filename: string,
-  options: TrellisOptions = {}
+  options: TrellisOptions = {},
+  requestId?: string
 ): Promise<{ job_id: string }> {
   const form = new FormData();
+  if (requestId) form.append("request_id", requestId);
   form.append("image", new Blob([image as BlobPart]), filename);
   if (options.seed !== undefined) form.append("seed", String(options.seed));
   if (options.resolution) form.append("resolution", options.resolution);
@@ -164,4 +167,15 @@ export async function operateMesh(bytes: Buffer, filename: string, operation: st
     throw new Error(typeof body.detail === "string" ? body.detail : `Mesh service returned ${response.status}`);
   }
   return response.json();
+}
+
+export async function acknowledgeRemoteJob(id: string) {
+  return request<{ ok: boolean }>(`/jobs/${encodeURIComponent(id)}/ack`, { method: "POST" });
+}
+export async function meshActivity() {
+  return request<{ active: number; uncollected: number; recovery_held: boolean }>("/activity");
+}
+
+export async function abandonRemoteJob(id: string) {
+  return request<{ ok: boolean }>(`/jobs/${encodeURIComponent(id)}`, { method: "DELETE" });
 }

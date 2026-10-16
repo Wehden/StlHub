@@ -74,6 +74,11 @@ spec:
             - name: http
               containerPort: 3000
           env:
+            - name: RELEASE_CONTROL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: stlhub-release-control
+                  key: token
             - name: STORAGE_ROOT
               value: /data
             # Shared text pool; the selected model is installed on every member.

@@ -17,7 +17,7 @@ export function enableWal(db: Database.Database, timeoutMs = 5000) {
       } catch (error) {
         const remaining = deadline - performance.now();
         if (!(error instanceof Error) || !("code" in error) ||
-            error.code !== "SQLITE_BUSY" || remaining <= 0) throw error;
+            !(["SQLITE_BUSY", "SQLITE_BUSY_RECOVERY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_BUSY_TIMEOUT"].includes(String(error.code))) || remaining <= 0) throw error;
         // This runs only at synchronous connection startup, never per request.
         Atomics.wait(sleeper, 0, 0, Math.min(25, remaining));
       }

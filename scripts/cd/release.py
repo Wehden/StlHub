@@ -8,7 +8,12 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
+
+# Importable both as a CLI and by path-loaded unit tests.
+sys.path.insert(0, str(Path(__file__).parent))
+from observe import Observer
 
 REPOSITORY = 'Wehden/StlHub'
 COMPONENTS = {'app': 'stlhub', 'mesh': 'stlhub-mesh', 'welcome': 'stlhub-welcome'}
@@ -65,19 +70,55 @@ def read_images(directory, sha):
     return result
 
 
+def release_control(action, release_id, image):
+    # Runs in-cluster with only the release token. No production pod exec or
+    # service-account token is available inside this Job.
+    name = 'stlhub-control-' + release_id + '-' + action
+    script = (Path(__file__).parent / 'control.js').read_text()
+    manifest = {'apiVersion': 'batch/v1', 'kind': 'Job',
+        'metadata': {'name': name, 'namespace': 'stlhub'},
+        'spec': {'ttlSecondsAfterFinished': 604800, 'activeDeadlineSeconds': 2200, 'backoffLimit': 0,
+            'template': {'metadata': {'labels': {'app.kubernetes.io/name': 'stlhub-release-control'}},
+                'spec': {'restartPolicy': 'Never', 'automountServiceAccountToken': False,
+                    'securityContext': {'runAsNonRoot': True, 'runAsUser': 10001},
+                    'containers': [{'name': 'control', 'image': image, 'command': ['node', '-e', script],
+                        'env': [{'name': 'RELEASE_ID', 'value': release_id}, {'name': 'RELEASE_ACTION', 'value': action},
+                            {'name': 'RELEASE_CONTROL_TOKEN', 'valueFrom': {'secretKeyRef': {'name': 'stlhub-release-control', 'key': 'token'}}}],
+                        'securityContext': {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True, 'capabilities': {'drop': ['ALL']}},
+                        'resources': {'requests': {'cpu': '50m', 'memory': '64Mi'}, 'limits': {'cpu': '500m', 'memory': '256Mi'}}}]}}}}
+    kubectl('create', '-f', '-', data=json.dumps(manifest))
+    deadline = time.monotonic() + 2250
+    while time.monotonic() < deadline:
+        state = json.loads(kubectl('get', 'job', name, '-o', 'json')).get('status', {})
+        if state.get('succeeded', 0) > 0:
+            return name
+        if any(c.get('type') == 'Failed' and c.get('status') == 'True' for c in state.get('conditions', [])):
+            raise RuntimeError('Release control job failed: ' + name)
+        time.sleep(3)
+    raise RuntimeError('Release control job timed out: ' + name)
+
+
 def promote(sha, directory, receipt_file):
     images = read_images(directory, sha)
     receipt = {'sha': sha, 'status': 'starting', 'images': images, 'previous': {}, 'deployed': []}
     def record():
         receipt_file.write_text(json.dumps(receipt, indent=2) + '\n')
     record()
+    release_id = os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']
+    observer = Observer(receipt_file.parent / 'availability.json')
+    observer.start()
     try:
         if not current(sha):
             receipt['status'] = 'superseded'; return
         for component, deployment in COMPONENTS.items():
             existing = json.loads(kubectl('get', 'deployment', deployment, '-o', 'json'))
-            containers = existing['spec']['template']['spec']['containers']
+            pod = existing['spec']['template']['spec']
+            if component == 'mesh' and not any(v.get('name') == 'work' and v.get('persistentVolumeClaim', {}).get('claimName') == 'stlhub-mesh-work' for v in pod.get('volumes', [])):
+                raise RuntimeError('Durable mesh storage is not installed; follow the controlled bootstrap procedure')
+            containers = pod['containers']
             receipt['previous'][component] = next(c['image'] for c in containers if c['name'] == component)
+        record()
+        receipt['drainJob'] = release_control('drain', release_id, images['app'])
         record()
         cron = json.loads(kubectl('get', 'cronjob', 'stlhub-backup', '-o', 'json'))
         backup_name = 'stlhub-release-' + os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']
@@ -88,6 +129,7 @@ def promote(sha, directory, receipt_file):
         kubectl('wait', '--for=condition=complete', 'job/' + backup_name, '--timeout=1250s', timeout=1270)
         # A newer merge during the build or backup makes this release stale.
         if not current(sha):
+            release_control('resume', release_id, images['app'])
             receipt['status'] = 'superseded'; return
         # Mesh first so the app sees its matching backend on startup.
         for component in ['mesh', 'app', 'welcome']:
@@ -97,12 +139,22 @@ def promote(sha, directory, receipt_file):
             kubectl('patch', 'deployment', deployment, '--type=strategic', '-p', json.dumps(patch))
             kubectl('rollout', 'status', 'deployment/' + deployment, '--timeout=300s', timeout=320)
             receipt['deployed'].append(component); record()
-        receipt['status'] = 'healthy'
+        receipt['verificationJob'] = release_control('verify', release_id, images['app'])
+        receipt['acceptance'] = {'readiness': True, 'guide': True, 'fullGenerationTested': False}
+        receipt['availability'] = observer.finish()
+        if not receipt['availability']['finalRoutesOk']:
+            raise RuntimeError('Public route acceptance failed; inspect availability receipt')
+        receipt['resumeJob'] = release_control('resume', release_id, images['app'])
+        receipt['status'] = 'ready'
+        receipt['drainRecovery'] = None
     except Exception:
         receipt['status'] = 'failed'
+        receipt['drainRecovery'] = {'releaseId': release_id, 'instruction': 'Inspect jobs and deployed versions; explicitly resume this release after reconciliation.'}
         # Do not restore an old database or image automatically across unknown migrations.
         raise
     finally:
+        if observer.thread.is_alive():
+            receipt['availability'] = observer.finish()
         record()
 
 

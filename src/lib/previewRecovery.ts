@@ -1,3 +1,4 @@
+import { trackAcceptedWork, trackOptionalWork } from "./releaseControl";
 import fs from "node:fs";
 import { thumbnailPath } from "./storage";
 import { db, type GenerationRow } from "./db";
@@ -15,7 +16,7 @@ function enqueueEnrichment(task: EnrichmentTask) {
   enrichmentQueue.push(task);
   if (enriching) return;
   enriching = true;
-  void (async () => {
+  void trackAcceptedWork(async () => {
     try {
       while (enrichmentQueue.length) {
         const { generationId, intent } = enrichmentQueue.shift()!;
@@ -31,7 +32,7 @@ function enqueueEnrichment(task: EnrichmentTask) {
     } finally {
       enriching = false;
     }
-  })();
+  });
 }
 
 /** Recover one missing preview at a time, without touching saved geometry. */
@@ -44,7 +45,7 @@ export function recoverMissingPreview() {
   if (!generation) return;
   recovering = true;
   retryAfter.set(generation.id, Date.now() + 10 * 60_000);
-  void (async () => {
+  void trackOptionalWork(async () => {
     let enrichment: EnrichmentTask | undefined;
     try {
       if (!await renderStlThumbnail(generation.id)) return;
@@ -68,5 +69,5 @@ export function recoverMissingPreview() {
       recovering = false;
       if (enrichment) enqueueEnrichment(enrichment);
     }
-  })();
+  }).finally(() => { recovering = false; });
 }

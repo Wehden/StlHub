@@ -1,3 +1,4 @@
+import { trackAcceptedWork } from "./releaseControl";
 import fs from "node:fs";
 import path from "node:path";
 import { originalPath, RAW_DIR } from "./storage";
@@ -7,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { REFERENCE_DIR, referencePath, stlPath } from "./storage";
 import { renderStlThumbnail } from "./openscad";
 import {
+  acknowledgeRemoteJob,
   MeshTerminalError,
   fetchJobStl,
   getRemoteJob,
@@ -84,8 +86,9 @@ export async function startTrellisJob(
     console.warn(`[trellis] could not store reference for job ${job.id}: ${String(err)}`);
   }
 
+  updateJob(job.id, { remote_job_id: job.id });
   try {
-    const { job_id } = await submitTrellisJob(image, filename, options.trellis ?? {});
+    const { job_id } = await submitTrellisJob(image, filename, options.trellis ?? {}, job.id);
     // Queued, not running: the service runs one job at a time and this one may
     // be behind others. `advance` flips it when the service reports it started.
     updateJob(job.id, {
@@ -95,8 +98,9 @@ export async function startTrellisJob(
       progress: 0,
     });
   } catch (err) {
-    failJob(job.id, err instanceof Error ? err.message : "Failed to submit the TRELLIS job.");
-    return getJob(job.id)!;
+    // The provider may have accepted the deterministic ID before a response was lost.
+    updateJob(job.id, { stage: "confirming reconstruction submission" });
+    console.warn(`[trellis] submission response unavailable for ${job.id}: ${String(err)}`);
   }
 
   ensureWatcher();
@@ -152,7 +156,7 @@ async function tick(): Promise<void> {
     if (active.length === 0) return;
     for (const job of active) {
       try {
-        await advance(job);
+        await trackAcceptedWork(() => advance(job));
         // A poll that succeeds ends any failure streak.
         if (job.poll_failing_since !== null) updateJob(job.id, { poll_failing_since: null });
       } catch (err) {
@@ -160,6 +164,10 @@ async function tick(): Promise<void> {
 
         // The service answered and the job is gone for good.
         if (err instanceof MeshTerminalError) {
+          if (job.remote_job_id === job.id && job.started_at === null && Date.now() - job.created_at < POLL_FAILURE_GRACE_MS) {
+            updateJob(job.id, { stage: "confirming reconstruction submission" });
+            continue;
+          }
           failJob(job.id, message);
           continue;
         }
@@ -259,18 +267,19 @@ async function advance(job: JobRow): Promise<void> {
   });
 
   addMessage(job.project_id, "assistant", describeOutcome(report));
+  await acknowledgeRemoteJob(job.remote_job_id);
   touchProject(job.project_id);
 
   // Mesh evaluation. A reconstruction has no source script to inspect, so the
   // render is the only evidence of whether it is what was asked for — and the
   // prompt is the only record of intent. Runs off the request path because
   // nothing is waiting on it.
-  void (async () => {
+  void trackAcceptedWork(async () => {
     if (job.prompt) {
       await reviewGeneration(generationId, job.prompt);
     }
     enrichInBackground(generationId);
-  })();
+  });
 }
 
 /** The conditioning result, in the chat, in plain language. */

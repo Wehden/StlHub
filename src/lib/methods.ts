@@ -26,7 +26,7 @@ export function buildMethods(): MethodInfo[] {
   return [
     {
       value: "auto",
-      label: "Image → 3D (default)",
+      label: "Generated image → 3D (default)",
       tagline: "Generate a reference image, then reconstruct it in 3D",
       output: "A generated reference image reconstructed as a mesh",
       speed: "Minutes — queued on one shared GPU",

@@ -34,8 +34,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app/ ./app/
 
 # /work holds one directory per job: the reference image, the GLB, the STL.
-# An emptyDir is right for it — everything in it is reconstructable and the
-# service reaps finished jobs itself.
+# Mount a persistent volume: accepted inputs, the journal and uncollected
+# outputs must survive pod replacement. Collected results are reaped later.
 RUN groupadd -g 10001 app \
     && useradd -u 10001 -g app -m -s /usr/sbin/nologin app \
     && mkdir -p /work \

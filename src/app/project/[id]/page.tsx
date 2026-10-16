@@ -1,4 +1,5 @@
 "use client";
+import { JobTiming } from "@/components/JobTiming";
 
 import type { BuildTask } from "@/lib/buildTasks";
 import { readApiResponse, requestFailure } from "@/lib/clientResponse";
@@ -855,7 +856,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                     <p className="font-medium text-neutral-300">
                       {job.reference_source === "generated"
                         ? "Generated image → 3D"
-                        : "Image → 3D"}{" "}
+                        : "Your image → 3D"}{" "}
                       ({job.status})
                     </p>
                     {job.reference_model && (
@@ -883,6 +884,16 @@ function ProjectWorkspace({ id }: { id: string }) {
                         />
                       </div>
                     )}
+                    <JobTiming job={job} />
+                    {job.status === "error" && <button type="button" className="mt-2 rounded border border-border px-3 py-2" onClick={async () => {
+                      setError(null);
+                      try {
+                        const response = await fetch(`/api/jobs/${job.id}/retry`, { method: "POST" });
+                        const result = await response.json();
+                        if (!response.ok) throw new Error(result.error || "Retry unavailable");
+                        await load();
+                      } catch (error) { setError(requestFailure(error)); }
+                    }}>Retry saved reference</button>}
                     {job.error && <p className="mt-1 text-red-400">{job.error}</p>}
                     {report?.refused && (
                       <p className="mt-1 text-amber-400">Ladder refused: {report.refused}</p>

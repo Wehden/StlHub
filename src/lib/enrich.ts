@@ -1,3 +1,4 @@
+import { trackAcceptedWork } from "./releaseControl";
 import fs from "node:fs";
 import { thumbnailPath } from "./storage";
 import { setGenerationCaption, setGenerationPrintability, setGenerationReview } from "./queries";
@@ -100,7 +101,7 @@ export async function reviewWithinBudget(
   budgetMs: number = REVIEW_BUDGET_MS
 ): Promise<{ pending: boolean }> {
   // reviewGeneration never rejects — it logs and returns null.
-  const work = reviewGeneration(generationId, userRequest);
+  const work = trackAcceptedWork(() => reviewGeneration(generationId, userRequest));
   void work.then(() => enrichInBackground(generationId));
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -123,8 +124,8 @@ export async function reviewWithinBudget(
  * endpoints are a small shared pool and the GPU one holds a single 15GB model.
  */
 export function enrichInBackground(generationId: string): void {
-  void (async () => {
+  void trackAcceptedWork(async () => {
     await captionGeneration(generationId);
     await critiqueGeneration(generationId);
-  })();
+  });
 }
