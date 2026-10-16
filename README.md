@@ -8,6 +8,8 @@ it into a mesh STL. Select **Parametric** explicitly to have a text model write
 an [OpenSCAD](https://openscad.org/) script that the app compiles into an STL.
 Every model has its own conversation and saved versions.
 
+New users: see the [getting-started guide](docs/getting-started.md). Operators preparing welcome messages can use the [welcome packet content](docs/welcome-packet-content.md).
+
 Vision models inspect the render and critique printability. Image reconstruction
 does not establish exact dimensions or mechanical function.
 
