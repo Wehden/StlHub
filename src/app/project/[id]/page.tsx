@@ -1,5 +1,5 @@
 "use client";
-import { JobTiming } from "@/components/JobTiming";
+import { JobTiming, RequestTiming } from "@/components/JobTiming";
 
 import type { BuildTask } from "@/lib/buildTasks";
 import { readApiResponse, requestFailure } from "@/lib/clientResponse";
@@ -902,7 +902,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                 );
               })}
 
-            {busy && <div className="text-xs text-neutral-500">{working ? "Request queued or running. You can leave this page and return." : "Submitting…"}</div>}
+            {busy && <div className="text-xs text-neutral-500">{working ? "Request queued or running. You can leave this page and return." : "Submitting…"}{tasks[0] && <RequestTiming createdAt={tasks[0].created_at} updatedAt={tasks[0].updated_at} />}</div>}
             {!working && tasks[0]?.status === "error" && (
               <p role="alert" className="text-sm text-red-400">{tasks[0].error}</p>
             )}

@@ -125,3 +125,17 @@ else: refused=False
 print(json.dumps({"same":a.job_id==b.job_id,"queued":jobs.queue_depth(),"refused":refused}))
 ''')
     assert result=={'same':True,'queued':1,'refused':True}
+
+
+def test_interrupted_conditioning_does_not_hold_a_finished_gpu_session(tmp_path):
+    before=child(tmp_path, '''
+j=jobs.submit(b"reference","ref.png")
+j.status="running";j.remote_finished=True
+jobs._persist(j)
+print(json.dumps({"id":j.job_id}))
+''')
+    result=child(tmp_path, f'''
+jobs.recover()
+print(json.dumps({{"held":jobs.recovery_held(),"retry_safe":jobs.get({before['id']!r}).as_dict()['retry_safe']}}))
+''')
+    assert result=={'held':False,'retry_safe':True}

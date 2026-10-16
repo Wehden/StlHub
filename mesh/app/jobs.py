@@ -138,8 +138,9 @@ def recover() -> None:
             if not job.image_path.is_file():
                 raise ValueError("Missing accepted job input: " + str(journal))
             if job.status == "running":
-                job.status, job.stage = "error", "interrupted"
-                job.error = "Reconstruction interrupted by a service restart. Your reference is saved. Retry is held until the previous GPU session is confirmed stopped."
+                job.status = "error"
+                job.stage = "failed" if job.remote_finished else "interrupted"
+                job.error = ("Mesh conditioning interrupted by a service restart. Your reference is saved and can be retried." if job.remote_finished else "Reconstruction interrupted by a service restart. Your reference is saved. Retry is held until the previous GPU session is confirmed stopped.")
                 job.finished_at = time.time()
                 _persist(job)
             if job.status == "done" and not job.stl_path.is_file():

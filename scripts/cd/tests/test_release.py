@@ -80,6 +80,11 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse(any(c[0]=='patch' for c in calls))
             self.assertIn(receipt['status'],['failed','superseded'])
 
+    def test_failure_before_promotion_reopens_only_the_unchanged_deployment(self):
+        calls, receipt = self.exercise(backup_failure=True)
+        self.assertIn(('control', 'resume'), calls)
+        self.assertIsNone(receipt['drainRecovery'])
+
     def test_failed_rollout_stops_without_automatic_database_or_image_rollback(self):
         calls,receipt=self.exercise(rollout_failure=True)
         self.assertEqual(receipt['status'],'failed')

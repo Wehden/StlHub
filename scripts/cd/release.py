@@ -107,6 +107,8 @@ def promote(sha, directory, receipt_file):
     release_id = os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']
     observer = Observer(receipt_file.parent / 'availability.json')
     observer.start()
+    drain_requested = False
+    promotion_started = False
     try:
         if not current(sha):
             receipt['status'] = 'superseded'; return
@@ -118,6 +120,7 @@ def promote(sha, directory, receipt_file):
             containers = pod['containers']
             receipt['previous'][component] = next(c['image'] for c in containers if c['name'] == component)
         record()
+        drain_requested = True
         receipt['drainJob'] = release_control('drain', release_id, images['app'])
         record()
         cron = json.loads(kubectl('get', 'cronjob', 'stlhub-backup', '-o', 'json'))
@@ -136,6 +139,7 @@ def promote(sha, directory, receipt_file):
             deployment = COMPONENTS[component]
             patch = {'spec': {'template': {'metadata': {'annotations': {'stlhub.wehden.com/source-sha': sha}},
                 'spec': {'containers': [{'name': component, 'image': images[component]}]}}}}
+            promotion_started = True
             kubectl('patch', 'deployment', deployment, '--type=strategic', '-p', json.dumps(patch))
             kubectl('rollout', 'status', 'deployment/' + deployment, '--timeout=300s', timeout=320)
             receipt['deployed'].append(component); record()
@@ -150,6 +154,20 @@ def promote(sha, directory, receipt_file):
     except Exception:
         receipt['status'] = 'failed'
         receipt['drainRecovery'] = {'releaseId': release_id, 'instruction': 'Inspect jobs and deployed versions; explicitly resume this release after reconciliation.'}
+        # If no promotion was attempted, a failed drain/backup need not leave users
+        # blocked. Reopen only after proving every deployment is still unchanged.
+        if drain_requested and not promotion_started:
+            try:
+                for component, deployment in COMPONENTS.items():
+                    existing = json.loads(kubectl('get', 'deployment', deployment, '-o', 'json'))
+                    image = next(c['image'] for c in existing['spec']['template']['spec']['containers'] if c['name'] == component)
+                    if image != receipt['previous'][component]:
+                        raise RuntimeError('Deployment changed outside this release')
+                receipt['resumeJob'] = release_control('resume', release_id, images['app'])
+                receipt['drainRecovery'] = None
+            except Exception:
+                pass  # Preserve the original release failure and explicit recovery instruction.
+
         # Do not restore an old database or image automatically across unknown migrations.
         raise
     finally:

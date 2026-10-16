@@ -23,7 +23,8 @@ async function control(body) {
     throw new Error('Drain timed out; admission stays closed for operator recovery');
   }
   if (action === 'resume') {
-    await control({releaseId,draining:false});
+    const state=await control({releaseId,draining:false});
+    if (state.drain !== null) throw new Error('Admissions did not reopen');
     console.log(JSON.stringify({action,releaseId,resumed:true})); return;
   }
   if (action === 'verify') {

@@ -46,6 +46,7 @@ export function setReleaseDrain(id: string, draining: boolean) {
 }
 
 export function releaseActivity() {
+  return db.transaction(() => {
   const count = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
   return {
     protocol: 1,
@@ -54,6 +55,7 @@ export function releaseActivity() {
     tasks: count("SELECT COUNT(*) AS n FROM build_tasks WHERE status IN ('queued','running')"),
     jobs: count("SELECT COUNT(*) AS n FROM jobs WHERE status IN ('queued','running')"),
   };
+  }).deferred();
 }
 
 // Background work accepted by an existing task may finish during a drain.

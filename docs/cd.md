@@ -90,8 +90,10 @@ written to artifacts. Session expiry fails the authenticated probe when configur
 A fixed monitor User-Agent avoids treating a blocked default Python client as
 application downtime.
 
-Failures leave the drain closed and record the release identifier in the receipt.
-An operator must inspect partial rollouts and active work before reopening it;
+Before any promotion attempt, a failure reopens admissions only after verifying
+all deployment images remain unchanged. Partial or uncertain rollouts leave the
+drain closed and record the release identifier. An operator must inspect those
+rollouts and active work before reopening it;
 there is no lease that silently reopens admissions during a long rollout.
 
 ### Controlled first installation
@@ -102,7 +104,7 @@ The new CD intentionally refuses that state. Stage the candidate images and
 review this transition before merging/enabling its release:
 
 1. Create the release-control Secret without printing its value. Apply
-   `k8s/mesh-storage.yaml` and the two release-control NetworkPolicies. Preserve
+   `k8s/mesh-storage.yaml` and `k8s/release-control-network-policy.yaml`. Preserve
    live node placement and service addresses, which differ from bootstrap YAML.
 2. Use a temporary authenticated maintenance route to prevent new public mutation
    requests. Allow already accepted work to finish. Verify app tasks/jobs and the

@@ -4,7 +4,6 @@ import path from "node:path";
 import { originalPath, RAW_DIR } from "./storage";
 import { fetchOriginalMesh } from "./mesh";
 import { setMeshMetadata } from "./queries";
-import { randomUUID } from "node:crypto";
 import { REFERENCE_DIR, referencePath, stlPath } from "./storage";
 import { renderStlThumbnail } from "./openscad";
 import {
@@ -26,7 +25,7 @@ import {
   updateJob,
 } from "./queries";
 import { enrichInBackground, reviewGeneration } from "./enrich";
-import type { JobRow } from "./db";
+import { db, type JobRow } from "./db";
 
 /**
  * Drives image-to-3D jobs from submission to a finished generation.
@@ -83,7 +82,9 @@ export async function startTrellisJob(
   try {
     fs.writeFileSync(referencePath(job.id), image);
   } catch (err) {
+    failJob(job.id, "Could not save the reference image. Reconstruction was not submitted.");
     console.warn(`[trellis] could not store reference for job ${job.id}: ${String(err)}`);
+    return getJob(job.id)!;
   }
 
   updateJob(job.id, { remote_job_id: job.id });
@@ -235,7 +236,7 @@ async function advance(job: JobRow): Promise<void> {
 
   updateJob(job.id, { stage: "downloading mesh", progress: 0.9 });
 
-  const generationId = randomUUID();
+  const generationId = job.id;
   const stl = await fetchJobStl(job.remote_job_id);
   // Transient archive failures use the existing polling retry/grace period.
   const original = await fetchOriginalMesh(job.remote_job_id);
@@ -255,18 +256,24 @@ async function advance(job: JobRow): Promise<void> {
   // cannot: both routes end in a mesh.
   const method =
     job.reference_source === "generated" ? "generated-image" : "uploaded-image";
-  addGeneration(job.project_id, "", true, thumbnailOk, null, generationId, "trellis", method);
+  const committed = db.transaction(() => {
+    const current = getJob(job.id);
+    if (!current || current.status === "done") return false;
+    addGeneration(job.project_id, "", true, thumbnailOk, null, generationId, "trellis", method);
 
-  setMeshMetadata(generationId, { raw: Boolean(original) });
-  updateJob(job.id, {
-    status: "done",
-    stage: "done",
-    progress: 1,
-    generation_id: generationId,
-    report_json: report ? JSON.stringify(report) : null,
-  });
+    setMeshMetadata(generationId, { raw: Boolean(original) });
+    updateJob(job.id, {
+      status: "done",
+      stage: "done",
+      progress: 1,
+      generation_id: generationId,
+      report_json: report ? JSON.stringify(report) : null,
+    });
 
-  addMessage(job.project_id, "assistant", describeOutcome(report));
+    addMessage(job.project_id, "assistant", describeOutcome(report));
+    return true;
+  }).immediate();
+  if (!committed) return;
   await acknowledgeRemoteJob(job.remote_job_id);
   touchProject(job.project_id);
 

@@ -53,3 +53,22 @@ test('same saved-reference retry is idempotent even after the original retry fin
   assert.equal(first.task.id,second.task.id);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM build_tasks WHERE project_id=?').get(p.id).n,1);
 });
+
+test('saved-reference retry rejects another owner and an unconfirmed provider session',async()=>{
+  const retry=require('../.test-build/app/api/jobs/[id]/retry/route');
+  const owner='karl@wehden.com', p=q.createProject(owner,'retry authorization','qwen','A cube');
+  const job=q.createJob(p.id,'trellis');
+  q.updateJob(job.id,{status:'error',remote_job_id:'remote-fixture'});
+  const req=email=>new Request('http://local/retry',{method:'POST',headers:{'X-Laminarauth-Identity':email,'X-Laminarauth-Identity-Kind':'email','X-Laminarauth-Route':'stlhub-main'}});
+  const context={params:Promise.resolve({id:job.id})};
+  const originalFetch=global.fetch;
+  try {
+    global.fetch=async()=>{throw Error('must not contact provider');};
+    const before=db.prepare('SELECT total_changes() AS n').get().n;
+    assert.equal((await retry.POST(req('other@example.com'),context)).status,404);
+    assert.equal(db.prepare('SELECT total_changes() AS n').get().n,before);
+    global.fetch=async()=>Response.json({status:'running',retry_safe:false});
+    assert.equal((await retry.POST(req(owner),context)).status,409);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM build_tasks WHERE project_id=?').get(p.id).n,0);
+  } finally {global.fetch=originalFetch;}
+});

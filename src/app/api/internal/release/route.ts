@@ -26,7 +26,7 @@ export async function POST(request: Request) {
   if (typeof body?.releaseId !== "string" || typeof body?.draining !== "boolean") return privateJson({ error: "Invalid release request" }, { status: 400 });
   try {
     setReleaseDrain(body.releaseId, body.draining);
-    return privateJson(await status());
+    return privateJson(body.draining ? await status() : { ...releaseActivity(), resumed: true });
   } catch (error) {
     return privateJson({ error: error instanceof Error ? error.message : "Release control failed" }, { status: 409 });
   }
