@@ -23,4 +23,5 @@ def condition(source, output, **kwargs):
 
 jobs.trellis.reconstruct = reconstruct
 jobs.condition = condition
+time.sleep(float(os.environ.get('FIXTURE_START_DELAY_S', '0')))
 from app.main import app  # noqa: E402,F401

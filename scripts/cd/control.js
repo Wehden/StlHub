@@ -1,7 +1,7 @@
 // Runs in a short-lived cluster Job. Never print credentials or response bodies.
 const action = process.env.RELEASE_ACTION;
 const releaseId = process.env.RELEASE_ID;
-const base = 'http://stlhub.stlhub.svc.cluster.local:3000';
+const base = 'http://stlhub.stlhub.svc.cluster.local';
 const headers = { authorization: `Bearer ${process.env.RELEASE_CONTROL_TOKEN}`, 'content-type': 'application/json' };
 async function control(body) {
   const r = await fetch(`${base}/api/internal/release`, { headers, ...(body ? {method:'POST',body:JSON.stringify(body)} : {}), signal:AbortSignal.timeout(15000) });

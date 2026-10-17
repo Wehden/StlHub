@@ -30,6 +30,7 @@ class ControlTests(unittest.TestCase):
     def test_verify_guide_with_optional_basic_auth(self):
         setup='''
         global.fetch=async(url,options={})=>{
+          if(new URL(url).origin!=='http://stlhub.stlhub.svc.cluster.local') throw Error('wrong Service address');
           const auth=options.headers?.authorization;
           if(url.endsWith('/api/internal/release')) {
             if(auth!=='Bearer never-print-this-token') throw Error('wrong control authentication');

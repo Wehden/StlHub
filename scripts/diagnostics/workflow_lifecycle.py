@@ -76,6 +76,9 @@ def main():
             env['OPENROUTER_BASE_URL']='https://openrouter.ai/api/v1'
         mesh_env=dict(inherited,PYTHONPATH=os.pathsep.join([str(ROOT/'mesh'),str(ROOT/'mesh/tests/fixtures')]),
                       MESH_WORK_ROOT=str(work/'mesh'),FIXTURE_NO_WORKER='1',RELEASE_CONTROL_TOKEN=token)
+        if not live:
+            # Exercise ordering with a backend that starts after the app.
+            mesh_env['FIXTURE_START_DELAY_S']='2'
         if live:
             mesh_env.pop('FIXTURE_NO_WORKER')
             mesh_env['TRELLIS_URL']=args.trellis_url
@@ -94,6 +97,7 @@ def main():
             app=start('app-before',app_cmd,env)
             with httpx.Client(base_url=f'http://127.0.0.1:{app_port}',timeout=5) as client:
                 wait(lambda: client.get('/api/health').status_code==200)
+                wait(lambda: client.get(f'http://127.0.0.1:{mesh_port}/livez').status_code==200)
                 identity={'X-Laminarauth-Identity':'release-test@example.invalid','X-Laminarauth-Identity-Kind':'email','X-Laminarauth-Route':'stlhub-main'}
                 release={'authorization':'Bearer '+token}
                 response=client.post('/api/projects',headers=identity,json={'name':'Lifecycle fixture','brief':'Fixture cube','model':'qwen'})
@@ -111,6 +115,9 @@ def main():
                         raise RuntimeError(data['tasks'][0]['error'])
                     return (data.get('jobs') or [None])[0]
                 job=wait(submitted,timeout=240 if args.generated_brief else 60)
+                # A local job row precedes backend submission. Replace the mesh
+                # process only after it has durably accepted this exact job.
+                wait(lambda: client.get(f'http://127.0.0.1:{mesh_port}/jobs/{job["id"]}').status_code==200)
                 assert client.get(f'/api/jobs/{job["id"]}').status_code==401
                 drained=client.post('/api/internal/release',headers=release,json={'releaseId':'fixture-release','draining':True})
                 assert drained.status_code==200 and not drained.json()['ready'], drained.text
