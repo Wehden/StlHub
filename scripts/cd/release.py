@@ -89,8 +89,8 @@ def release_control(action, release_id, image):
                         'resources': {'requests': {'cpu': '50m', 'memory': '64Mi'}, 'limits': {'cpu': '500m', 'memory': '256Mi'}}}]}}}}
     if action == 'verify':
         env = manifest['spec']['template']['spec']['containers'][0]['env']
-        for name, key in [('STLHUB_AUTH_USER', 'user'), ('STLHUB_AUTH_PASSWORD', 'password')]:
-            env.append({'name': name, 'valueFrom': {'secretKeyRef': {
+        for env_name, key in [('STLHUB_AUTH_USER', 'user'), ('STLHUB_AUTH_PASSWORD', 'password')]:
+            env.append({'name': env_name, 'valueFrom': {'secretKeyRef': {
                 'name': 'stlhub-auth', 'key': key, 'optional': True}}})
     kubectl('create', '-f', '-', data=json.dumps(manifest))
     deadline = time.monotonic() + 2250

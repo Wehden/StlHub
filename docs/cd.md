@@ -64,9 +64,9 @@ and publisher name collisions. The normal CI app checks run these tests.
 A registry-publishing canary uses CI's existing dispatcher permissions and does
 not change deployment images.
 
-## Workload-aware release protocol (candidate)
+## Workload-aware release protocol
 
-The candidate requires protocol version 1 at `/api/internal/release`. This route
+The release controller requires protocol version 1 at `/api/internal/release`. This route
 uses a separate `RELEASE_CONTROL_TOKEN` (at least 32 characters), not a user's
 identity or Basic credential. App and mesh pods receive it from Kubernetes Secret
 `stlhub-release-control`, key `token`. It must never appear in logs or receipts.
@@ -98,10 +98,9 @@ there is no lease that silently reopens admissions during a long rollout.
 
 ### Controlled first installation
 
-Do not merge this candidate expecting the existing image-only CD to install its
-prerequisites. Main currently lacks the drain protocol and persistent mesh mount.
-The new CD intentionally refuses that state. Stage the candidate images and
-review this transition before merging/enabling its release:
+Image-only CD cannot install the first release protocol or persistent mesh mount.
+For an installation that lacks these prerequisites, CD intentionally refuses to
+promote. Stage the reviewed images and complete this operator transition:
 
 1. Create the release-control Secret without printing its value. Apply
    `k8s/mesh-storage.yaml` and `k8s/release-control-network-policy.yaml`. Preserve
@@ -122,7 +121,8 @@ review this transition before merging/enabling its release:
    Retain the backup and previous image digests. The additive app schema is not a
    reason to erase or restore a user's database during rollback.
 
-This transition has not been applied by the implementation tests. The local-path
+The transition requires live verification in addition to implementation tests.
+The local-path
 PVC survives pod replacement on its bound node; it is not node-loss recovery or
 an off-node backup. Add its journal and uncollected artifacts to a tested backup
 policy before claiming either guarantee. Local-path's requested capacity is not
@@ -176,3 +176,40 @@ python scripts/diagnostics/workflow_lifecycle.py /tmp/stlhub-live-receipt \
 That mode uses isolated app data, retains its mesh journal, and does not restart
 the live provider. It tests one reconstruction; it does not test image generation,
 Google login, or the production ingress. Keep those acceptance claims separate.
+
+## Bootstrap verification, 2026-10-17
+
+Merged main `c0eb9016f9329d1e4c2e8e2b436eaa947add6b47` was installed with
+its published app, mesh and welcome digests. Existing node placement and the
+app's `stlhub-data-evac-20261016` PVC were preserved. The mesh now mounts
+`stlhub-mesh-work`, bound on backdraft. The pre-promotion archive was
+`/backups/stlhub-20261017T171023Z.tar.gz`, with checksum verification successful.
+
+The temporary mutation gate required namespace-local copies of the existing
+authentication middleware: Traefik rejects cross-namespace middleware references
+from IngressRoute resources in this cluster. An authenticated orientation preview
+then returned the maintenance response. The temporary gate and copies were removed
+after the new app protocol became available.
+
+Ten completed legacy reconstructions had no durable remote journal and started
+with `mesh_acked=0`. The operator verified each stored binary STL's triangle count
+and length, its PNG signature, and its STL hash before marking only those ten
+completed jobs collected. No running or uncertain submission was cleared.
+
+A saved reference was reconstructed through the authenticated production UI on
+the new service. The app collected the output and the remote journal recorded
+`collected=true`. After draining and replacing mesh and app pods, journal and
+artifact hashes were unchanged. The persisted drain still owned the release.
+
+CD attempt 2 of run `39032568401` exposed an additional startup race: newly
+created release-control pods received connection refusals, while a probe waiting
+five seconds reached the same authenticated endpoint. Control requests now retry
+transport failures for at most 60 seconds using the same release ID and request
+body. HTTP authentication and protocol errors still fail immediately. A successful
+operator-controlled release does not replace a green GitHub CD run; check the
+latest run and receipt before claiming automatic CD acceptance.
+
+The operator verification also found that optional credential setup reused the
+job-name variable. The Python controller then polled `STLHUB_AUTH_PASSWORD`
+instead of its verification Job. The environment-variable loop now uses a separate
+name, and the regression test checks the exact polled and returned Job name.

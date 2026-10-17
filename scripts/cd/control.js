@@ -4,7 +4,19 @@ const releaseId = process.env.RELEASE_ID;
 const base = 'http://stlhub.stlhub.svc.cluster.local';
 const headers = { authorization: `Bearer ${process.env.RELEASE_CONTROL_TOKEN}`, 'content-type': 'application/json' };
 async function control(body) {
-  const r = await fetch(`${base}/api/internal/release`, { headers, ...(body ? {method:'POST',body:JSON.stringify(body)} : {}), signal:AbortSignal.timeout(15000) });
+  // New pods can start before the network policy dataplane admits their IP.
+  // Retrying the same release ID is safe even if a POST response was lost.
+  const deadline = Date.now() + 60000;
+  let r;
+  while (true) {
+    try {
+      r = await fetch(`${base}/api/internal/release`, { headers, ...(body ? {method:'POST',body:JSON.stringify(body)} : {}), signal:AbortSignal.timeout(Math.max(1, Math.min(15000, deadline-Date.now()))) });
+      break;
+    } catch {
+      if (Date.now() >= deadline) throw new Error('Release control connection unavailable after 60 seconds');
+      await new Promise(resolve => setTimeout(resolve, Math.min(2000, deadline-Date.now())));
+    }
+  }
   if (!r.ok) throw new Error(`Release protocol HTTP ${r.status}`);
   const d = await r.json();
   if (d.protocol !== 1) throw new Error('Unsupported release protocol');

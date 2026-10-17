@@ -118,9 +118,10 @@ class ControlManifestTests(unittest.TestCase):
                 if args[0]=='create':
                     manifests.append(json.loads(kwargs['data']))
                     return ''
+                self.assertEqual(args, ('get', 'job', f'stlhub-control-fixture-{action}', '-o', 'json'))
                 return json.dumps({'status':{'succeeded':1}})
             with patch.object(r,'kubectl',side_effect=kube):
-                r.release_control(action,'fixture','fixture-image')
+                self.assertEqual(r.release_control(action,'fixture','fixture-image'), f'stlhub-control-fixture-{action}')
             env=manifests[0]['spec']['template']['spec']['containers'][0]['env']
             entries={entry['name']:entry for entry in env}
             for name,key in [('STLHUB_AUTH_USER','user'),('STLHUB_AUTH_PASSWORD','password')]:
