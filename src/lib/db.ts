@@ -216,6 +216,7 @@ function migrate(db: Database.Database) {
   // OpenSCAD source to compare, so this is the only record of intent.
   addColumn(db, "jobs", "mesh_acked", "INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "jobs", "mesh_retry_safe", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "jobs", "mesh_submission_json", "TEXT");
   addColumn(db, "jobs", "prompt", "TEXT");
   // 'upload' — the user attached an image; 'generated' — a frontier image model
   // drew the reference from a text prompt.

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { enqueueBuildRequest } from "@/lib/buildTasks";
 import { getOwnedJob } from "@/lib/queries";
 import { getRemoteJob, MeshTerminalError } from "@/lib/mesh";
+import { retryPendingSubmission } from "@/lib/trellisJob";
 import { referencePath } from "@/lib/storage";
 import { authenticationRequired, privateJson, requestIdentity } from "@/lib/identity";
 import { withAdmission } from "@/lib/releaseControl";
@@ -26,6 +27,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         if (!(error instanceof MeshTerminalError)) throw error;
         const proof = db.prepare("SELECT mesh_retry_safe FROM jobs WHERE id = ?").get(id) as { mesh_retry_safe: number } | undefined;
         retrySafe = proof?.mesh_retry_safe === 1;
+        if (!retrySafe) {
+          const resumed = await retryPendingSubmission(job);
+          if (resumed) return privateJson({ job: resumed }, { status: 202 });
+        }
       }
       if (!retrySafe) return privateJson({ error: "Retry is held until the previous GPU session is confirmed stopped. Your reference image is saved." }, { status: 409 });
       const bytes = fs.readFileSync(referencePath(id));

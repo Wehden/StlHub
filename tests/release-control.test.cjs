@@ -210,3 +210,35 @@ for (const [reason, downloadStatus] of [['Lost contact with the mesh service', 5
     } finally {global.fetch=originalFetch;openscad.renderStlThumbnail=render;enrich.enrichInBackground=enrichOriginal;}
   });
 }
+
+test('never-confirmed submission retries the same ID, reference, and options',async()=>{
+  const retry=require('../.test-build/app/api/jobs/[id]/retry/route');
+  const trellis=require('../.test-build/lib/trellisJob');
+  const owner='karl@wehden.com', p=q.createProject(owner,'lost submission','qwen','owl');
+  const originalFetch=global.fetch, submissions=[];
+  let reject=true;
+  try {
+    global.fetch=async(url,init)=>{
+      if(String(url).endsWith('/jobs') && init?.method==='POST') {
+        const form=init.body;
+        submissions.push({id:form.get('request_id'),image:await form.get('image').text(),seed:form.get('seed'),resolution:form.get('resolution')});
+        if(reject) throw Error('provider unreachable before acceptance');
+        return Response.json({job_id:form.get('request_id')});
+      }
+      return new Response('',{status:404});
+    };
+    const job=await trellis.startTrellisJob(p.id,Buffer.from('original reference'),'ref.png',{trellis:{seed:42,resolution:'512'}});
+    clearInterval(global.__stlhubJobWatcher);global.__stlhubJobWatcher=undefined;
+    q.failJob(job.id,'Submission not found after polling grace');
+    await require('../.test-build/lib/meshCollection').collectTerminalMeshJobs();
+    assert.equal(db.prepare('SELECT mesh_retry_safe FROM jobs WHERE id=?').get(job.id).mesh_retry_safe,0);
+    assert.equal(db.prepare('SELECT mesh_acked FROM jobs WHERE id=?').get(job.id).mesh_acked,0);
+    reject=false;
+    const response=await retry.POST(new Request('http://local/retry',{method:'POST',headers:{'X-Laminarauth-Identity':owner,'X-Laminarauth-Identity-Kind':'email','X-Laminarauth-Route':'stlhub-main'}}),{params:Promise.resolve({id:job.id})});
+    assert.equal(response.status,202);
+    assert.equal(q.getJob(job.id).status,'queued');
+    assert.equal(submissions.length,2);assert.deepEqual(submissions[0],submissions[1]);
+    assert.equal(db.prepare('SELECT mesh_submission_json FROM jobs WHERE id=?').get(job.id).mesh_submission_json,null);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM jobs WHERE project_id=?').get(p.id).n,1);
+  } finally {global.fetch=originalFetch;clearInterval(global.__stlhubJobWatcher);global.__stlhubJobWatcher=undefined;}
+});

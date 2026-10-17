@@ -89,9 +89,11 @@ export async function startTrellisJob(
     return getJob(job.id)!;
   }
 
-  updateJob(job.id, { remote_job_id: job.id });
+  db.prepare("UPDATE jobs SET remote_job_id = id, mesh_submission_json = ? WHERE id = ?")
+    .run(JSON.stringify({ filename, options: options.trellis ?? {} }), job.id);
   try {
     const { job_id } = await submitTrellisJob(image, filename, options.trellis ?? {}, job.id);
+    db.prepare("UPDATE jobs SET mesh_submission_json = NULL WHERE id = ?").run(job.id);
     // Queued, not running: the service runs one job at a time and this one may
     // be behind others. `advance` flips it when the service reports it started.
     updateJob(job.id, {
@@ -108,6 +110,28 @@ export async function startTrellisJob(
 
   ensureWatcher();
   return getJob(job.id)!;
+}
+
+/** Retry only the original uncertain submission, using its idempotency key. */
+export async function retryPendingSubmission(job: JobRow): Promise<JobRow | null> {
+  if (job.remote_job_id !== job.id || job.started_at !== null) return null;
+  const saved = db.prepare("SELECT mesh_submission_json FROM jobs WHERE id = ?").get(job.id) as { mesh_submission_json: string | null } | undefined;
+  if (!saved?.mesh_submission_json) return null;
+  const submission = JSON.parse(saved.mesh_submission_json) as { filename: string; options: TrellisOptions };
+  const image = fs.readFileSync(referencePath(job.id));
+  // Start a new observation window for this explicit retry. Persist before the
+  // request so a crash or lost response leaves the same ID under observation.
+  db.prepare(`UPDATE jobs SET status = 'queued', stage = 'confirming reconstruction submission',
+    error = NULL, poll_failing_since = NULL, created_at = ?, mesh_acked = 0 WHERE id = ?`)
+    .run(Date.now(), job.id);
+  try {
+    await submitTrellisJob(image, submission.filename, submission.options, job.id);
+    db.prepare("UPDATE jobs SET mesh_submission_json = NULL WHERE id = ?").run(job.id);
+  } catch (error) {
+    console.warn(`[trellis] retry submission response unavailable for ${job.id}: ${String(error)}`);
+  }
+  ensureWatcher();
+  return getJob(job.id) ?? null;
 }
 
 /** Idempotent: starts the poll loop once per process. */
@@ -216,6 +240,7 @@ async function advance(job: JobRow): Promise<void> {
   }
 
   const remote = await getRemoteJob(job.remote_job_id);
+  db.prepare("UPDATE jobs SET mesh_submission_json = NULL WHERE id = ?").run(job.id);
   if (!getJob(job.id)) return;
 
   if (remote.status === "error") {

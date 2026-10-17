@@ -4,10 +4,10 @@ import { acknowledgeRemoteJob, getRemoteJob, MeshTerminalError } from "./mesh";
 
 /** Retry collection after a lost acknowledgement or an app restart, even idle. */
 export async function collectTerminalMeshJobs(): Promise<void> {
-  const rows = db.prepare(`SELECT id, remote_job_id, status FROM jobs
+  const rows = db.prepare(`SELECT id, remote_job_id, status, mesh_submission_json FROM jobs
     WHERE mesh_acked = 0 AND remote_job_id IS NOT NULL
     AND ((status = 'done' AND generation_id IS NOT NULL) OR status = 'error')`)
-    .all() as { id: string; remote_job_id: string; status: string }[];
+    .all() as { id: string; remote_job_id: string; status: string; mesh_submission_json: string | null }[];
   let failure: unknown;
   for (const row of rows) {
     try {
@@ -38,9 +38,12 @@ export async function collectTerminalMeshJobs(): Promise<void> {
         failure = error;
         continue;
       }
+      // An uncertain submission can still arrive after this 404. Keep watching
+      // its deterministic ID; only an explicit retry resends the saved request.
+      if (row.status === "error" && row.mesh_submission_json !== null) continue;
       // Already reaped: do not invent retry proof if none was saved.
     }
-    db.prepare("UPDATE jobs SET mesh_acked = 1 WHERE id = ?").run(row.id);
+    db.prepare("UPDATE jobs SET mesh_acked = 1 WHERE id = ? AND status = ?").run(row.id, row.status);
   }
   if (failure) throw failure;
 }
