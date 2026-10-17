@@ -296,3 +296,27 @@ print(json.dumps({{'retained_until_reconciled':retained,'removed':not j.dir.exis
 ''')
     assert before == {'retained_until_reconciled':interrupted,'removed':True}
     assert child(tmp_path, 'print(json.dumps(jobs.activity()))') == {'active':0,'uncollected':0,'recovery_held':False}
+
+
+@pytest.mark.parametrize('started,finished', [(False,False),(True,False),(True,True)])
+def test_recovered_abandoned_job_is_collected_and_reaped_after_reconciliation(tmp_path, started, finished):
+    before=child(tmp_path, f'''
+j=jobs.submit(b'reference','ref.png')
+j.status='running';j.remote_started={started!r};j.remote_finished={finished!r}
+jobs.abandon(j.job_id)
+(j.dir/'reconstruction.glb').write_bytes(b'partial')
+print(json.dumps({{'id':j.job_id,'collected':j.collected}}))
+''')
+    assert not before['collected']
+    after=child(tmp_path, f'''
+j=jobs.get({before['id']!r})
+collected=j.collected
+j.finished_at=1;jobs._persist(j)
+jobs._reap()
+retained=j.dir.exists()
+if jobs.recovery_held():
+    jobs.reconcile(j.job_id)
+    jobs._reap()
+print(json.dumps({{'collected':collected,'retained':retained,'removed':not j.dir.exists()}}))
+''')
+    assert after == {'collected':True,'retained':started and not finished,'removed':True}

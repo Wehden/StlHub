@@ -146,6 +146,7 @@ def recover() -> None:
                 job.stage = "interrupted" if job.remote_started is not False and not job.remote_finished else "failed"
                 job.error = ("Reconstruction interrupted by a service restart before submission or after remote completion. Your reference is saved and can be retried." if job.stage == "failed" else "Reconstruction interrupted by a service restart. Your reference is saved. Retry is held until the previous GPU session is confirmed stopped.")
                 job.finished_at = time.time()
+                job.collected = job.abandoned
                 _persist(job)
             if job.status == "done" and not job.stl_path.is_file():
                 raise ValueError("Missing completed job output: " + str(journal))
