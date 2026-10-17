@@ -1,17 +1,20 @@
+import { collectTerminalMeshJobs } from "./meshCollection";
+import { trackAcceptedWork } from "./releaseControl";
 import fs from "node:fs";
 import path from "node:path";
 import { originalPath, RAW_DIR } from "./storage";
 import { fetchOriginalMesh } from "./mesh";
 import { setMeshMetadata } from "./queries";
-import { randomUUID } from "node:crypto";
 import { REFERENCE_DIR, referencePath, stlPath } from "./storage";
 import { renderStlThumbnail } from "./openscad";
 import {
+  acknowledgeRemoteJob,
   MeshTerminalError,
   fetchJobStl,
   getRemoteJob,
   submitTrellisJob,
   type TrellisOptions,
+  type RemoteJobStatus,
 } from "./mesh";
 import {
   addGeneration,
@@ -24,7 +27,7 @@ import {
   updateJob,
 } from "./queries";
 import { enrichInBackground, reviewGeneration } from "./enrich";
-import type { JobRow } from "./db";
+import { db, type JobRow } from "./db";
 
 /**
  * Drives image-to-3D jobs from submission to a finished generation.
@@ -81,11 +84,16 @@ export async function startTrellisJob(
   try {
     fs.writeFileSync(referencePath(job.id), image);
   } catch (err) {
+    failJob(job.id, "Could not save the reference image. Reconstruction was not submitted.");
     console.warn(`[trellis] could not store reference for job ${job.id}: ${String(err)}`);
+    return getJob(job.id)!;
   }
 
+  db.prepare("UPDATE jobs SET remote_job_id = id, mesh_submission_json = ? WHERE id = ?")
+    .run(JSON.stringify({ filename, options: options.trellis ?? {} }), job.id);
   try {
-    const { job_id } = await submitTrellisJob(image, filename, options.trellis ?? {});
+    const { job_id } = await submitTrellisJob(image, filename, options.trellis ?? {}, job.id);
+    db.prepare("UPDATE jobs SET mesh_submission_json = NULL WHERE id = ?").run(job.id);
     // Queued, not running: the service runs one job at a time and this one may
     // be behind others. `advance` flips it when the service reports it started.
     updateJob(job.id, {
@@ -95,12 +103,35 @@ export async function startTrellisJob(
       progress: 0,
     });
   } catch (err) {
-    failJob(job.id, err instanceof Error ? err.message : "Failed to submit the TRELLIS job.");
-    return getJob(job.id)!;
+    // The provider may have accepted the deterministic ID before a response was lost.
+    updateJob(job.id, { stage: "confirming reconstruction submission" });
+    console.warn(`[trellis] submission response unavailable for ${job.id}: ${String(err)}`);
   }
 
   ensureWatcher();
   return getJob(job.id)!;
+}
+
+/** Retry only the original uncertain submission, using its idempotency key. */
+export async function retryPendingSubmission(job: JobRow): Promise<JobRow | null> {
+  if (job.remote_job_id !== job.id || job.started_at !== null) return null;
+  const saved = db.prepare("SELECT mesh_submission_json FROM jobs WHERE id = ?").get(job.id) as { mesh_submission_json: string | null } | undefined;
+  if (!saved?.mesh_submission_json) return null;
+  const submission = JSON.parse(saved.mesh_submission_json) as { filename: string; options: TrellisOptions };
+  const image = fs.readFileSync(referencePath(job.id));
+  // Start a new observation window for this explicit retry. Persist before the
+  // request so a crash or lost response leaves the same ID under observation.
+  db.prepare(`UPDATE jobs SET status = 'queued', stage = 'confirming reconstruction submission',
+    error = NULL, poll_failing_since = NULL, created_at = ?, mesh_acked = 0 WHERE id = ?`)
+    .run(Date.now(), job.id);
+  try {
+    await submitTrellisJob(image, submission.filename, submission.options, job.id);
+    db.prepare("UPDATE jobs SET mesh_submission_json = NULL WHERE id = ?").run(job.id);
+  } catch (error) {
+    console.warn(`[trellis] retry submission response unavailable for ${job.id}: ${String(error)}`);
+  }
+  ensureWatcher();
+  return getJob(job.id) ?? null;
 }
 
 /** Idempotent: starts the poll loop once per process. */
@@ -149,10 +180,10 @@ async function tick(): Promise<void> {
   ticking = true;
   try {
     const active = listActiveJobs();
-    if (active.length === 0) return;
+
     for (const job of active) {
       try {
-        await advance(job);
+        await trackAcceptedWork(() => advance(job));
         // A poll that succeeds ends any failure streak.
         if (job.poll_failing_since !== null) updateJob(job.id, { poll_failing_since: null });
       } catch (err) {
@@ -160,6 +191,10 @@ async function tick(): Promise<void> {
 
         // The service answered and the job is gone for good.
         if (err instanceof MeshTerminalError) {
+          if (job.remote_job_id === job.id && job.started_at === null && Date.now() - job.created_at < POLL_FAILURE_GRACE_MS) {
+            updateJob(job.id, { stage: "confirming reconstruction submission" });
+            continue;
+          }
           failJob(job.id, message);
           continue;
         }
@@ -178,6 +213,11 @@ async function tick(): Promise<void> {
           console.warn(`[trellis] poll failed for job ${job.id}, will retry: ${message}`);
         }
       }
+    }
+    try {
+      await trackAcceptedWork(collectTerminalMeshJobs);
+    } catch (error) {
+      console.warn(`[trellis] collection pending: ${String(error)}`);
     }
   } finally {
     ticking = false;
@@ -200,6 +240,7 @@ async function advance(job: JobRow): Promise<void> {
   }
 
   const remote = await getRemoteJob(job.remote_job_id);
+  db.prepare("UPDATE jobs SET mesh_submission_json = NULL WHERE id = ?").run(job.id);
   if (!getJob(job.id)) return;
 
   if (remote.status === "error") {
@@ -225,9 +266,15 @@ async function advance(job: JobRow): Promise<void> {
     return;
   }
 
+  await completeRemoteJob(job, remote);
+}
+
+/** Also used when a locally timed-out job subsequently completes remotely. */
+export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): Promise<void> {
+  if (remote.status !== "done" || !job.remote_job_id || !getJob(job.id)) return;
   updateJob(job.id, { stage: "downloading mesh", progress: 0.9 });
 
-  const generationId = randomUUID();
+  const generationId = job.id;
   const stl = await fetchJobStl(job.remote_job_id);
   // Transient archive failures use the existing polling retry/grace period.
   const original = await fetchOriginalMesh(job.remote_job_id);
@@ -247,30 +294,40 @@ async function advance(job: JobRow): Promise<void> {
   // cannot: both routes end in a mesh.
   const method =
     job.reference_source === "generated" ? "generated-image" : "uploaded-image";
-  addGeneration(job.project_id, "", true, thumbnailOk, null, generationId, "trellis", method);
+  const committed = db.transaction(() => {
+    const current = getJob(job.id);
+    if (!current || current.status === "done") return false;
+    addGeneration(job.project_id, "", true, thumbnailOk, null, generationId, "trellis", method);
 
-  setMeshMetadata(generationId, { raw: Boolean(original) });
-  updateJob(job.id, {
-    status: "done",
-    stage: "done",
-    progress: 1,
-    generation_id: generationId,
-    report_json: report ? JSON.stringify(report) : null,
-  });
+    setMeshMetadata(generationId, { raw: Boolean(original) });
+    updateJob(job.id, {
+      status: "done",
+      error: null,
+      poll_failing_since: null,
+      stage: "done",
+      progress: 1,
+      generation_id: generationId,
+      report_json: report ? JSON.stringify(report) : null,
+    });
 
-  addMessage(job.project_id, "assistant", describeOutcome(report));
+    addMessage(job.project_id, "assistant", describeOutcome(report));
+    return true;
+  }).immediate();
+  if (!committed) return;
+  await acknowledgeRemoteJob(job.remote_job_id);
+  db.prepare("UPDATE jobs SET mesh_acked = 1 WHERE id = ?").run(job.id);
   touchProject(job.project_id);
 
   // Mesh evaluation. A reconstruction has no source script to inspect, so the
   // render is the only evidence of whether it is what was asked for — and the
   // prompt is the only record of intent. Runs off the request path because
   // nothing is waiting on it.
-  void (async () => {
+  void trackAcceptedWork(async () => {
     if (job.prompt) {
       await reviewGeneration(generationId, job.prompt);
     }
     enrichInBackground(generationId);
-  })();
+  });
 }
 
 /** The conditioning result, in the chat, in plain language. */

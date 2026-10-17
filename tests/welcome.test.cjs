@@ -119,3 +119,12 @@ test('the welcome handler accepts no mutations', async () => {
     assert.equal(response.headers.allow, 'GET, HEAD');
   }
 });
+
+test('service outage page works independently and never claims a build completed', async () => {
+  const response = await request('/unavailable');
+  assert.equal(response.status,503);
+  assert.match(response.headers['cache-control'],/private, no-store/);
+  assert.equal(response.headers['retry-after'],'30');
+  assert.match(response.body,/cannot confirm whether your build has finished/);
+  assert.equal((await request('/unavailable','POST')).status,404);
+});

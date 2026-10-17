@@ -1,5 +1,10 @@
+import { withAuthenticatedAdmission } from "@/lib/releaseControl";
 import { enqueueBuildRequest } from "@/lib/buildTasks";
 export const runtime = "nodejs";
-export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
+async function admittedPOST(request: Request, context: { params: Promise<{ id: string }> }) {
   return enqueueBuildRequest(request, (await context.params).id, "review");
+}
+
+export async function POST(...args: Parameters<typeof admittedPOST>) {
+  return withAuthenticatedAdmission(args[0], (await args[1].params).id, () => admittedPOST(...args));
 }

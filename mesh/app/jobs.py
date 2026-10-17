@@ -5,18 +5,21 @@ TRELLIS is one GPU on one replica and holds per-session server state between
 the card and risk reading each other's state. One worker thread, one job at a
 time, is the correct concurrency here — not a limitation to be tuned away.
 
-State is in memory: a restart loses queued jobs, which is why the app treats a
-job that stops advancing as failed rather than assuming it will resume.
+Accepted jobs and artifacts are journaled on /work. An interrupted remote
+session is held for operator reconciliation; it is never silently resubmitted.
 """
 
 from __future__ import annotations
 
+import fcntl
+import json
+import os
 import logging
 import queue
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import trellis
@@ -24,7 +27,7 @@ from .condition import condition
 
 log = logging.getLogger("stlhub.mesh.jobs")
 
-WORK_ROOT = Path("/work")
+WORK_ROOT = Path(os.environ.get("MESH_WORK_ROOT", "/work"))
 # A finished job's files are kept so the app can fetch the STL, then reaped.
 RETENTION_S = 6 * 3600
 
@@ -46,6 +49,12 @@ class Job:
     report: dict | None = None
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
+    collected: bool = False
+    reconciled: bool = False
+    remote_finished: bool = False
+    # None preserves the conservative hold for journals from older versions.
+    remote_started: bool | None = None
+    abandoned: bool = False
 
     @property
     def dir(self) -> Path:
@@ -63,15 +72,145 @@ class Job:
             "progress": round(self.progress, 3),
             "error": self.error,
             "report": self.report,
+            "created_at": self.created_at,
+            "retry_safe": not self.abandoned and self.status == "error" and (self.stage != "interrupted" or self.reconciled),
         }
 
 
 _jobs: dict[str, Job] = {}
-_lock = threading.Lock()
+_lock = threading.RLock()
 # Conditioning and explicit operations share the pod's memory budget.
 surface_work_lock = threading.Lock()
 _pending: queue.Queue[str] = queue.Queue()
 _worker: threading.Thread | None = None
+
+
+_loaded_root: Path | None = None
+_journal_lock = None
+_storage_error: str | None = None
+
+
+def _persist(job: Job) -> None:
+    global _storage_error
+    with _lock:
+        try:
+            _write_journal(job)
+        except Exception:
+            _storage_error = "Job journal write failed; operator recovery required"
+            raise
+
+
+def _write_journal(job: Job) -> None:
+    """Atomic journal replacement; acknowledgement follows file and directory fsync."""
+    job.dir.mkdir(parents=True, exist_ok=True)
+    data = asdict(job)
+    data["image_path"] = job.image_path.name
+    temporary = job.dir / "job.json.tmp"
+    with temporary.open("w") as stream:
+        json.dump(data, stream, allow_nan=False)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, job.dir / "job.json")
+    fd = os.open(job.dir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def recover() -> None:
+    global _loaded_root, _journal_lock
+    with _lock:
+        if _loaded_root == WORK_ROOT:
+            return
+        WORK_ROOT.mkdir(parents=True, exist_ok=True)
+        if _journal_lock is not None:
+            _journal_lock.close()
+        _journal_lock = (WORK_ROOT / ".worker.lock").open("a")
+        fcntl.flock(_journal_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for marker in WORK_ROOT.glob("*/job.reaped"):
+            _remove_reaped(marker.parent)
+        recovered = {}
+        for journal in sorted(WORK_ROOT.glob("*/job.json")):
+            data = json.loads(journal.read_text())
+            if data["job_id"] != journal.parent.name or Path(data["image_path"]).name != data["image_path"]:
+                raise ValueError("Invalid job journal: " + str(journal))
+            data["image_path"] = journal.parent / data["image_path"]
+            job = Job(**data)
+            if job.status not in {"queued", "running", "done", "error"}:
+                raise ValueError("Invalid job state: " + str(journal))
+            if not job.image_path.is_file():
+                raise ValueError("Missing accepted job input: " + str(journal))
+            if job.status == "running":
+                job.status = "error"
+                job.stage = "interrupted" if job.remote_started is not False and not job.remote_finished else "failed"
+                job.error = ("Reconstruction interrupted by a service restart before submission or after remote completion. Your reference is saved and can be retried." if job.stage == "failed" else "Reconstruction interrupted by a service restart. Your reference is saved. Retry is held until the previous GPU session is confirmed stopped.")
+                job.finished_at = time.time()
+                job.collected = job.abandoned
+                _persist(job)
+            if job.status == "done" and not job.stl_path.is_file():
+                raise ValueError("Missing completed job output: " + str(journal))
+            recovered[job.job_id] = job
+        _jobs.clear()
+        _jobs.update(recovered)
+        while not _pending.empty():
+            _pending.get_nowait()
+            _pending.task_done()
+        for job in sorted(recovered.values(), key=lambda j: j.created_at):
+            if job.status == "queued":
+                _pending.put(job.job_id)
+        _loaded_root = WORK_ROOT
+
+
+def recovery_held() -> bool:
+    recover()
+    with _lock:
+        return any(j.stage == "interrupted" and not j.reconciled for j in _jobs.values())
+
+
+def reconcile(job_id: str) -> None:
+    """Operator-only after confirming the old provider session is stopped."""
+    with _lock:
+        job = get(job_id)
+        if job is None or job.stage != "interrupted":
+            raise ValueError("No interrupted job")
+        job.reconciled = True
+        _persist(job)
+    ensure_worker()
+
+
+def acknowledge(job_id: str) -> None:
+    with _lock:
+        job = get(job_id)
+        if job is None or job.status not in {"done", "error"}:
+            raise ValueError("Job is not terminal")
+        job.collected = True
+        _persist(job)
+
+
+def abandon(job_id: str) -> None:
+    with _lock:
+        job = get(job_id)
+        if job is None:
+            return
+        job.abandoned = True
+        if job.status == "queued":
+            job.status, job.stage = "error", "cancelled"
+            job.error = "Project deleted before reconstruction started."
+            job.finished_at = time.time()
+        if job.status in {"done", "error"}:
+            job.collected = True
+        _persist(job)
+
+
+def activity() -> dict:
+    recover()
+    if _storage_error:
+        raise RuntimeError(_storage_error)
+    with _lock:
+        return {"active": sum(j.status in {"queued", "running"} for j in _jobs.values()),
+                "uncollected": sum(j.status == "done" and not j.collected for j in _jobs.values()),
+                "recovery_held": recovery_held()}
 
 
 def submit(
@@ -84,17 +223,41 @@ def submit(
     decimation_target: int = 200_000,
     target_max_mm: float = 60.0,
     allow_voxel_remesh: bool = False,
+    request_id: str | None = None,
 ) -> Job:
-    job_id = uuid.uuid4().hex
+    recover()
+    if _storage_error:
+        raise RuntimeError(_storage_error)
+    job_id = str(uuid.UUID(request_id)) if request_id else uuid.uuid4().hex
+    with _lock:
+        existing = _jobs.get(job_id)
+        if existing:
+            if (existing.image_path.read_bytes() != image_bytes or
+                (existing.seed, existing.resolution, existing.ss_sampling_steps, existing.decimation_target,
+                 existing.target_max_mm, existing.allow_voxel_remesh) !=
+                (seed, resolution, ss_sampling_steps, decimation_target, target_max_mm, allow_voxel_remesh)):
+                raise ValueError("Request identifier already belongs to different input")
+            return existing
+    if recovery_held():
+        raise RuntimeError("GPU recovery pending; no new reconstruction was accepted.")
     job_dir = WORK_ROOT / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(WORK_ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
     suffix = Path(filename).suffix.lower() or ".png"
     image_path = job_dir / f"reference{suffix}"
-    image_path.write_bytes(image_bytes)
+    with image_path.open("wb") as stream:
+        stream.write(image_bytes)
+        stream.flush()
+        os.fsync(stream.fileno())
 
     job = Job(
         job_id=job_id,
+        remote_started=False,
         image_path=image_path,
         seed=seed,
         resolution=resolution,
@@ -104,6 +267,7 @@ def submit(
         allow_voxel_remesh=allow_voxel_remesh,
     )
     with _lock:
+        _persist(job)
         _jobs[job_id] = job
     _pending.put(job_id)
     ensure_worker()
@@ -112,6 +276,7 @@ def submit(
 
 
 def get(job_id: str) -> Job | None:
+    recover()
     with _lock:
         return _jobs.get(job_id)
 
@@ -122,41 +287,59 @@ def queue_depth() -> int:
 
 def ensure_worker() -> None:
     global _worker
-    if _worker is not None and _worker.is_alive():
-        return
-    _worker = threading.Thread(target=_run_forever, name="mesh-worker", daemon=True)
-    _worker.start()
+    recover()
+    with _lock:
+        if _worker is not None and _worker.is_alive():
+            return
+        _worker = threading.Thread(target=_run_forever, name="mesh-worker", daemon=True)
+        _worker.start()
 
 
 def _run_forever() -> None:
     while True:
+        if _storage_error or recovery_held():
+            time.sleep(1)
+            continue
         try:
             job_id = _pending.get(timeout=30)
         except queue.Empty:
             _reap()
             continue
         job = get(job_id)
-        if job is None:
+        if job is None or job.status != "queued":
+            _pending.task_done()
             continue
         try:
             _process(job)
         except Exception as exc:  # one bad job must not kill the worker
             log.exception("job %s failed", job_id)
             job.status = "error"
-            job.stage = "failed"
+            job.stage = "interrupted" if job.remote_started is not False and not job.remote_finished else "failed"
             job.error = str(exc)
             job.finished_at = time.time()
+            job.collected = job.abandoned
+            _persist(job)
         finally:
             _pending.task_done()
 
 
 def _process(job: Job) -> None:
-    job.status = "running"
+    with _lock:
+        if job.status != "queued":
+            return
+        job.status = "running"
+        _persist(job)
     log.info("starting job %s", job.job_id)
 
     def progress(stage: str, fraction: float) -> None:
         job.stage = stage
         job.progress = fraction
+        _persist(job)
+
+    def session_starting() -> None:
+        # Persist before submit: losing its response must never permit replay.
+        job.remote_started = True
+        _persist(job)
 
     glb = job.dir / "reconstruction.glb"
     trellis.reconstruct(
@@ -167,8 +350,10 @@ def _process(job: Job) -> None:
         ss_sampling_steps=job.ss_sampling_steps,
         decimation_target=job.decimation_target,
         progress=progress,
+        session_starting=session_starting,
     )
 
+    job.remote_finished = True
     progress("conditioning mesh", 0.8)
     with surface_work_lock:
         report = condition(glb, job.stl_path, target_max_mm=job.target_max_mm,
@@ -178,10 +363,17 @@ def _process(job: Job) -> None:
     if not job.stl_path.exists():
         raise RuntimeError("Conditioning finished but wrote no STL.")
 
-    job.status = "done"
-    job.stage = "done"
-    job.progress = 1.0
-    job.finished_at = time.time()
+    for artifact in (job.stl_path, glb):
+        if artifact.exists():
+            with artifact.open("rb") as stream:
+                os.fsync(stream.fileno())
+    with _lock:
+        job.collected = job.abandoned
+        job.status = "done"
+        job.stage = "done"
+        job.progress = 1.0
+        job.finished_at = time.time()
+        _persist(job)
     log.info(
         "finished job %s: watertight=%s faces %s->%s",
         job.job_id,
@@ -193,19 +385,39 @@ def _process(job: Job) -> None:
 
 def _reap() -> None:
     """Drop finished jobs, and their files, once the app has had time to collect."""
+    global _storage_error
     cutoff = time.time() - RETENTION_S
     with _lock:
         stale = [
             job
             for job in _jobs.values()
-            if job.finished_at is not None and job.finished_at < cutoff
+            if job.finished_at is not None and job.finished_at < cutoff and job.collected
+            and (job.stage != "interrupted" or job.reconciled)
         ]
         for job in stale:
+            # Commit removal before touching artifacts. A restart can finish
+            # cleanup without interpreting partial deletion as job corruption.
+            try:
+                os.replace(job.dir / "job.json", job.dir / "job.reaped")
+                fd = os.open(job.dir, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            except OSError:
+                _storage_error = "Job reap commit failed; operator recovery required"
+                log.exception("could not commit reap for %s", job.job_id)
+                return
             _jobs.pop(job.job_id, None)
-    for job in stale:
-        try:
-            for child in sorted(job.dir.rglob("*"), reverse=True):
+            _remove_reaped(job.dir)
+
+
+def _remove_reaped(directory: Path) -> None:
+    try:
+        for child in sorted(directory.rglob("*"), reverse=True):
+            if child.name != "job.reaped":
                 child.unlink() if child.is_file() else child.rmdir()
-            job.dir.rmdir()
-        except OSError as exc:
-            log.warning("could not reap %s: %s", job.dir, exc)
+        (directory / "job.reaped").unlink()
+        directory.rmdir()
+    except OSError as exc:
+        log.warning("could not reap %s: %s", directory, exc)

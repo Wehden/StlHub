@@ -43,6 +43,10 @@ function createDb() {
 
 function migrate(db: Database.Database) {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS release_control (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), release_id TEXT NOT NULL, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS release_admissions (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
+  `);
+  db.exec(`
     CREATE TABLE IF NOT EXISTS projects (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -210,6 +214,9 @@ function migrate(db: Database.Database) {
   // The request the job came from, kept so the finished mesh can be evaluated
   // against what was actually asked for — the reconstruction path has no
   // OpenSCAD source to compare, so this is the only record of intent.
+  addColumn(db, "jobs", "mesh_acked", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "jobs", "mesh_retry_safe", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "jobs", "mesh_submission_json", "TEXT");
   addColumn(db, "jobs", "prompt", "TEXT");
   // 'upload' — the user attached an image; 'generated' — a frontier image model
   // drew the reference from a text prompt.
@@ -223,6 +230,9 @@ function migrate(db: Database.Database) {
   // Since when polls have been failing, or null while they succeed. A single
   // dropped poll must not abandon a reconstruction that is still running.
   addColumn(db, "jobs", "poll_failing_since", "INTEGER");
+
+  addColumn(db, "build_tasks", "retry_key", "TEXT");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS build_tasks_retry_key ON build_tasks(retry_key) WHERE retry_key IS NOT NULL");
 
 }
 

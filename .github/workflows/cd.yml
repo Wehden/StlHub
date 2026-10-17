@@ -68,7 +68,7 @@ jobs:
     needs: [gate, build]
     runs-on: [self-hosted, Linux, X64, stlhub-local, standpunkt]
     environment: production
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -94,6 +94,7 @@ jobs:
         run: python3 scripts/cd/release.py publish --sha "$RELEASE_SHA"
       - name: Back up and deploy main
         env:
+          STLHUB_ACCEPTANCE_COOKIE: ${{ secrets.STLHUB_ACCEPTANCE_COOKIE }}
           PRODUCTION_KUBECONFIG: ${{ secrets.PRODUCTION_KUBECONFIG }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_SHA: ${{ needs.gate.outputs.sha }}
@@ -105,6 +106,7 @@ jobs:
           name: release-receipt
           path: |
             release/receipt.json
+            release/availability.json
             release/images
           if-no-files-found: warn
       - name: Remove local image archives

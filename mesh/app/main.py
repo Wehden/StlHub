@@ -12,7 +12,7 @@ import os
 import threading
 import time
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 from . import jobs, trellis
@@ -42,6 +42,9 @@ def _watch_trellis() -> None:
         _trellis["checked_at"] = time.time()
         time.sleep(TRELLIS_PROBE_INTERVAL_S)
 
+
+jobs.recover()
+jobs.ensure_worker()
 
 threading.Thread(target=_watch_trellis, name="trellis-probe", daemon=True).start()
 
@@ -83,6 +86,7 @@ async def create_job(
     decimation_target: int = Form(200_000),
     target_max_mm: float = Form(60.0),
     allow_voxel_remesh: bool = Form(False),
+    request_id: str | None = Form(None),
 ) -> dict:
     if resolution not in {"512", "1024", "1536"}:
         raise HTTPException(400, "resolution must be one of 512, 1024, 1536")
@@ -93,16 +97,22 @@ async def create_job(
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, f"image exceeds {MAX_UPLOAD_BYTES} bytes")
 
-    job = jobs.submit(
-        data,
-        image.filename or "reference.png",
-        seed=seed,
-        resolution=resolution,
-        ss_sampling_steps=ss_sampling_steps,
-        decimation_target=decimation_target,
-        target_max_mm=target_max_mm,
-        allow_voxel_remesh=allow_voxel_remesh,
-    )
+    try:
+        job = jobs.submit(
+            data,
+            image.filename or "reference.png",
+            seed=seed,
+            resolution=resolution,
+            ss_sampling_steps=ss_sampling_steps,
+            decimation_target=decimation_target,
+            target_max_mm=target_max_mm,
+            allow_voxel_remesh=allow_voxel_remesh,
+            request_id=request_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(409, "Invalid or conflicting reconstruction request identifier") from exc
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(503, "Reconstruction admission unavailable; saved jobs need recovery") from exc
     return job.as_dict()
 
 
@@ -141,6 +151,39 @@ def read_original(job_id: str) -> FileResponse:
     if not path.exists():
         raise HTTPException(410, "Original unavailable")
     return FileResponse(path, media_type="model/gltf-binary", filename="original.glb")
+
+
+@app.post("/jobs/{job_id}/ack")
+def acknowledge_job(job_id: str) -> dict:
+    try:
+        jobs.acknowledge(job_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"ok": True}
+
+
+@app.delete("/jobs/{job_id}")
+def abandon_job(job_id: str) -> dict:
+    jobs.abandon(job_id)
+    return {"ok": True}
+
+
+@app.get("/activity")
+def activity() -> dict:
+    return jobs.activity()
+
+
+@app.post("/jobs/{job_id}/reconcile")
+def reconcile_job(job_id: str, authorization: str | None = Header(default=None)) -> dict:
+    import secrets
+    token = os.environ.get("RELEASE_CONTROL_TOKEN", "")
+    if len(token) < 32 or not secrets.compare_digest(authorization or "", "Bearer " + token):
+        raise HTTPException(403, "Release authentication required")
+    try:
+        jobs.reconcile(job_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"ok": True}
 
 
 _operation_lock = jobs.surface_work_lock

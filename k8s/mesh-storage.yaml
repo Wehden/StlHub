@@ -1,0 +1,12 @@
+# Apply before switching /work from emptyDir. Drain existing jobs first.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: stlhub-mesh-work
+  namespace: stlhub
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 20Gi

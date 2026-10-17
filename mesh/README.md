@@ -149,3 +149,22 @@ Whole-surface repair produced 163,276 triangles and a watertight result; sampled
 p95 displacement was 0.0267 mm and sample maximum 0.8000 mm. This intentionally
 triggers the inspection acknowledgment. The model itself is private test data
 and is not included in the repository.
+
+## Job durability
+
+`/work` must use persistent storage in production. Each accepted job has an
+atomically replaced, fsynced `job.json`, reference image, and eventual outputs.
+A file lock permits only one worker process per journal. Corrupt journals fail
+startup; an unwritable journal stops new work and release readiness.
+
+Queued jobs resume after process replacement. A formerly running job becomes
+`error` with stage `interrupted`, and the queue stays held until an operator
+confirms the old GPU session stopped and reconciles it with the release token.
+No automatic replay of an uncertain remote operation occurs. Completed outputs
+remain available until the app acknowledges collection. The six-hour retention
+period applies only after collection or explicit project abandonment.
+
+`GET /activity` reports active work, uncollected results, and recovery holds to
+the app's authenticated release controller. See `docs/cd.md` for rollout and
+recovery procedures. The app and mesh private network boundary is still required;
+these job routes are not public per-user APIs.

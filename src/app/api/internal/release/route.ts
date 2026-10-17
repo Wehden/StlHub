@@ -1,0 +1,27 @@
+import { authenticatedRelease, releaseActivity, setReleaseDrain } from "@/lib/releaseControl";
+import { privateJson } from "@/lib/identity";
+import { meshActivity } from "@/lib/mesh";
+import { collectTerminalMeshJobs } from "@/lib/meshCollection";
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+async function status() {
+  await collectTerminalMeshJobs();
+  const local = releaseActivity(), mesh = await meshActivity();
+  return { ...local, mesh, ready: Boolean(local.drain) && !local.admissions && !local.tasks && !local.jobs && !mesh.active && !mesh.uncollected && !mesh.recovery_held };
+}
+export async function GET(request: Request) {
+  if (!authenticatedRelease(request)) return privateJson({ error: "Release authentication required" }, { status: 403 });
+  try { return privateJson(await status()); }
+  catch { return privateJson({ error: "Cannot verify release readiness" }, { status: 503 }); }
+}
+export async function POST(request: Request) {
+  if (!authenticatedRelease(request)) return privateJson({ error: "Release authentication required" }, { status: 403 });
+  const body = await request.json().catch(() => null);
+  if (typeof body?.releaseId !== "string" || typeof body?.draining !== "boolean") return privateJson({ error: "Invalid release request" }, { status: 400 });
+  try {
+    setReleaseDrain(body.releaseId, body.draining);
+    return privateJson(body.draining ? await status() : { ...releaseActivity(), resumed: true });
+  } catch (error) {
+    return privateJson({ error: error instanceof Error ? error.message : "Release control failed" }, { status: 409 });
+  }
+}

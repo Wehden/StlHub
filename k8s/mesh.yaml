@@ -28,11 +28,7 @@ spec:
         app.kubernetes.io/name: stlhub-mesh
     spec:
       automountServiceAccountToken: false
-      # PLACEMENT IS A DEFAULT, NOT A REQUIREMENT. This pod holds no persistent
-      # volume, so it can be moved freely. What the workload actually needs is an
-      # amd64 node with ~12GiB of memory headroom (the mender's own ceiling is
-      # 8GiB) and ~20GiB of scratch disk for the /work emptyDir. It needs no GPU
-      # of its own — the GPU work happens on whichever node runs TRELLIS.
+      # /work is durable. PVC node affinity constrains future placement.
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -55,6 +51,11 @@ spec:
             - name: http
               containerPort: 8000
           env:
+            - name: RELEASE_CONTROL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: stlhub-release-control
+                  key: token
             - name: TRELLIS_URL
               value: http://trellis2.trellis2.svc.cluster.local:7860
             # A cold Jetson reconstruction is minutes; this bounds one whole job.
@@ -88,7 +89,7 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 3
           # /livez is purely local. Liveness must never depend on TRELLIS: a
-          # restart here discards the in-memory queue and the running job.
+          # restart interrupts remote sessions even though the journal is durable.
           livenessProbe:
             httpGet:
               path: /livez
@@ -105,18 +106,15 @@ spec:
             runAsNonRoot: true
             runAsUser: 10001
           volumeMounts:
-            # Per-job scratch: reference image, GLB, STL. Everything here is
-            # reconstructable and the service reaps finished jobs itself, so an
-            # emptyDir is right — a restart losing in-flight work is expected
-            # and the app treats a stalled job as failed.
+            # Accepted job journal, references and uncollected results.
             - name: work
               mountPath: /work
             - name: tmp
               mountPath: /tmp
       volumes:
         - name: work
-          emptyDir:
-            sizeLimit: 20Gi
+          persistentVolumeClaim:
+            claimName: stlhub-mesh-work
         - name: tmp
           emptyDir: {}
 ---

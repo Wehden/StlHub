@@ -91,7 +91,7 @@ export function ensureBuildWorker() {
   globalThis.__stlhubBuildWorker.unref();
 }
 
-export async function enqueueBuildRequest(request: Request, projectId: string, kind: BuildTask["kind"]) {
+export async function enqueueBuildRequest(request: Request, projectId: string, kind: BuildTask["kind"], retryKey?: string) {
   const identity = requestIdentity(request);
   if (!identity) return authenticationRequired();
   const project = getOwnedProject(projectId, identity);
@@ -129,11 +129,22 @@ export async function enqueueBuildRequest(request: Request, projectId: string, k
     else body.model ??= project.model;
   }
   const task = db.transaction(() => {
+    if (retryKey) {
+      const existing = db.prepare("SELECT * FROM build_tasks WHERE retry_key = ? AND project_id = ?").get(retryKey, projectId) as StoredTask | undefined;
+      if (existing) return existing;
+    }
     const active = db.prepare("SELECT * FROM build_tasks WHERE project_id = ? AND status IN ('queued','running')").get(projectId) as StoredTask | undefined;
-    if (active) return active.kind === kind && active.body === JSON.stringify(body) ? active : null;
+    if (active) {
+      if (active.kind !== kind || active.body !== JSON.stringify(body)) return null;
+      if (retryKey) {
+        const changed = db.prepare("UPDATE build_tasks SET retry_key = ? WHERE id = ? AND (retry_key IS NULL OR retry_key = ?)").run(retryKey, active.id, retryKey);
+        if (!changed.changes) return null;
+      }
+      return active;
+    }
     const id = randomUUID(), now = Date.now();
-    db.prepare("INSERT INTO build_tasks(id, project_id, kind, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(id, projectId, kind, JSON.stringify(body), now, now);
+    db.prepare("INSERT INTO build_tasks(id, project_id, kind, body, created_at, updated_at, retry_key) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(id, projectId, kind, JSON.stringify(body), now, now, retryKey ?? null);
     return db.prepare("SELECT * FROM build_tasks WHERE id = ?").get(id) as StoredTask;
   }).immediate();
   if (!task) return privateJson({ error: "A build is already queued or running for this model. Wait for it to finish before submitting another." }, { status: 409 });

@@ -1,3 +1,4 @@
+import { withAuthenticatedAdmission } from "@/lib/releaseControl";
 import {
   requestIdentity,
   authenticationRequired,
@@ -39,7 +40,7 @@ export async function GET(
     );
   }
 }
-export async function POST(
+async function admittedPOST(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
@@ -88,4 +89,8 @@ export async function POST(
       { status: 422 },
     );
   }
+}
+
+export async function POST(...args: Parameters<typeof admittedPOST>) {
+  return withAuthenticatedAdmission(args[0], (await args[1].params).id, () => admittedPOST(...args));
 }

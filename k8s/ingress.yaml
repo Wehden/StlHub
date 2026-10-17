@@ -9,7 +9,7 @@ metadata:
     app.kubernetes.io/name: stlhub
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
-    traefik.ingress.kubernetes.io/router.middlewares: laminarauth-laminarauth-strip-identity@kubernetescrd,laminarauth-laminarauth-forwardauth@kubernetescrd
+    traefik.ingress.kubernetes.io/router.middlewares: laminarauth-laminarauth-strip-identity@kubernetescrd,laminarauth-laminarauth-forwardauth@kubernetescrd,stlhub-stlhub-unavailable@kubernetescrd
 spec:
   ingressClassName: traefik
   rules:
@@ -17,6 +17,44 @@ spec:
       http:
         paths:
           - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: stlhub
+                port:
+                  name: web
+
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: stlhub-unavailable
+  namespace: stlhub
+spec:
+  errors:
+    status: ["502-504"]
+    service:
+      name: stlhub-welcome
+      port: 80
+    query: /unavailable
+---
+# Keep API error bodies and Retry-After intact; HTML outage pages are for pages.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: stlhub-protected-api
+  namespace: stlhub
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+    traefik.ingress.kubernetes.io/router.priority: "100"
+    traefik.ingress.kubernetes.io/router.middlewares: laminarauth-laminarauth-strip-identity@kubernetescrd,laminarauth-laminarauth-forwardauth@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: stl.wehden.com
+      http:
+        paths:
+          - path: /api
             pathType: Prefix
             backend:
               service:

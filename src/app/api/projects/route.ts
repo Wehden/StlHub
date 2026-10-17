@@ -1,3 +1,4 @@
+import { withAuthenticatedAdmission } from "@/lib/releaseControl";
 import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
 import { createProject, listProjects } from "@/lib/queries";
 import { DEFAULT_MODEL, isModelChoice } from "@/lib/modelChoices";
@@ -19,7 +20,7 @@ export async function GET(request: Request) {
   }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
-export async function POST(request: Request) {
+async function admittedPOST(request: Request) {
   const identity = requestIdentity(request);
   if (!identity) return authenticationRequired();
   const body = await request.json().catch(() => ({}));
@@ -32,4 +33,8 @@ export async function POST(request: Request) {
   const brief = typeof body?.brief === "string" && body.brief.trim() ? body.brief.trim() : null;
   const project = createProject(identity, name, model, brief);
   return privateJson({ project }, { status: 201 });
+}
+
+export async function POST(...args: Parameters<typeof admittedPOST>) {
+  return withAuthenticatedAdmission(args[0], undefined, () => admittedPOST(...args));
 }
