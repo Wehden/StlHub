@@ -2,7 +2,7 @@ import { db } from "@/lib/db";
 import fs from "node:fs";
 import { enqueueBuildRequest } from "@/lib/buildTasks";
 import { getOwnedJob } from "@/lib/queries";
-import { getRemoteJob } from "@/lib/mesh";
+import { getRemoteJob, MeshTerminalError } from "@/lib/mesh";
 import { referencePath } from "@/lib/storage";
 import { authenticationRequired, privateJson, requestIdentity } from "@/lib/identity";
 import { withAdmission } from "@/lib/releaseControl";
@@ -18,8 +18,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (existing) return privateJson({ task: existing }, { status: 202 });
     if (job.status !== "error" || !job.remote_job_id) return privateJson({ error: "Only a confirmed stopped reconstruction can be retried." }, { status: 409 });
     try {
-      const remote = await getRemoteJob(job.remote_job_id);
-      if (!remote.retry_safe) return privateJson({ error: "Retry is held until the previous GPU session is confirmed stopped. Your reference image is saved." }, { status: 409 });
+      let retrySafe = false;
+      try {
+        const remote = await getRemoteJob(job.remote_job_id);
+        retrySafe = remote.status === "error" && remote.retry_safe === true;
+      } catch (error) {
+        if (!(error instanceof MeshTerminalError)) throw error;
+        const proof = db.prepare("SELECT mesh_retry_safe FROM jobs WHERE id = ?").get(id) as { mesh_retry_safe: number } | undefined;
+        retrySafe = proof?.mesh_retry_safe === 1;
+      }
+      if (!retrySafe) return privateJson({ error: "Retry is held until the previous GPU session is confirmed stopped. Your reference image is saved." }, { status: 409 });
       const bytes = fs.readFileSync(referencePath(id));
       const form = new FormData();
       form.set("image", new File([bytes], "saved-reference.png", { type: "image/png" }));

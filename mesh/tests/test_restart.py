@@ -277,3 +277,22 @@ else: refused=False
 print(json.dumps({'input':j.image_path.exists(),'output':j.stl_path.exists(),'refused':refused}))
 ''')
     assert result == {'input':True,'output':True,'refused':True}
+
+
+@pytest.mark.parametrize('interrupted', [False, True])
+def test_failed_job_collection_cleanup_and_reconciliation(tmp_path, interrupted):
+    before=child(tmp_path, f'''
+j=jobs.submit(b'reference','ref.png')
+j.status='error';j.stage={'interrupted' if interrupted else 'failed'!r};j.finished_at=1
+(j.dir/'reconstruction.glb').write_bytes(b'partial')
+jobs._persist(j)
+jobs.acknowledge(j.job_id)
+jobs._reap()
+retained=j.dir.exists()
+if {interrupted!r}:
+    jobs.reconcile(j.job_id)
+    jobs._reap()
+print(json.dumps({{'retained_until_reconciled':retained,'removed':not j.dir.exists()}}))
+''')
+    assert before == {'retained_until_reconciled':interrupted,'removed':True}
+    assert child(tmp_path, 'print(json.dumps(jobs.activity()))') == {'active':0,'uncollected':0,'recovery_held':False}

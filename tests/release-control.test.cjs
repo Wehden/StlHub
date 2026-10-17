@@ -72,3 +72,103 @@ test('saved-reference retry rejects another owner and an unconfirmed provider se
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM build_tasks WHERE project_id=?').get(p.id).n,0);
   } finally {global.fetch=originalFetch;}
 });
+
+test('release collection acknowledges recorded safe errors and persists retry proof first', async()=>{
+  const route=require('../.test-build/app/api/internal/release/route');
+  const p=q.createProject('karl@wehden.com','failed collection','qwen','owl');
+  const j=q.createJob(p.id,'trellis');
+  q.updateJob(j.id,{status:'error',remote_job_id:j.id});
+  const originalFetch=global.fetch, acknowledgements=[];
+  try {
+    global.fetch=async(url,init)=>{
+      if(String(url).endsWith('/activity')) return Response.json({active:0,uncollected:0,recovery_held:false});
+      if(String(url).endsWith('/ack')) { acknowledgements.push(String(url)); return Response.json({ok:true}); }
+      return Response.json({status:'error',retry_safe:true});
+    };
+    const response=await route.GET(new Request('http://local',{headers:{authorization:'Bearer '+'a'.repeat(40)}}));
+    assert.equal(response.status,200);
+    assert.ok(acknowledgements.some(url=>url.includes(j.id)));
+    assert.equal(db.prepare('SELECT mesh_acked FROM jobs WHERE id=?').get(j.id).mesh_acked,1);
+  } finally {global.fetch=originalFetch;}
+});
+
+test('failed acknowledgements retry after reload and preserve proof before cleanup',async()=>{
+  const p=q.createProject('karl@wehden.com','ack retry','qwen','owl'), j=q.createJob(p.id,'trellis');
+  q.updateJob(j.id,{status:'error',remote_job_id:j.id});
+  let attempts=0;
+  const originalFetch=global.fetch;
+  try {
+    global.fetch=async(url)=>{
+      if(String(url).endsWith('/ack')) {
+        assert.equal(db.prepare('SELECT mesh_retry_safe FROM jobs WHERE id=?').get(j.id).mesh_retry_safe,1);
+        if(++attempts===1) throw Error('lost acknowledgement');
+        return Response.json({ok:true});
+      }
+      return Response.json({status:'error',retry_safe:true});
+    };
+    const modulePath=require.resolve('../.test-build/lib/meshCollection');
+    await assert.rejects(require(modulePath).collectTerminalMeshJobs());
+    assert.equal(db.prepare('SELECT mesh_acked FROM jobs WHERE id=?').get(j.id).mesh_acked,0);
+    delete require.cache[modulePath];
+    await require(modulePath).collectTerminalMeshJobs();
+    assert.equal(attempts,2);
+    assert.equal(db.prepare('SELECT mesh_acked FROM jobs WHERE id=?').get(j.id).mesh_acked,1);
+  } finally {global.fetch=originalFetch;}
+});
+
+test('collection waits for remote termination and reconciliation',async()=>{
+  const p=q.createProject('karl@wehden.com','held error','qwen','owl'), j=q.createJob(p.id,'trellis');
+  q.updateJob(j.id,{status:'error',remote_job_id:j.id});
+  let remote={status:'running',retry_safe:false}, acks=0;
+  const originalFetch=global.fetch;
+  try {
+    global.fetch=async(url)=>{
+      if(String(url).endsWith('/ack')) {acks++;return Response.json({ok:true});}
+      return Response.json(remote);
+    };
+    const collect=require('../.test-build/lib/meshCollection').collectTerminalMeshJobs;
+    await collect();
+    remote={status:'error',retry_safe:false}; await collect();
+    assert.equal(acks,0);
+    assert.equal(db.prepare('SELECT mesh_retry_safe FROM jobs WHERE id=?').get(j.id).mesh_retry_safe,0);
+    remote.retry_safe=true; await collect();
+    assert.equal(acks,1);
+    assert.equal(db.prepare('SELECT mesh_acked FROM jobs WHERE id=?').get(j.id).mesh_acked,1);
+  } finally {global.fetch=originalFetch;}
+});
+
+test('saved reference remains retryable after reaping only with durable proof',async()=>{
+  const retry=require('../.test-build/app/api/jobs/[id]/retry/route');
+  const owner='karl@wehden.com', p=q.createProject(owner,'reaped retry','qwen','owl'), j=q.createJob(p.id,'trellis');
+  q.updateJob(j.id,{status:'error',remote_job_id:j.id});
+  fs.writeFileSync(require('../.test-build/lib/storage').referencePath(j.id),Buffer.from('saved image'));
+  const req=()=>new Request('http://local/retry',{method:'POST',headers:{'X-Laminarauth-Identity':owner,'X-Laminarauth-Identity-Kind':'email','X-Laminarauth-Route':'stlhub-main'}});
+  const context={params:Promise.resolve({id:j.id})}, originalFetch=global.fetch;
+  try {
+    global.fetch=async()=>new Response('',{status:404});
+    assert.equal((await retry.POST(req(),context)).status,409);
+    db.prepare('UPDATE jobs SET mesh_retry_safe=1 WHERE id=?').run(j.id);
+    global.fetch=async()=>new Response('',{status:503});
+    assert.equal((await retry.POST(req(),context)).status,409);
+    global.fetch=async()=>new Response('',{status:404});
+    assert.equal((await retry.POST(req(),context)).status,202);stop();
+    assert.ok(fs.existsSync(require('../.test-build/lib/storage').referencePath(j.id)));
+  } finally {global.fetch=originalFetch;stop();}
+});
+
+test('idle watcher collects failed jobs without waiting for a deployment',async()=>{
+  const p=q.createProject('karl@wehden.com','idle collection','qwen','owl'), j=q.createJob(p.id,'trellis');
+  q.updateJob(j.id,{status:'error',remote_job_id:j.id});
+  const originalFetch=global.fetch;
+  try {
+    global.fetch=async()=>Response.json({status:'error',retry_safe:true,ok:true});
+    require('../.test-build/lib/trellisJob').ensureWatcher();
+    const deadline=Date.now()+7000;
+    while(!db.prepare('SELECT mesh_acked FROM jobs WHERE id=?').get(j.id).mesh_acked && Date.now()<deadline)
+      await new Promise(resolve=>setTimeout(resolve,25));
+    assert.equal(db.prepare('SELECT mesh_acked FROM jobs WHERE id=?').get(j.id).mesh_acked,1);
+  } finally {
+    clearInterval(global.__stlhubJobWatcher);global.__stlhubJobWatcher=undefined;
+    global.fetch=originalFetch;
+  }
+});

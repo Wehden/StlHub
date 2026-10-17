@@ -1,3 +1,4 @@
+import { collectTerminalMeshJobs } from "./meshCollection";
 import { trackAcceptedWork } from "./releaseControl";
 import fs from "node:fs";
 import path from "node:path";
@@ -154,7 +155,7 @@ async function tick(): Promise<void> {
   ticking = true;
   try {
     const active = listActiveJobs();
-    if (active.length === 0) return;
+
     for (const job of active) {
       try {
         await trackAcceptedWork(() => advance(job));
@@ -187,6 +188,11 @@ async function tick(): Promise<void> {
           console.warn(`[trellis] poll failed for job ${job.id}, will retry: ${message}`);
         }
       }
+    }
+    try {
+      await trackAcceptedWork(collectTerminalMeshJobs);
+    } catch (error) {
+      console.warn(`[trellis] collection pending: ${String(error)}`);
     }
   } finally {
     ticking = false;
@@ -275,6 +281,7 @@ async function advance(job: JobRow): Promise<void> {
   }).immediate();
   if (!committed) return;
   await acknowledgeRemoteJob(job.remote_job_id);
+  db.prepare("UPDATE jobs SET mesh_acked = 1 WHERE id = ?").run(job.id);
   touchProject(job.project_id);
 
   // Mesh evaluation. A reconstruction has no source script to inspect, so the
