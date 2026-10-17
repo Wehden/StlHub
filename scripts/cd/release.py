@@ -71,7 +71,8 @@ def read_images(directory, sha):
 
 
 def release_control(action, release_id, image):
-    # Runs in-cluster with only the release token. No production pod exec or
+    # Runs in-cluster with the release token and optional page credentials.
+    # No production pod exec or
     # service-account token is available inside this Job.
     name = 'stlhub-control-' + release_id + '-' + action
     script = (Path(__file__).parent / 'control.js').read_text()
@@ -86,6 +87,11 @@ def release_control(action, release_id, image):
                             {'name': 'RELEASE_CONTROL_TOKEN', 'valueFrom': {'secretKeyRef': {'name': 'stlhub-release-control', 'key': 'token'}}}],
                         'securityContext': {'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True, 'capabilities': {'drop': ['ALL']}},
                         'resources': {'requests': {'cpu': '50m', 'memory': '64Mi'}, 'limits': {'cpu': '500m', 'memory': '256Mi'}}}]}}}}
+    if action == 'verify':
+        env = manifest['spec']['template']['spec']['containers'][0]['env']
+        for name, key in [('STLHUB_AUTH_USER', 'user'), ('STLHUB_AUTH_PASSWORD', 'password')]:
+            env.append({'name': name, 'valueFrom': {'secretKeyRef': {
+                'name': 'stlhub-auth', 'key': key, 'optional': True}}})
     kubectl('create', '-f', '-', data=json.dumps(manifest))
     deadline = time.monotonic() + 2250
     while time.monotonic() < deadline:

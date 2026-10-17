@@ -32,7 +32,10 @@ async function control(body) {
     if (!state.ready || state.drain?.release_id !== releaseId) throw new Error('Release is not drained and ready');
     const h=await fetch(`${base}/api/health`,{signal:AbortSignal.timeout(15000)});
     if (!h.ok || (await h.json()).status !== 'ok') throw new Error('Application health failed');
-    const p=await fetch(`${base}/getting-started`,{signal:AbortSignal.timeout(15000)});
+    const user=process.env.STLHUB_AUTH_USER ?? '', password=process.env.STLHUB_AUTH_PASSWORD ?? '';
+    if (Boolean(user) !== Boolean(password)) throw new Error('Basic authentication is half-configured');
+    const pageHeaders=user ? {authorization:`Basic ${Buffer.from(`${user}:${password}`).toString('base64')}`} : {};
+    const p=await fetch(`${base}/getting-started`,{headers:pageHeaders,redirect:'error',signal:AbortSignal.timeout(15000)});
     if (!p.ok || !(await p.text()).includes('The journey from idea to print')) throw new Error('Getting-started route failed');
     console.log(JSON.stringify({action,releaseId,readiness:true,guide:true,fullGenerationTested:false})); return;
   }

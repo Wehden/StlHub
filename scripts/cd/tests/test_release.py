@@ -108,3 +108,23 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(run.call_count,1)
 
 if __name__ == '__main__': unittest.main()
+
+
+class ControlManifestTests(unittest.TestCase):
+    def test_optional_page_credentials_are_only_mounted_for_verification(self):
+        for action in ['verify', 'drain', 'resume']:
+            manifests=[]
+            def kube(*args, **kwargs):
+                if args[0]=='create':
+                    manifests.append(json.loads(kwargs['data']))
+                    return ''
+                return json.dumps({'status':{'succeeded':1}})
+            with patch.object(r,'kubectl',side_effect=kube):
+                r.release_control(action,'fixture','fixture-image')
+            env=manifests[0]['spec']['template']['spec']['containers'][0]['env']
+            entries={entry['name']:entry for entry in env}
+            for name,key in [('STLHUB_AUTH_USER','user'),('STLHUB_AUTH_PASSWORD','password')]:
+                if action=='verify':
+                    self.assertEqual(entries[name]['valueFrom']['secretKeyRef'],{'name':'stlhub-auth','key':key,'optional':True})
+                else:
+                    self.assertNotIn(name,entries)

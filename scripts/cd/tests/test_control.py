@@ -26,3 +26,28 @@ class ControlTests(unittest.TestCase):
         result=self.run_control('{protocol:1,ready:true,drain:{release_id:"fixture"}}')
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertIn('"ready":true',result.stdout)
+
+    def test_verify_guide_with_optional_basic_auth(self):
+        setup='''
+        global.fetch=async(url,options={})=>{
+          const auth=options.headers?.authorization;
+          if(url.endsWith('/api/internal/release')) {
+            if(auth!=='Bearer never-print-this-token') throw Error('wrong control authentication');
+            return {ok:true,json:async()=>({protocol:1,ready:true,drain:{release_id:'fixture'}})};
+          }
+          if(url.endsWith('/api/health')) return {ok:true,json:async()=>({status:'ok'})};
+          if(url.endsWith('/getting-started')) {
+            const expected=process.env.EXPECT_BASIC==='1' ? 'Basic '+Buffer.from('fixture-user:fixture-password').toString('base64') : undefined;
+            return {ok:auth===expected,text:async()=> 'The journey from idea to print'};
+          }
+          throw Error('unexpected route');
+        };
+        '''
+        for user,password,enabled,success in [('', '',False,True),('fixture-user','fixture-password',True,True),('fixture-user','wrong',True,False),('fixture-user','',True,False)]:
+            with self.subTest(user=user,enabled=enabled,success=success):
+                result=subprocess.run(['node','-e',setup+SCRIPT],capture_output=True,text=True,timeout=5,
+                    env=dict(os.environ,RELEASE_ACTION='verify',RELEASE_ID='fixture',RELEASE_CONTROL_TOKEN='never-print-this-token',
+                             STLHUB_AUTH_USER=user,STLHUB_AUTH_PASSWORD=password,EXPECT_BASIC='1' if enabled else '0'))
+                self.assertEqual(result.returncode==0,success,result.stderr)
+                for secret in ['never-print-this-token','fixture-password']:
+                    self.assertNotIn(secret,result.stdout+result.stderr)
