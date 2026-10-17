@@ -1,3 +1,4 @@
+import { getJob } from "./queries";
 import { db } from "./db";
 import { acknowledgeRemoteJob, getRemoteJob, MeshTerminalError } from "./mesh";
 
@@ -12,6 +13,20 @@ export async function collectTerminalMeshJobs(): Promise<void> {
     try {
       if (row.status === "error") {
         const remote = await getRemoteJob(row.remote_job_id);
+        if (remote.status === "done") {
+          const job = getJob(row.id);
+          if (job) {
+            const { completeRemoteJob } = await import("./trellisJob");
+            try {
+              await completeRemoteJob(job, remote);
+            } catch (error) {
+              // A missing artifact is not a missing job. Keep collection
+              // pending rather than treating its HTTP 404 as an acknowledgement.
+              failure = error;
+            }
+          }
+          continue;
+        }
         // A local timeout is not proof that GPU work stopped. Keep interrupted
         // jobs until reconciliation so the durable retry proof can be recorded.
         if (remote.status !== "error" || remote.retry_safe !== true) continue;

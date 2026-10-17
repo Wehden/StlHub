@@ -14,6 +14,7 @@ import {
   getRemoteJob,
   submitTrellisJob,
   type TrellisOptions,
+  type RemoteJobStatus,
 } from "./mesh";
 import {
   addGeneration,
@@ -240,6 +241,12 @@ async function advance(job: JobRow): Promise<void> {
     return;
   }
 
+  await completeRemoteJob(job, remote);
+}
+
+/** Also used when a locally timed-out job subsequently completes remotely. */
+export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): Promise<void> {
+  if (remote.status !== "done" || !job.remote_job_id || !getJob(job.id)) return;
   updateJob(job.id, { stage: "downloading mesh", progress: 0.9 });
 
   const generationId = job.id;
@@ -270,6 +277,8 @@ async function advance(job: JobRow): Promise<void> {
     setMeshMetadata(generationId, { raw: Boolean(original) });
     updateJob(job.id, {
       status: "done",
+      error: null,
+      poll_failing_since: null,
       stage: "done",
       progress: 1,
       generation_id: generationId,

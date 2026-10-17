@@ -172,3 +172,41 @@ test('idle watcher collects failed jobs without waiting for a deployment',async(
     global.fetch=originalFetch;
   }
 });
+
+for (const [reason, downloadStatus] of [['Lost contact with the mesh service', 503], ['Gave up after running', 404]]) {
+  test(`collects late remote success after ${reason}`,async()=>{
+    const owner='karl@wehden.com', p=q.createProject(owner,'late completion','qwen','owl'), j=q.createJob(p.id,'trellis');
+    q.updateJob(j.id,{remote_job_id:j.id,started_at:1});q.failJob(j.id,reason);
+    const originalFetch=global.fetch;
+    const openscad=require('../.test-build/lib/openscad'), enrich=require('../.test-build/lib/enrich');
+    const render=openscad.renderStlThumbnail, enrichOriginal=enrich.enrichInBackground;
+    openscad.renderStlThumbnail=async()=>true;enrich.enrichInBackground=()=>{};
+    let failDownload=true, acks=0;
+    const stl=Buffer.from('late completed STL fixture');
+    try {
+      global.fetch=async(url)=>{
+        const location=String(url);
+        if(location.endsWith('/ack')) {
+          assert.equal(q.getJob(j.id).status,'done');
+          assert.deepEqual(fs.readFileSync(require('../.test-build/lib/storage').stlPath(j.id)),stl);
+          acks++;return Response.json({ok:true});
+        }
+        if(location.endsWith('/stl')) {
+          if(failDownload) return new Response('',{status:downloadStatus});
+          return new Response(stl);
+        }
+        if(location.endsWith('/original')) return new Response('',{status:404});
+        return Response.json({status:'done',report:null});
+      };
+      const collect=require('../.test-build/lib/meshCollection').collectTerminalMeshJobs;
+      await assert.rejects(collect());
+      assert.equal(q.getJob(j.id).status,'error');assert.equal(acks,0);
+      failDownload=false;await collect();await collect();
+      assert.equal(q.getJob(j.id).status,'done');
+      assert.equal(q.getJob(j.id).generation_id,j.id);
+      assert.equal(q.getJob(j.id).error,null);
+      assert.equal(acks,1);
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM generations WHERE project_id=?').get(p.id).n,1);
+    } finally {global.fetch=originalFetch;openscad.renderStlThumbnail=render;enrich.enrichInBackground=enrichOriginal;}
+  });
+}
