@@ -213,3 +213,10 @@ The operator verification also found that optional credential setup reused the
 job-name variable. The Python controller then polled `STLHUB_AUTH_PASSWORD`
 instead of its verification Job. The environment-variable loop now uses a separate
 name, and the regression test checks the exact polled and returned Job name.
+
+The corrected controller completed an operator release of the exact merged-main
+images with receipt status `ready`. All 14 public-route samples passed; that
+observer had no test cookie. Separately, the signed-in browser verified the guide,
+reconstruction, matching STL download after replacement, and orientation preview
+after resume. Automatic CD remains pending merge and a successful run of the
+controller fixes in PR #29.
