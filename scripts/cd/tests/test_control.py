@@ -52,3 +52,35 @@ class ControlTests(unittest.TestCase):
                 self.assertEqual(result.returncode==0,success,result.stderr)
                 for secret in ['never-print-this-token','fixture-password']:
                     self.assertNotIn(secret,result.stdout+result.stderr)
+
+    def test_connection_startup_race_retries_same_drain_request(self):
+        setup = """
+        let calls=0;
+        global.setTimeout=(callback)=>{callback();return 0;};
+        global.fetch=async(url,options)=>{
+          calls++;
+          if(calls<=3) {
+            if(JSON.parse(options.body).releaseId!=='fixture') throw Error('wrong owner');
+            throw Error('connect ECONNREFUSED');
+          }
+          if(calls===4 && JSON.parse(options.body).draining!==true) throw Error('lost drain');
+          return {ok:true,json:async()=>({protocol:1,ready:true,drain:{release_id:'fixture'}})};
+        };
+        process.on('exit',()=>{if(calls!==5)process.exitCode=1;});
+        """
+        result=subprocess.run(['node','-e',setup+SCRIPT],capture_output=True,text=True,timeout=5,
+            env=dict(os.environ,RELEASE_ACTION='drain',RELEASE_ID='fixture',RELEASE_CONTROL_TOKEN='never-print-this-token'))
+        self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_connection_retry_is_bounded_and_does_not_log_errors_with_secrets(self):
+        setup = """
+        let now=0;
+        Date.now=()=>now;
+        global.setTimeout=(callback,ms)=>{now+=ms;callback();return 0;};
+        global.fetch=async()=>{throw Error('never-print-this-token');};
+        """
+        result=subprocess.run(['node','-e',setup+SCRIPT],capture_output=True,text=True,timeout=5,
+            env=dict(os.environ,RELEASE_ACTION='drain',RELEASE_ID='fixture',RELEASE_CONTROL_TOKEN='never-print-this-token'))
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('after 60 seconds',result.stderr)
+        self.assertNotIn('never-print-this-token',result.stdout+result.stderr)
