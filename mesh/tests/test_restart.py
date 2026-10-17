@@ -30,6 +30,7 @@ def test_fresh_process_recovers_accepted_job(tmp_path, state, collected):
     before = child(tmp_path, f'''
 j=jobs.submit(b"reference", "input.png")
 j.status={state!r}
+if j.status=="running": j.remote_started=True
 j.collected={collected!r}
 if j.status=="done": j.stl_path.write_bytes(b"completed STL fixture")
 jobs._persist(j)
@@ -139,3 +140,140 @@ jobs.recover()
 print(json.dumps({{"held":jobs.recovery_held(),"retry_safe":jobs.get({before['id']!r}).as_dict()['retry_safe']}}))
 ''')
     assert result=={'held':False,'retry_safe':True}
+
+
+@pytest.mark.parametrize('failure,held', [('connect', False), ('deadline', False), ('submit', True), ('result', True), ('preprocess', True)])
+def test_provider_failure_queue_and_restart(tmp_path, failure, held):
+    result = child(tmp_path, f'''
+from app import trellis
+class Stop(BaseException): pass
+calls=[]
+durable=[]
+class Remote:
+    def result(self, timeout):
+        if {failure!r} == 'result': raise TimeoutError('reply lost')
+        return 'prepared.png'
+    def cancel(self): pass
+class Client:
+    def submit(self, api_name, **kwargs):
+        journal=json.loads((first.dir/'job.json').read_text())
+        durable.append(journal['remote_started'])
+        calls.append(api_name)
+        if {failure!r} == 'submit' or ({failure!r} == 'preprocess' and api_name == '/preprocess_image_1'):
+            raise ConnectionError('transport lost')
+        return Remote()
+def client():
+    if {failure!r} == 'connect': raise ConnectionError('provider unavailable')
+    return Client()
+trellis._client=client
+if {failure!r} == 'deadline': trellis.TRELLIS_TIMEOUT_S=-1
+first=jobs.submit(b'reference','ref.png')
+second=jobs.submit(b'reference','ref.png')
+get=jobs._pending.get
+def bounded_get(*args, **kwargs):
+    if jobs._pending.empty(): raise Stop()
+    return get(*args, **kwargs)
+jobs._pending.get=bounded_get
+jobs.time.sleep=lambda _: (_ for _ in ()).throw(Stop())
+try: jobs._run_forever()
+except Stop: pass
+print(json.dumps({{'first':first.as_dict(),'second':second.as_dict(),'held':jobs.recovery_held(),'calls':calls,'durable':durable}}))
+''')
+    assert result['held'] == held
+    assert result['first']['retry_safe'] == (not held)
+    assert result['second']['status'] == ('queued' if held else 'error')
+    if not held:
+        assert result['calls'] == []
+    assert result['durable'] == ([True] * len(result['calls']))
+    if held:
+        assert result['calls'][0] == '/start_session'
+    after = child(tmp_path, 'print(json.dumps(jobs.activity()))')
+    assert after['recovery_held'] == held
+    assert after['active'] == int(held)
+
+
+@pytest.mark.parametrize('artifact', ['reference.png', 'model.stl', 'job.reaped'])
+def test_restart_during_collected_job_reap(tmp_path, artifact):
+    child(tmp_path, f'''
+j=jobs.submit(b'reference','ref.png')
+j.status='done';j.finished_at=1;j.collected=True
+j.stl_path.write_bytes(b'output')
+jobs._persist(j)
+class Crash(BaseException): pass
+unlink=Path.unlink
+def interrupted_unlink(path, *args, **kwargs):
+    unlink(path, *args, **kwargs)
+    if path.name == {artifact!r}: raise Crash()
+Path.unlink=interrupted_unlink
+try: jobs._reap()
+except Crash: pass
+print(json.dumps({{'id':j.job_id}}))
+''')
+    result = child(tmp_path, 'print(json.dumps(jobs.activity()))')
+    assert result == {'active': 0, 'uncollected': 0, 'recovery_held': False}
+
+
+@pytest.mark.parametrize('started', [False, True, None])
+def test_restart_respects_durable_session_boundary(tmp_path, started):
+    child(tmp_path, f'''
+j=jobs.submit(b'reference','ref.png')
+j.status='running';j.remote_started={started!r}
+jobs._persist(j)
+if j.remote_started is None:
+    journal=j.dir/'job.json'
+    data=json.loads(journal.read_text());data.pop('remote_started')
+    journal.write_text(json.dumps(data))
+print(json.dumps(j.as_dict()))
+''')
+    result=child(tmp_path, 'print(json.dumps(jobs.activity()))')
+    assert result['recovery_held'] == (started is not False)
+
+
+@pytest.mark.parametrize('artifact', ['reference.png', 'model.stl'])
+def test_uncollected_missing_artifact_still_fails_closed(tmp_path, artifact):
+    child(tmp_path, f'''
+j=jobs.submit(b'reference','ref.png')
+j.status='done';j.finished_at=1
+j.stl_path.write_bytes(b'output');jobs._persist(j)
+(j.dir/{artifact!r}).unlink()
+print(json.dumps(j.as_dict()))
+''')
+    result=child(tmp_path, '''
+try: jobs.recover()
+except ValueError: print(json.dumps({'failed_closed':True}))
+else: print(json.dumps({'failed_closed':False}))
+''')
+    assert result['failed_closed']
+
+
+def test_restart_after_reap_marker_before_artifact_deletion(tmp_path):
+    before=child(tmp_path, '''
+j=jobs.submit(b'reference','ref.png')
+j.status='done';j.finished_at=1;j.collected=True
+j.stl_path.write_bytes(b'output');jobs._persist(j)
+class Crash(BaseException): pass
+def crash(directory): raise Crash()
+jobs._remove_reaped=crash
+try: jobs._reap()
+except Crash: pass
+print(json.dumps({'marked':(j.dir/'job.reaped').exists(),'input':j.image_path.exists(),'output':j.stl_path.exists()}))
+''')
+    assert before == {'marked':True,'input':True,'output':True}
+    assert child(tmp_path, 'print(json.dumps(jobs.activity()))')['active'] == 0
+    assert not list(tmp_path.glob('*/job.reaped'))
+
+
+def test_reap_commit_failure_preserves_artifacts_and_closes_admission(tmp_path):
+    result=child(tmp_path, '''
+j=jobs.submit(b'reference','ref.png')
+j.status='done';j.finished_at=1;j.collected=True
+j.stl_path.write_bytes(b'output');jobs._persist(j)
+def disk_error(*args): raise OSError('disk error')
+jobs.os.replace=disk_error
+jobs._reap()
+try: jobs.submit(b'new','ref.png')
+except RuntimeError: refused=True
+else: refused=False
+print(json.dumps({'input':j.image_path.exists(),'output':j.stl_path.exists(),'refused':refused}))
+''')
+    assert result == {'input':True,'output':True,'refused':True}

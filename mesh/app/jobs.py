@@ -52,6 +52,8 @@ class Job:
     collected: bool = False
     reconciled: bool = False
     remote_finished: bool = False
+    # None preserves the conservative hold for journals from older versions.
+    remote_started: bool | None = None
     abandoned: bool = False
 
     @property
@@ -126,6 +128,8 @@ def recover() -> None:
             _journal_lock.close()
         _journal_lock = (WORK_ROOT / ".worker.lock").open("a")
         fcntl.flock(_journal_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for marker in WORK_ROOT.glob("*/job.reaped"):
+            _remove_reaped(marker.parent)
         recovered = {}
         for journal in sorted(WORK_ROOT.glob("*/job.json")):
             data = json.loads(journal.read_text())
@@ -139,8 +143,8 @@ def recover() -> None:
                 raise ValueError("Missing accepted job input: " + str(journal))
             if job.status == "running":
                 job.status = "error"
-                job.stage = "failed" if job.remote_finished else "interrupted"
-                job.error = ("Mesh conditioning interrupted by a service restart. Your reference is saved and can be retried." if job.remote_finished else "Reconstruction interrupted by a service restart. Your reference is saved. Retry is held until the previous GPU session is confirmed stopped.")
+                job.stage = "interrupted" if job.remote_started is not False and not job.remote_finished else "failed"
+                job.error = ("Reconstruction interrupted by a service restart before submission or after remote completion. Your reference is saved and can be retried." if job.stage == "failed" else "Reconstruction interrupted by a service restart. Your reference is saved. Retry is held until the previous GPU session is confirmed stopped.")
                 job.finished_at = time.time()
                 _persist(job)
             if job.status == "done" and not job.stl_path.is_file():
@@ -252,6 +256,7 @@ def submit(
 
     job = Job(
         job_id=job_id,
+        remote_started=False,
         image_path=image_path,
         seed=seed,
         resolution=resolution,
@@ -308,7 +313,7 @@ def _run_forever() -> None:
         except Exception as exc:  # one bad job must not kill the worker
             log.exception("job %s failed", job_id)
             job.status = "error"
-            job.stage = "failed" if job.remote_finished else "interrupted"
+            job.stage = "interrupted" if job.remote_started is not False and not job.remote_finished else "failed"
             job.error = str(exc)
             job.finished_at = time.time()
             job.collected = job.abandoned
@@ -330,6 +335,11 @@ def _process(job: Job) -> None:
         job.progress = fraction
         _persist(job)
 
+    def session_starting() -> None:
+        # Persist before submit: losing its response must never permit replay.
+        job.remote_started = True
+        _persist(job)
+
     glb = job.dir / "reconstruction.glb"
     trellis.reconstruct(
         job.image_path,
@@ -339,6 +349,7 @@ def _process(job: Job) -> None:
         ss_sampling_steps=job.ss_sampling_steps,
         decimation_target=job.decimation_target,
         progress=progress,
+        session_starting=session_starting,
     )
 
     job.remote_finished = True
@@ -373,6 +384,7 @@ def _process(job: Job) -> None:
 
 def _reap() -> None:
     """Drop finished jobs, and their files, once the app has had time to collect."""
+    global _storage_error
     cutoff = time.time() - RETENTION_S
     with _lock:
         stale = [
@@ -382,11 +394,29 @@ def _reap() -> None:
             and (job.stage != "interrupted" or job.reconciled)
         ]
         for job in stale:
+            # Commit removal before touching artifacts. A restart can finish
+            # cleanup without interpreting partial deletion as job corruption.
+            try:
+                os.replace(job.dir / "job.json", job.dir / "job.reaped")
+                fd = os.open(job.dir, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            except OSError:
+                _storage_error = "Job reap commit failed; operator recovery required"
+                log.exception("could not commit reap for %s", job.job_id)
+                return
             _jobs.pop(job.job_id, None)
-    for job in stale:
-        try:
-            for child in sorted(job.dir.rglob("*"), reverse=True):
+            _remove_reaped(job.dir)
+
+
+def _remove_reaped(directory: Path) -> None:
+    try:
+        for child in sorted(directory.rglob("*"), reverse=True):
+            if child.name != "job.reaped":
                 child.unlink() if child.is_file() else child.rmdir()
-            job.dir.rmdir()
-        except OSError as exc:
-            log.warning("could not reap %s: %s", job.dir, exc)
+        (directory / "job.reaped").unlink()
+        directory.rmdir()
+    except OSError as exc:
+        log.warning("could not reap %s: %s", directory, exc)

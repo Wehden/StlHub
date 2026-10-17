@@ -11,6 +11,7 @@ if os.environ.get('FIXTURE_NO_WORKER') == '1':
     jobs.ensure_worker = lambda: None
 
 def reconstruct(image, output, **kwargs):
+    kwargs['session_starting']()
     kwargs['progress']('fixture GPU running', 0.2)
     while os.environ.get('FIXTURE_HOLD') == '1':
         time.sleep(0.05)

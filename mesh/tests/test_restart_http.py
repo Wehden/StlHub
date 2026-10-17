@@ -39,11 +39,11 @@ def server(root, **options):
             process.wait(timeout=5)
 
 
-def wait_job(client, job_id, status):
+def wait_job(client, job_id, status, stage=None):
     deadline=time.monotonic()+10
     while time.monotonic()<deadline:
         body=client.get('/jobs/'+job_id).json()
-        if body.get('status')==status: return body
+        if body.get('status')==status and (stage is None or body.get('stage')==stage): return body
         time.sleep(0.05)
     raise AssertionError(body)
 
@@ -56,7 +56,7 @@ def test_http_job_and_artifact_survive_process_replacement(tmp_path, phase):
         assert response.status_code==202
         job_id=response.json()['job_id']
         target='done' if phase=='collected' else phase
-        wait_job(client,job_id,target)
+        wait_job(client,job_id,target,stage='fixture GPU running' if phase=='running' else None)
         checksum=None
         if target=='done':
             result=client.get(f'/jobs/{job_id}/stl')

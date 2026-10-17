@@ -66,7 +66,7 @@ def reachable() -> bool:
         return False
 
 
-def _call(client: Client, deadline: float, api_name: str, **kwargs):
+def _call(client: Client, deadline: float, api_name: str, *, before_submit=lambda: None, **kwargs):
     """One Gradio call, bounded by what is left of the job's deadline.
 
     `client.predict` blocks with no timeout at all, so a stalled Gradio request
@@ -77,6 +77,7 @@ def _call(client: Client, deadline: float, api_name: str, **kwargs):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TrellisError(f"{api_name} not started: the job's {TRELLIS_TIMEOUT_S:.0f}s budget is spent")
+    before_submit()
     job = client.submit(api_name=api_name, **kwargs)
     try:
         return job.result(timeout=remaining)
@@ -99,6 +100,7 @@ def reconstruct(
     decimation_target: int = 200_000,
     texture_size: int = 1024,
     progress=lambda stage, fraction: None,
+    session_starting=lambda: None,
 ) -> Path:
     """Run one image through TRELLIS and write the extracted GLB to `out_glb`.
 
@@ -119,7 +121,7 @@ def reconstruct(
     deadline = time.monotonic() + TRELLIS_TIMEOUT_S
 
     progress("starting session", 0.05)
-    _call(client, deadline, "/start_session")
+    _call(client, deadline, "/start_session", before_submit=session_starting)
 
     progress("preprocessing image", 0.1)
     prepared = _call(client, deadline, "/preprocess_image_1", image=handle_file(str(image_path)))
