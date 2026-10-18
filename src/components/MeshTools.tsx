@@ -13,7 +13,7 @@ export function MeshReport({ report }: { report: OperationReport }) {
         triangles
       </p>
       <p>
-        {report.operation === "repair"
+        {(report.operation === "repair" || report.operation === "solidify")
           ? "Sampled surface change"
           : report.operation === "orient" ? "Shape deformation (rigid movement excluded)" : "Vertex movement"}
         : 95% ≤ {report.p95_displacement_mm.toFixed(3)} mm; maximum{" "}
@@ -139,6 +139,10 @@ export function MeshTools({
           Preview smoothing
         </button>
       </div>
+      <div className="space-y-2">
+        <button disabled={busy} onClick={() => void request({ generationId: generation.id, operation: "solidify" })} className="rounded border border-border px-3 py-2 text-xs disabled:opacity-40">Preview make solid</button>
+        <p className="text-xs text-neutral-400">For sculptures with an unwanted hollow skin. Fills cavities and may close small gaps or alter fine detail. Uses the selected STL; requires a closed surface. Preview and acknowledge before saving a new version.</p>
+      </div>
       <div className="flex flex-wrap gap-2">
         <select aria-label="Rotation axis" value={axis} onChange={e => setAxis(e.target.value)} className="rounded bg-surface-2 px-2 text-xs">
           <option value="x">X axis</option><option value="y">Y axis</option><option value="z">Z axis</option>
@@ -169,7 +173,7 @@ export function MeshTools({
           <p className="text-xs">
             {preview.report.operation === "smooth"
               ? `${preview.report.strength} smoothing`
-              : preview.report.operation === "orient" ? "Orientation" : "Repair"}{" "}
+              : preview.report.operation === "orient" ? "Orientation" : preview.report.operation === "solidify" ? "Make solid" : "Repair"}{" "}
             preview · source version {preview.parent.slice(0, 8)}
             {preview.original ? " · original TRELLIS surface" : ""}
           </p>
@@ -206,7 +210,7 @@ export function MeshTools({
                   setAcceptedId(e.target.checked ? preview.id : null)
                 }
               />
-              I inspected and accept the reported surface change.
+              {preview.report.operation === "solidify" ? "I inspected the preview and accept filling cavities and the reported surface changes." : "I inspected and accept the reported surface change."}
             </label>
           )}
           <div className="flex gap-3">
