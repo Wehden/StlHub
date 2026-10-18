@@ -337,7 +337,7 @@ export function describeOutcome(report: import("./mesh").MeshReport | null): str
   }
 
   const lines: string[] = [
-    `Reconstructed a mesh from your image with TRELLIS and conditioned it for printing.`,
+    `Reconstructed a mesh from your image with TRELLIS and converted it to an STL.`,
     ``,
     `- Watertight: ${report.watertight ? "yes" : "no"}`,
     `- Bodies: ${report.bodies_in} in, ${report.bodies_out} out`,
@@ -346,6 +346,8 @@ export function describeOutcome(report: import("./mesh").MeshReport | null): str
   if (report.volume_drift_pct !== null) {
     lines.push(`- Volume drift: ${report.volume_drift_pct.toFixed(4)}%`);
   }
+  lines.push("", "Watertight means closed edges; it does not establish printability. Wall thickness, self-intersections, supports, and slicer behavior still need checking.");
+  for (const warning of report.quality?.warnings ?? []) lines.push(`- ${warning}`);
   const applied = report.rungs.filter((r) => r.result === "applied").map((r) => r.name);
   if (applied.length > 0) {
     lines.push(`- Repairs applied: ${applied.join(", ")}`);

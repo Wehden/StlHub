@@ -141,9 +141,11 @@ class ConditionReport:
     largest_body_volume_pct: float | None = None
     bodies_for_80pct_volume: int | None = None
     diagnosis: str | None = None
+    quality: dict | None = None
 
     def as_dict(self) -> dict:
         return {
+            "quality": self.quality,
             "watertight": self.watertight,
             "bodies_in": self.bodies_in,
             "bodies_out": self.bodies_out,
@@ -569,6 +571,8 @@ def condition(
     *, allow_voxel_remesh: bool = False,
 ) -> ConditionReport:
     """Full pipeline: load, split, repair per body, join, scale, export STL."""
+    from .quality import assess
+
     report = ConditionReport()
 
     def finish_surface(surface: trimesh.Trimesh) -> tuple[trimesh.Trimesh, Rung]:
@@ -589,6 +593,19 @@ def condition(
     # note in rung_mend. For an open input the figure is reported as unavailable
     # rather than as a large fake drift.
     volume_baseline_valid = bool(mesh.is_watertight)
+
+    # A closed multi-shell object can include intentionally inward-facing cavity
+    # boundaries. Per-body orientation/drop-small-body triage destroys that meaning.
+    if mesh.is_watertight and mesh.is_winding_consistent and count_components(mesh) > 1:
+        report.bodies_in = report.bodies_out = count_components(mesh)
+        report.faces_out = len(mesh.faces)
+        report.watertight = True
+        report.scale_factor = scale_to_print(mesh, target_max_mm)
+        report.quality = assess(mesh)
+        report.rungs.append(Rung("closed shells", "not_needed", "Preserved shell winding and geometry; cavity/overlap review required"))
+        stl_path.parent.mkdir(parents=True, exist_ok=True)
+        mesh.export(str(stl_path))
+        return report
 
     bodies, dropped = significant_bodies(mesh)
     report.bodies_in = len(bodies)
@@ -632,7 +649,7 @@ def condition(
             report.diagnosis = (
                 f"coherent reconstruction: one dominant body holding "
                 f"{report.largest_body_volume_pct:.0f}% of the volume. Defects here are the "
-                "kind a repair ladder can address."
+                "kind the repair ladder will attempt; inspect its result before printing."
             )
     if dropped:
         report.rungs.append(
@@ -668,11 +685,12 @@ def condition(
             report.refused = (
                 f"watertight, but rebuilt by filling across {total_components} scattered "
                 "shells — "
-                "printable, though the surface is unlikely to match what you asked for. "
+                "the surface is unlikely to match what you asked for, and printability is unverified. "
                 "A part that can be described geometrically will come out far better "
                 "from the parametric method."
             )
         stl_path.parent.mkdir(parents=True, exist_ok=True)
+        report.quality = assess(whole)
         whole.export(str(stl_path))
         return report
 
@@ -752,5 +770,6 @@ def condition(
             )
 
     stl_path.parent.mkdir(parents=True, exist_ok=True)
+    report.quality = assess(joined)
     joined.export(str(stl_path))
     return report
