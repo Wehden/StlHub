@@ -168,3 +168,21 @@ period applies only after collection or explicit project abandonment.
 the app's authenticated release controller. See `docs/cd.md` for rollout and
 recovery procedures. The app and mesh private network boundary is still required;
 these job routes are not public per-user APIs.
+
+### Topology and thin-region screening
+
+`quality` in conditioning and operation reports separates basic topology from
+printability. It counts boundary/non-manifold edges and face-connected surface
+components without using `split()`, which may fill holes. Closed, consistently
+wound multi-shell inputs retain their winding and all components: an inward
+boundary can describe a cavity, so flipping every component outward changes the
+solid even when no vertex moves.
+
+Closed, consistently wound results also get 256 reproducible, area-weighted
+inward normal rays, processed in batches of 32. Hits below 0.4 mm trigger a
+thin-region warning. This fixed screening distance is not a printer profile or
+a guaranteed minimum wall thickness. Sampling can miss features; intersections
+can make ray distances ambiguous. Misses and calculation failures are reported.
+Self-intersections, complete wall thickness, shell containment, supports and
+slicer toolpaths remain unverified. Saving an intentional hollow model is still
+allowed; these findings must not be presented as a printability certificate.

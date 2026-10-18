@@ -689,6 +689,12 @@ function ProjectWorkspace({ id }: { id: string }) {
               )}
             </div>
           </div>
+          {sourceReport && (
+            <div className="border-t border-border px-4 py-3 text-xs text-amber-400">
+              <p>Watertightness alone does not establish printability. Check wall thickness, intersections, supports, and the sliced result before printing.</p>
+              {sourceReport.quality?.warnings.map((warning, index) => <p key={index}>{warning}</p>)}
+            </div>
+          )}
           {sourceReport && !sourceReport.watertight && (
             <p className="border-t border-border px-4 py-3 text-xs text-amber-400">
               This mesh is not watertight. Surface detail was retained; further repair is needed before printing.

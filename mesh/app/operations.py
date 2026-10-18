@@ -4,7 +4,8 @@ from pathlib import Path
 import json
 import numpy as np
 import trimesh
-from .condition import load_mesh, _mend
+from .condition import load_mesh, _mend, count_components
+from .quality import assess
 
 PASSES = {"light": 10, "medium": 30, "strong": 80}
 
@@ -130,7 +131,7 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
             warnings.append(
                 "Repair could not close this mesh without rebuilding the surface. No voxel fallback was used."
             )
-    if operation == "repair":
+    if operation == "repair" and (not result.is_winding_consistent or count_components(result) == 1):
         result.fix_normals(multibody=True)
     if not result.is_winding_consistent:
         warnings.append("Result has inconsistent face winding.")
@@ -145,8 +146,11 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
         )
     if not result.is_watertight:
         warnings.append("Result is not watertight; orientation and smoothing do not repair topology.")
-    warnings.append("Self-intersections are not certified by these checks.")
+    quality = assess(result)
+    warnings.extend(quality["warnings"])
+    warnings.append("Watertightness alone does not establish printability. Unchecked: " + ", ".join(quality["unchecked"]) + ".")
     report = dict(
+        quality=quality,
         operation=operation,
         rotation=rotation if operation == "orient" else None,
         strength=strength if operation == "smooth" else None,

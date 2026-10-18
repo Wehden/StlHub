@@ -112,6 +112,9 @@ test('even legacy voxel success reports disclose surface loss; open results are 
   const base = { watertight: true, bodies_in: 6, bodies_out: 1, faces_in: 189559, faces_out: 65624, volume_drift_pct: null,
     rungs: [{ name: 'voxel remesh', result: 'applied' }], refused: null };
   assert.match(trellis.describeOutcome(base), /Fine detail may be lost/);
+  assert.match(trellis.describeOutcome(base), /does not establish printability/);
+  assert.doesNotMatch(trellis.describeOutcome(base), /conditioned it for printing/);
+  assert.match(trellis.describeOutcome({ ...base, quality: { warnings: ['2 face-connected surface components; a single solid has not been established.'] } }), /2 face-connected surface components/);
   const failed = trellis.describeOutcome({ ...base, watertight: false, rungs: [], refused: 'surface repair failed' });
   assert.match(failed, /repair the mesh before printing/);
   assert.doesNotMatch(failed, /mesh is usable/);
