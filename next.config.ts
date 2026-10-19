@@ -14,12 +14,9 @@ const nextConfig: NextConfig = {
     return [{ source: "/api/:path*", headers: [{ key: "Cache-Control", value: "private, no-store, max-age=0" }] }];
   },
   experimental: {
-    // src/proxy.ts exists (optional Basic auth), and with a proxy Next buffers
-    // request bodies up to this cap — default 10MB, silently TRUNCATING beyond it
-    // rather than failing. Image uploads are accepted up to MAX_UPLOAD_BYTES
-    // (16MB), so without this a 12MB photo would arrive as a corrupt 10MB one.
-    // See docs -> config/next-config-js/proxyClientMaxBodySize.
-    proxyClientMaxBodySize: "20mb",
+    // Keep a byte beyond the 64 MiB STL limit visible to the streaming
+    // validator: Next proxy otherwise silently truncates larger bodies.
+    proxyClientMaxBodySize: "65mb",
   },
   turbopack: {
     // Pin the workspace root: a lockfile in a parent directory outside this repo

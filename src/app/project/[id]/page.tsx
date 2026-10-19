@@ -32,6 +32,7 @@ const METHOD_BADGE: Record<BuildMethod, string> = {
   parametric: "Parametric",
   "generated-image": "Generated image",
   "uploaded-image": "Your image",
+  "imported-stl": "Imported STL",
 };
 
 function parseJson<T>(raw: string | null): T | null {
@@ -570,9 +571,9 @@ function ProjectWorkspace({ id }: { id: string }) {
             {models.find((c) => c.value === project.model)?.label ?? project.model}
           </span>
         )}
-        {latestGeneration?.source === "trellis" && (
+        {(latestGeneration?.source === "trellis" || latestGeneration?.source === "imported") && (
           <span className="max-w-full break-words rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-neutral-400">
-            reconstructed
+            {latestGeneration?.source === "imported" ? "Imported STL" : "reconstructed"}
           </span>
         )}
 

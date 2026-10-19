@@ -1,0 +1,52 @@
+const {test,after}=require('node:test');
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),Module=require('node:module');
+const build=path.resolve(__dirname,'../.test-build'),resolve=Module._resolveFilename;
+Module._resolveFilename=function(id,...args){return resolve.call(this,id.startsWith('@/')?path.join(build,id.slice(2)):id,...args)};
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'stl-import-'));process.env.STORAGE_ROOT=root;
+const {validateStl,readStlUpload,STL_IMPORT_LIMIT}=require('../.test-build/lib/stlImport');
+const {POST}=require('../.test-build/app/api/projects/import/route');
+const {db}=require('../.test-build/lib/db');
+const q=require('../.test-build/lib/queries');
+const {stlPath}=require('../.test-build/lib/storage');
+const binary=Buffer.alloc(134);binary.write('solid binary header');binary.writeUInt32LE(1,80);binary.writeFloatLE(1,108);binary.writeFloatLE(1,124);
+const ascii=Buffer.from('solid triangle\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid triangle');
+const identity={'X-Laminarauth-Identity':'import@example.com','X-Laminarauth-Identity-Kind':'email','X-Laminarauth-Route':'stlhub-main'};
+function request(body=binary,headers=identity){return new Request('http://local/api/projects/import',{method:'POST',headers:{...headers,'X-STL-Filename':'existing.stl'},body});}
+after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true})});
+test('binary solid header and ASCII are accepted; malformed and non-finite inputs are rejected',()=>{
+ assert.equal(validateStl(binary),1);assert.equal(validateStl(ascii),1);
+ for(const bytes of [Buffer.alloc(0),binary.subarray(0,133),Buffer.from('not stl'),Buffer.concat([ascii,Buffer.from('\ngarbage')]),Buffer.from(ascii.toString().replace('vertex 1','vertex 1e999'))]) assert.throws(()=>validateStl(bytes));
+ const nan=Buffer.from(binary);nan.writeFloatLE(NaN,96);assert.throws(()=>validateStl(nan));
+});
+test('import preserves bytes, creates private owned project, and labels provenance',async()=>{
+ for(const bytes of [binary,ascii]){
+  const response=await POST(request(bytes));assert.equal(response.status,201);assert.match(response.headers.get('cache-control'),/private/);
+  const {project,generation}=await response.json();assert.equal(project.owner_identity,'import@example.com');
+  assert.equal(generation.source,'imported');assert.equal(generation.method,'imported-stl');assert.equal(generation.scad_code,'');
+  assert.deepEqual(fs.readFileSync(stlPath(generation.id)),bytes);
+  assert.equal(q.getOwnedProject(project.id,'other@example.com'),undefined);
+ }
+});
+test('unauthenticated or invalid imports create no projects',async()=>{
+ const count=()=>db.prepare('SELECT count(*) AS n FROM projects').get().n;
+ const before=count();assert.equal((await POST(request(binary,{}))).status,401);
+ assert.equal((await POST(request(Buffer.from('invalid')))).status,400);assert.equal(count(),before);
+});
+test('streaming limit works without Content-Length and cancels oversized bodies',async()=>{
+ let cancelled=false;
+ const stream=new ReadableStream({start(controller){controller.enqueue(new Uint8Array(STL_IMPORT_LIMIT));controller.enqueue(new Uint8Array(1));},cancel(){cancelled=true;}});
+ await assert.rejects(readStlUpload(new Request('http://local',{method:'POST',body:stream,duplex:'half'})),/64 MiB/);assert.ok(cancelled);
+});
+test('release drain blocks import before reading or writing geometry',async()=>{
+ const release=require('../.test-build/lib/releaseControl');
+ release.setReleaseDrain('import-test',true);
+ try {assert.equal((await POST(request())).status,503);} finally {release.setReleaseDrain('import-test',false);}
+});
+test('database failure rolls back project and removes the newly written STL',async()=>{
+ const before=fs.readdirSync(path.join(root,'stl')).sort();
+ const projects=db.prepare('SELECT count(*) AS n FROM projects').get().n;
+ db.exec("CREATE TRIGGER import_failure BEFORE INSERT ON generations BEGIN SELECT RAISE(ABORT, 'injected storage failure'); END");
+ try {await assert.rejects(POST(request()),/injected storage failure/);} finally {db.exec('DROP TRIGGER import_failure');}
+ assert.equal(db.prepare('SELECT count(*) AS n FROM projects').get().n,projects);
+ assert.deepEqual(fs.readdirSync(path.join(root,'stl')).sort(),before);
+});

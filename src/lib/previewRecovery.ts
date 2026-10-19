@@ -56,6 +56,8 @@ export function recoverMissingPreview() {
         return;
       }
       retryAfter.delete(generation.id);
+      // Imported geometry gets a thumbnail, never unsolicited model calls.
+      if (generation.source === "imported") return;
       const job = db.prepare("SELECT prompt FROM jobs WHERE generation_id = ? LIMIT 1").get(generation.id) as { prompt: string | null } | undefined;
       // Use the recorded request history at this version, never today's brief.
       const intent = job?.prompt ?? getMessages(generation.project_id)
