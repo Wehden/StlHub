@@ -63,3 +63,14 @@ test('empty filename stems get an identifiable project name',async()=>{
   assert.equal((await response.json()).project.name,'Imported STL');
  }
 });
+test('malformed long ASCII numbers reject without blocking the server',()=>{
+ const {spawnSync}=require('node:child_process');
+ // Run outside the test process so a regression cannot hang the suite.
+ const script=`const {validateStl}=require(${JSON.stringify(path.join(build,'lib/stlImport.js'))}); for(const token of ['9'.repeat(300000)+'x','1.'+'9'.repeat(300000)+'x','1e'+'9'.repeat(300000)+'x']) { const input=Buffer.from('solid x\\nfacet normal '+token+' 0 1\\nouter loop\\nvertex 0 0 0\\nvertex 1 0 0\\nvertex 0 1 0\\nendloop\\nendfacet\\nendsolid x'); try { validateStl(input); process.exit(2); } catch(e) { if (!/Invalid ASCII STL triangle/.test(e.message)) throw e; } }`;
+ const result=spawnSync(process.execPath,['-e',script],{encoding:'utf8',timeout:2000});
+ assert.equal(result.status,0,result.error?.message ?? result.stderr);
+});
+test('ASCII numeric grammar preserves decimals, signs and exponents',()=>{
+ const bytes=Buffer.from('solid x\nfacet normal +0 -0 1.\nouter loop\nvertex .0 0e0 0\nvertex +1.0e+0 0 0\nvertex 0 .1E1 -0.0\nendloop\nendfacet\nendsolid x');
+ assert.equal(validateStl(bytes),1);
+});

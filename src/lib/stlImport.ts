@@ -48,7 +48,9 @@ export function validateStl(bytes: Buffer): number {
       !/^solid(?:[ \t].*)?$/i.test(text.slice(0, headerEnd).trimEnd()) ||
       !/^endsolid(?:[ \t].*)?$/i.test(text.slice(footerStart + 1)))
     throw new Error("Invalid or truncated STL file");
-  const number = "[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?";
+  // Decimal digits follow a mandatory dot, so adjacent digit quantifiers
+  // cannot repeatedly repartition a malformed long integer token.
+  const number = "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?";
   const vector = `(${number})\\s+(${number})\\s+(${number})`;
   const facet = new RegExp(`\\s*facet\\s+normal\\s+${vector}\\s+outer\\s+loop\\s+vertex\\s+${vector}\\s+vertex\\s+${vector}\\s+vertex\\s+${vector}\\s+endloop\\s+endfacet`, "iy");
   const body = text.slice(headerEnd + 1, footerStart);
