@@ -105,3 +105,41 @@ test('deleting during rendering does not leave a stale PNG',async()=>{
   assert.equal(q.getGeneration(id),undefined);assert.equal(fs.existsSync(thumbnailPath(id)),false);
  } finally {renderer.renderStlThumbnail=async()=>false;}
 });
+
+test('project polling retries failed imports without health probes, respecting ownership, drain and backoff', async () => {
+ const design=require('../.test-build/lib/design');
+ design.modelAvailability=async()=>[];
+ const {GET}=require('../.test-build/app/api/projects/[id]/route');
+ const release=require('../.test-build/lib/releaseControl');
+ const previous=renderer.renderStlThumbnail;
+ const realNow=Date.now;
+ let finish;
+ const calls=[];
+ renderer.renderStlThumbnail=async id=>{calls.push(id);return false;};
+ const {project,generation}=await (await POST(request())).json();
+ const poll=(headers=identity)=>GET(new Request('http://local/api/projects/'+project.id,{headers}),{params:Promise.resolve({id:project.id})});
+ const flush=()=>new Promise(resolve=>setImmediate(resolve));
+ try {
+  assert.equal(calls.length,1);
+  assert.equal((await poll({})).status,401);
+  assert.equal((await poll({...identity,'X-Laminarauth-Identity':'other@example.com'})).status,404);
+  assert.equal(calls.length,1);
+  release.setReleaseDrain('poll-test',true);
+  assert.equal((await poll()).status,200);await flush();assert.equal(calls.length,1);
+  release.setReleaseDrain('poll-test',false);
+  await poll();await flush();assert.equal(calls.length,2);
+  await poll();await flush();assert.equal(calls.length,2);
+  Date.now=()=>realNow()+11*60_000;
+  renderer.renderStlThumbnail=id=>{calls.push(id);return new Promise(resolve=>{finish=resolve;});};
+  await poll();await poll();assert.deepEqual(calls,[generation.id,generation.id,generation.id]);
+  assert.equal(release.releaseActivity().admissions,1);
+  finish(true);await flush();
+  const result=await (await poll()).json();
+  assert.equal(result.generations.find(g=>g.id===generation.id).has_thumbnail,1);
+  assert.equal(release.releaseActivity().admissions,0);
+  assert.deepEqual(fs.readFileSync(stlPath(generation.id)),binary);
+ } finally {
+  finish?.(true);await flush();Date.now=realNow;renderer.renderStlThumbnail=previous;
+  release.setReleaseDrain('poll-test',false);
+ }
+});
