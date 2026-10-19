@@ -4,6 +4,8 @@ const build=path.resolve(__dirname,'../.test-build'),resolve=Module._resolveFile
 Module._resolveFilename=function(id,...args){return resolve.call(this,id.startsWith('@/')?path.join(build,id.slice(2)):id,...args)};
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'stl-import-'));process.env.STORAGE_ROOT=root;
 const {validateStl,readStlUpload,STL_IMPORT_LIMIT}=require('../.test-build/lib/stlImport');
+const renderer=require('../.test-build/lib/openscad');
+renderer.renderStlThumbnail=async()=>false;
 const {POST}=require('../.test-build/app/api/projects/import/route');
 const {db}=require('../.test-build/lib/db');
 const q=require('../.test-build/lib/queries');
@@ -73,4 +75,33 @@ test('malformed long ASCII numbers reject without blocking the server',()=>{
 test('ASCII numeric grammar preserves decimals, signs and exponents',()=>{
  const bytes=Buffer.from('solid x\nfacet normal +0 -0 1.\nouter loop\nvertex .0 0e0 0\nvertex +1.0e+0 0 0\nvertex 0 .1E1 -0.0\nendloop\nendfacet\nendsolid x');
  assert.equal(validateStl(bytes),1);
+});
+
+test('import renders its own thumbnail without a health request',async()=>{
+ let rendered;
+ renderer.renderStlThumbnail=async id=>{rendered=id;assert.equal(q.getGeneration(id).source,'imported');return true;};
+ try {
+  const response=await POST(request());assert.equal(response.status,201);
+  const {generation}=await response.json();assert.equal(rendered,generation.id);assert.equal(generation.has_thumbnail,1);
+  assert.deepEqual(fs.readFileSync(stlPath(generation.id)),binary);
+ } finally {renderer.renderStlThumbnail=async()=>false;}
+});
+test('thumbnail exception retains the saved import',async()=>{
+ renderer.renderStlThumbnail=async()=>{throw new Error('renderer unavailable');};
+ try {
+  const response=await POST(request());assert.equal(response.status,201);
+  const {generation}=await response.json();assert.equal(generation.has_thumbnail,0);
+  assert.deepEqual(fs.readFileSync(stlPath(generation.id)),binary);
+ } finally {renderer.renderStlThumbnail=async()=>false;}
+});
+test('deleting during rendering does not leave a stale PNG',async()=>{
+ const {thumbnailPath}=require('../.test-build/lib/storage');let id;
+ renderer.renderStlThumbnail=async value=>{
+  id=value;q.deleteProject(q.getGeneration(id).project_id);
+  fs.writeFileSync(thumbnailPath(id),'late png');return true;
+ };
+ try {
+  assert.equal((await POST(request())).status,404);
+  assert.equal(q.getGeneration(id),undefined);assert.equal(fs.existsSync(thumbnailPath(id)),false);
+ } finally {renderer.renderStlThumbnail=async()=>false;}
 });
