@@ -186,3 +186,23 @@ can make ray distances ambiguous. Misses and calculation failures are reported.
 Self-intersections, complete wall thickness, shell containment, supports and
 slicer toolpaths remain unverified. Saving an intentional hollow model is still
 allowed; these findings must not be presented as a printability certificate.
+
+### Explicit make-solid preview
+
+`solidify` fills unwanted cavities in an already closed sculpture. It is separate
+from repair and never runs automatically. The selected STL is rasterized at
+`max(0.1 mm, longest dimension / 480)`, with a 0.2 mm pitch ceiling and a 64-million
+cell budget. Face subdivision is batched to fit the existing 4 GiB subprocess
+limit. Two grid steps of closing precede interior filling, followed by Taubin
+smoothing and a MeshFix pass if the reconstructed surface needs it.
+
+The result must be one consistently wound, closed, positive-volume component,
+with at most one million faces. Bidirectional sampled surface change above
+0.5 mm at p95 or 1.5 mm maximum is refused. An incomplete thin-region screen or
+more than 25% of rays below 0.4 mm also refuses the result. These are screening
+limits, not print certification. Smaller thin features may remain.
+
+Every saved solidification requires explicit preview acknowledgement, even when
+surface movement is small: filling a cavity changes the object. The source is
+retained as a separate version. This operation can bridge gaps and change detail;
+it is unsuitable for preserving intentional cavities or mechanical clearances.

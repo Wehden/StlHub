@@ -15,7 +15,7 @@ import { renderStlThumbnail } from "./openscad";
 
 export type Rotation = { axis: "x" | "y" | "z"; degrees: -90 | 90 | 180 };
 export type OperationReport = {
-  operation: "repair" | "smooth" | "orient";
+  operation: "repair" | "smooth" | "orient" | "solidify";
   rotation?: Rotation | null;
   strength: string | null;
   watertight: boolean;
@@ -62,7 +62,7 @@ export async function previewMeshOperation(
   projectId: string,
   identity: string,
   parentId: string,
-  operation: "repair" | "smooth" | "orient",
+  operation: "repair" | "smooth" | "orient" | "solidify",
   strength: string,
   original = false,
   rotation?: Rotation,
@@ -126,7 +126,7 @@ export async function saveMeshPreview(
   if (preview.savedId) return getGeneration(preview.savedId);
   if (!preview.report.can_save || (preview.report.operation === "repair" && preview.report.material_change))
     throw new Error("Repair is incomplete; the original has been retained");
-  if (preview.report.material_change && !acceptMaterialChange)
+  if ((preview.report.material_change || preview.report.operation === "solidify") && !acceptMaterialChange)
     throw new Error("Inspect and acknowledge the surface change before saving");
   const parent = getGeneration(preview.parent);
   if (!parent || parent.project_id !== projectId)

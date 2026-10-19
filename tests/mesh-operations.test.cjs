@@ -373,3 +373,22 @@ test('chat records rejected operation facts without opening a preview or generat
     assert.equal(q.getGenerations(p.id).length,1);
   } finally { llm.routeMeshChat = previousRoute; mesh.operateMesh = previousOperation; }
 });
+
+test("make solid always requires acknowledgement and saves a separate version", async () => {
+  const { p, g, owner } = seed();
+  const previous = report.operation;
+  report.operation = "solidify";
+  report.material_change = false; // Even an incomplete report cannot bypass acknowledgement.
+  try {
+    const response = await api.POST(req(owner, { generationId: g.id, operation: "solidify" }), ctx(p.id));
+    assert.equal(response.status, 200);
+    const { preview } = await response.json();
+    assert.equal(q.getGenerations(p.id).length, 1);
+    assert.equal((await api.POST(req(owner, { previewId: preview.id }), ctx(p.id))).status, 422);
+    const saved = await api.POST(req(owner, { previewId: preview.id, acceptMaterialChange: true }), ctx(p.id));
+    assert.equal(saved.status, 200);
+    assert.equal((await saved.json()).generation.parent_generation_id, g.id);
+    assert.equal(q.getGenerations(p.id).length, 2);
+    assert.equal(fs.readFileSync(storage.stlPath(g.id), "utf8"), "original");
+  } finally { report.operation = previous; }
+});

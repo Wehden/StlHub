@@ -199,7 +199,7 @@ async def mesh_operation(
     import asyncio, base64, json, signal, subprocess, sys, tempfile
     from pathlib import Path
 
-    if operation not in {"repair", "smooth", "orient"} or strength not in {
+    if operation not in {"repair", "smooth", "orient", "solidify"} or strength not in {
         "light",
         "medium",
         "strong",

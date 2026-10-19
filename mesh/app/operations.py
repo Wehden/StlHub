@@ -1,4 +1,4 @@
-"""Explicit surface operations. No voxel rebuilding; STL dimensions are preserved."""
+"""Explicit mesh operations; cavity filling is opt-in and previewed separately."""
 
 from pathlib import Path
 import json
@@ -6,6 +6,7 @@ import numpy as np
 import trimesh
 from .condition import load_mesh, _mend, count_components
 from .quality import assess
+from .solidify import make_solid
 
 PASSES = {"light": 10, "medium": 30, "strong": 80}
 
@@ -53,7 +54,7 @@ def distances(source, target):
 
 
 def operate(input_path: Path, output_path: Path, operation: str, strength="medium", rotation=None):
-    if operation not in {"repair", "smooth", "orient"} or strength not in PASSES:
+    if operation not in {"repair", "smooth", "orient", "solidify"} or strength not in PASSES:
         raise ValueError("Unknown operation or strength")
     original = load_mesh(input_path)
     if len(original.faces) > 1_000_000:
@@ -104,6 +105,11 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
             f"Taubin {PASSES[strength]} passes; {len(pinned)} protected vertices; {len(restored)} restored to prevent turnover"
         )
         displacement = np.linalg.norm(result.vertices - original.vertices, axis=1)
+    elif operation == "solidify":
+        result, solid_details = make_solid(original)
+        details.extend(solid_details)
+        displacement = np.concatenate([distances(original, result), distances(result, original)])
+        warnings.append("Cavities are intentionally filled. Small gaps may be bridged and fine surface detail changed. Inspect the preview and sliced toolpaths before printing.")
     else:
         if not (result.is_watertight and result.is_winding_consistent):
             result.update_faces(result.unique_faces())
@@ -147,8 +153,15 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
     if not result.is_watertight:
         warnings.append("Result is not watertight; orientation and smoothing do not repair topology.")
     quality = assess(result)
+    if operation == "solidify":
+        screen = quality["thin_region_screen"]
+        if (screen is None or screen["hits"] != screen["samples"]
+                or screen["below_screening_distance"] > screen["samples"] / 4):
+            raise ValueError("Make solid left widespread thin regions or an incomplete screen; source retained")
     warnings.extend(quality["warnings"])
     warnings.append("Watertightness alone does not establish printability. Unchecked: " + ", ".join(quality["unchecked"]) + ".")
+    if operation == "solidify" and (p95 > 0.5 or maximum > 1.5):
+        raise ValueError("Make solid exceeded surface-change limits; source retained")
     report = dict(
         quality=quality,
         operation=operation,
@@ -173,10 +186,10 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
             and result.is_watertight
             else None
         ),
-        material_change=material,
+        material_change=material or operation == "solidify",
         details=details,
         warnings=warnings,
-        can_save=operation in {"smooth", "orient"}
+        can_save=operation in {"smooth", "orient", "solidify"}
         or bool(result.is_watertight and result.is_winding_consistent and not material),
     )
     original.export(output_path.parent / "baseline.stl")
