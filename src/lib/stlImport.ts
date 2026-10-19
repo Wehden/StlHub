@@ -42,13 +42,16 @@ export function validateStl(bytes: Buffer): number {
   const text = bytes.toString("utf8").trim();
   // Consume the complete ASCII grammar rather than accepting a renamed file
   // or a partially valid mesh whose trailing triangles would be ignored.
-  const lines = text.split(/\r?\n/);
-  if (!/^solid(?:\s.*)?$/i.test(lines.shift() ?? "") || !/^endsolid(?:\s.*)?$/i.test(lines.pop() ?? ""))
+  const headerEnd = text.indexOf("\n");
+  const footerStart = text.lastIndexOf("\n");
+  if (headerEnd < 0 || footerStart <= headerEnd ||
+      !/^solid(?:[ \t].*)?$/i.test(text.slice(0, headerEnd).trimEnd()) ||
+      !/^endsolid(?:[ \t].*)?$/i.test(text.slice(footerStart + 1)))
     throw new Error("Invalid or truncated STL file");
   const number = "[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?";
   const vector = `(${number})\\s+(${number})\\s+(${number})`;
   const facet = new RegExp(`\\s*facet\\s+normal\\s+${vector}\\s+outer\\s+loop\\s+vertex\\s+${vector}\\s+vertex\\s+${vector}\\s+vertex\\s+${vector}\\s+endloop\\s+endfacet`, "iy");
-  const body = lines.join("\n");
+  const body = text.slice(headerEnd + 1, footerStart);
   let position = 0, count = 0;
   while (position < body.length) {
     facet.lastIndex = position;

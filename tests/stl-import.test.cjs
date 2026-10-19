@@ -50,3 +50,16 @@ test('database failure rolls back project and removes the newly written STL',asy
  assert.equal(db.prepare('SELECT count(*) AS n FROM projects').get().n,projects);
  assert.deepEqual(fs.readdirSync(path.join(root,'stl')).sort(),before);
 });
+test('newline-heavy ASCII rejects within a bounded heap',()=>{
+ const {spawnSync}=require('node:child_process');
+ const script=`const {validateStl}=require(${JSON.stringify(path.join(build,'lib/stlImport.js'))}); const input=Buffer.concat([Buffer.from('solid x\\n'),Buffer.alloc(16*1024*1024,10),Buffer.from('endsolid x')]); try { validateStl(input); process.exit(2); } catch(e) { if (!/no triangles/.test(e.message)) throw e; }`;
+ const result=spawnSync(process.execPath,['--max-old-space-size=96','-e',script],{encoding:'utf8',timeout:15000});
+ assert.equal(result.status,0,result.stderr);
+});
+test('empty filename stems get an identifiable project name',async()=>{
+ for(const filename of ['.stl','   .stl']){
+  const req=request();req.headers.set('X-STL-Filename',encodeURIComponent(filename));
+  const response=await POST(req);assert.equal(response.status,201);
+  assert.equal((await response.json()).project.name,'Imported STL');
+ }
+});

@@ -26,7 +26,7 @@ export async function POST(request: Request) {
     try {
       fs.writeFileSync(target, bytes, { flag: "wx" });
       const result = db.transaction(() => {
-        const project = createProject(requestIdentity(request)!, name.slice(0, -4), DEFAULT_MODEL, null);
+        const project = createProject(requestIdentity(request)!, name.slice(0, -4).trim() || "Imported STL", DEFAULT_MODEL, null);
         const generation = addGeneration(project.id, "", true, false, null, generationId, "imported", "imported-stl");
         return { project, generation };
       })();
