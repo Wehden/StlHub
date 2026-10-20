@@ -220,3 +220,37 @@ observer had no test cookie. Separately, the signed-in browser verified the guid
 reconstruction, matching STL download after replacement, and orientation preview
 after resume. Automatic CD remains pending merge and a successful run of the
 controller fixes in PR #29.
+
+## Approved-user directory prerequisite
+
+Before promoting the first release that sets `LAMINARAUTH_DIRECTORY_URL`:
+
+1. Deploy the companion LaminarAuth directory listener and its Service/ingress
+   NetworkPolicy from LaminarAuth PR #34. The listener exposes only
+   `GET /v1/approved-users` on port 8083 for the fixed `stlhub-main` scope.
+2. Provision the same random bearer token in Secret `stlhub-approval-directory`,
+   key `token`, in both the `laminarauth` and `stlhub` namespaces. Use the secret
+   provisioning workflow without printing the value or saving it in Git.
+3. Apply the STL Hub egress policy before enabling the endpoint:
+
+   ```sh
+   kubectl apply -f k8s/approval-directory-network-policy.yaml
+   ```
+
+CD deliberately does not create this NetworkPolicy or grant itself permission
+to do so. The default-deny policy otherwise blocks the directory on port 8083.
+This exception permits only app pods to reach the LaminarAuth console pods on
+that port; it grants no access to console management endpoints.
+
+CD carries the directory URL and optional token Secret reference into the app
+Deployment. Verify `/api/admin/users` as an admin reports
+`directory.status: available`, and confirm an approved zero-project user appears
+with `Approved` and `No activity yet`. Anonymous and non-admin requests must still
+be denied. A missing token, unreachable directory, or stale response leaves the
+app usable but shows unknown approval and an explicit incomplete-roster warning.
+
+STL compilation defaults to a 120-second budget; previews retain 30 seconds.
+`OPENSCAD_STL_TIMEOUT_MS` overrides the compilation budget, while an existing
+`OPENSCAD_TIMEOUT_MS` remains the fallback for both. Timeout failures remove any
+partial STL and report the applicable budget. Increasing these values does not
+fix invalid geometry or establish printability.
