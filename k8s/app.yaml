@@ -74,6 +74,12 @@ spec:
             - name: http
               containerPort: 3000
           env:
+            - name: ADMIN_IDENTITIES
+              valueFrom:
+                secretKeyRef:
+                  name: stlhub-admin
+                  key: identities
+                  optional: true
             - name: RELEASE_CONTROL_TOKEN
               valueFrom:
                 secretKeyRef:

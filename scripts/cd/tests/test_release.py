@@ -74,6 +74,18 @@ class ReleaseTests(unittest.TestCase):
         self.assertLess(next(i for i,c in enumerate(calls) if c[0]=='wait'),next(i for i,c in enumerate(calls) if c[0]=='patch'))
         self.assertEqual(len(receipt['previous']),3)
 
+    def test_admin_allowlist_is_wired_into_app_promotion_only(self):
+        calls, _ = self.exercise()
+        for call in calls:
+            if call[0] != 'patch':
+                continue
+            container = json.loads(call[-1])['spec']['template']['spec']['containers'][0]
+            if container['name'] == 'app':
+                self.assertEqual(container['env'], [{'name': 'ADMIN_IDENTITIES',
+                    'valueFrom': {'secretKeyRef': {'name': 'stlhub-admin', 'key': 'identities', 'optional': True}}}])
+            else:
+                self.assertNotIn('env', container)
+
     def test_failed_backup_or_newer_main_prevents_any_patch(self):
         for args in [{'backup_failure':True},{'stale':True},{'drain_failure':True}]:
             calls,receipt=self.exercise(**args)

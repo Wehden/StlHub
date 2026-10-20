@@ -29,3 +29,22 @@ export function privateJson(body: unknown, init: ResponseInit = {}): Response {
 export function authenticationRequired(): Response {
   return privateJson({ error: "Sign in to access your models." }, { status: 401 });
 }
+
+// Fixed allowlist rather than a role column: there is no user table, and the
+// set of admins changes rarely enough that a redeploy to edit it is fine.
+export function isAdminIdentity(identity: string): boolean {
+  const allowlist = (process.env.ADMIN_IDENTITIES ?? "")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  return allowlist.includes(identity.toLowerCase());
+}
+
+export function adminRequired(request: Request): { identity: string } | Response {
+  const identity = requestIdentity(request);
+  if (!identity) return authenticationRequired();
+  if (!isAdminIdentity(identity)) {
+    return privateJson({ error: "Admin access required." }, { status: 403 });
+  }
+  return { identity };
+}

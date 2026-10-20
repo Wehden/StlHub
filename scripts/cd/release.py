@@ -145,6 +145,12 @@ def promote(sha, directory, receipt_file):
             deployment = COMPONENTS[component]
             patch = {'spec': {'template': {'metadata': {'annotations': {'stlhub.wehden.com/source-sha': sha}},
                 'spec': {'containers': [{'name': component, 'image': images[component]}]}}}}
+            if component == 'app':
+                # CD patches images rather than applying k8s/app.yaml. Carry the
+                # admin configuration into the same drained rollout.
+                patch['spec']['template']['spec']['containers'][0]['env'] = [{
+                    'name': 'ADMIN_IDENTITIES', 'valueFrom': {'secretKeyRef': {
+                        'name': 'stlhub-admin', 'key': 'identities', 'optional': True}}}]
             promotion_started = True
             kubectl('patch', 'deployment', deployment, '--type=strategic', '-p', json.dumps(patch))
             kubectl('rollout', 'status', 'deployment/' + deployment, '--timeout=300s', timeout=320)
