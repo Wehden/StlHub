@@ -180,6 +180,24 @@ def exit_code(pod: str, timeout_s: int = 120) -> int | None:
     return None
 
 
+class SchedulingUnavailable(RuntimeError):
+    """A worker could not schedule before source or tests were sent."""
+
+
+def unschedulable(pod):
+    return (pod.get('status', {}).get('phase') == 'Pending' and any(
+        condition.get('type') == 'PodScheduled' and condition.get('status') == 'False'
+        and condition.get('reason') == 'Unschedulable'
+        for condition in pod.get('status', {}).get('conditions', [])))
+
+
+def fallback_eligible(receipt, was_cancelled):
+    return (not was_cancelled and receipt.get('scheduling_unavailable') is True
+            and receipt.get('source_sent') is False and receipt.get('steps') == {}
+            and receipt.get('exit_code') is None
+            and receipt.get('cleanup', {}).get('exit_status') == 0)
+
+
 def successful(receipt: dict, expected: list[str], was_cancelled: bool) -> bool:
     """A green container is insufficient: require every check and cleanup."""
     return (not was_cancelled and not receipt.get("error")
@@ -198,11 +216,14 @@ def main() -> int:
     parser.add_argument("--node", default="standpunkt")
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--cpu", default="4")
-    parser.add_argument("--memory", default="8Gi")
+    parser.add_argument("--cpu", default="6")
+    parser.add_argument("--memory", default="10Gi")
+    parser.add_argument("--ready-timeout", type=int, default=120)
     parser.add_argument("--step", action="append", default=[], metavar="NAME=COMMAND")
     args = parser.parse_args()
     NAMESPACE = args.namespace
+    if not 1 <= args.ready_timeout <= 300:
+        parser.error("--ready-timeout must be between 1 and 300 seconds")
 
     steps = [tuple(step.split("=", 1)) for step in args.step]
     if not steps or any(len(s) != 2 or not re.fullmatch(r"[a-z0-9-]+", s[0]) for s in steps):
@@ -219,7 +240,7 @@ def main() -> int:
         ["git", "-C", str(args.source), "rev-parse", "HEAD"], text=True).strip()
     args.output.mkdir(parents=True, exist_ok=False)
     receipt: dict = {"pod": args.name, "image": args.image, "node": args.node,
-                     "source_commit": source_commit, "steps": {}, "exit_code": None}
+                     "source_commit": source_commit, "steps": {}, "exit_code": None, "source_sent": False}
 
     def on_signal(signum, _frame):
         cancelled.set()
@@ -240,7 +261,7 @@ def main() -> int:
             return 1
 
         created_here = True
-        readiness_deadline = time.monotonic() + 300
+        readiness_deadline = time.monotonic() + args.ready_timeout
         while True:
             if cancelled.is_set():
                 raise RuntimeError("cancelled before readiness")
@@ -253,8 +274,12 @@ def main() -> int:
             print(ready.stderr or ready.stdout, file=sys.stderr)
             described = kubectl("describe", "pod", args.name, capture_output=True)
             (args.output / "describe.txt").write_text(described.stdout)
-            return 1
+            observed = kubectl("get", "pod", args.name, "-o", "json", capture_output=True)
+            if observed.returncode == 0 and unschedulable(json.loads(observed.stdout)):
+                raise SchedulingUnavailable("worker remained Unschedulable before execution")
+            raise RuntimeError("worker readiness failed without confirmed scheduling unavailability")
 
+        receipt["source_sent"] = True
         stream_source(args.name, args.source, source_commit)
         follow_logs(args.name, args.output / "worker.log")
         code = exit_code(args.name)
@@ -272,6 +297,7 @@ def main() -> int:
             print(f"steps that never reported: {', '.join(missing)}", flush=True)
     except Exception as error:
         receipt["error"] = str(error)
+        receipt["scheduling_unavailable"] = isinstance(error, SchedulingUnavailable)
         code = None
     finally:
         # Only delete the pod this invocation created. A name collision must
@@ -288,12 +314,15 @@ def main() -> int:
         else:
             receipt["cleanup"] = {"exit_status": None, "reason": "no pod created by this run"}
         receipt["seconds"] = round(time.monotonic() - started, 3)
+        receipt["fallback_eligible"] = fallback_eligible(receipt, cancelled.is_set())
         receipt["passed"] = successful(receipt, [name for name, _ in steps], cancelled.is_set())
         (args.output / "receipt.json").write_text(json.dumps(receipt, indent=2))
         print(f"cleanup: {receipt['cleanup']}", flush=True)
 
     if cancelled.is_set():
         return 130
+    if receipt.get("fallback_eligible"):
+        return 75
     # No exit code means the worker never finished — never report that as a pass.
     return 0 if receipt["passed"] else 1
 

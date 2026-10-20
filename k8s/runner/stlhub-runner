@@ -48,10 +48,10 @@ if [[ ! -f .runner ]]; then
   while [[ $token == *$'\r' || $token == *$'\n' ]]; do token=${token%?}; done
   : "${token:?Supply a short-lived repository registration token for first start}"
   ./config.sh --unattended \
-    --url https://github.com/Wehden/STL.Hub \
+    --url https://github.com/Wehden/StlHub \
     --token "$token" \
-    --name stlhub-standpunkt \
-    --labels stlhub-local,standpunkt \
+    --name "${RUNNER_NAME:-stlhub-standpunkt}" \
+    --labels "${RUNNER_LABELS:-stlhub-local,standpunkt}" \
     --work /runner/_work \
     --disableupdate
 fi

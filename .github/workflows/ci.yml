@@ -1,4 +1,5 @@
 name: CI
+run-name: ${{ inputs.local_parent_run != '' && format('ci-local-{0}-{1}-{2}', inputs.local_parent_run, inputs.local_parent_attempt, inputs.local_checkout_sha) || format('CI {0}', github.sha) }}
 
 # Follows CFDPlayground's ci.yml: a GitHub-hosted job picks the lane, and the
 # self-hosted lane DISPATCHES the work into a short-lived pod on standpunkt
@@ -15,6 +16,22 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      local_integration:
+        description: Internal opt-in live integration
+        type: boolean
+        default: false
+      local_parent_run:
+        description: Internal parent run ID
+        type: string
+        default: ''
+      local_parent_attempt:
+        description: Internal parent attempt
+        type: string
+        default: ''
+      local_checkout_sha:
+        description: Internal immutable test commit
+        type: string
+        default: ''
       integration:
         description: Also check live cluster endpoints
         type: boolean
@@ -24,7 +41,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ inputs.local_parent_run || github.ref }}-${{ inputs.local_parent_attempt }}
   cancel-in-progress: true
 
 env:
@@ -33,41 +50,110 @@ env:
 
 jobs:
   route:
+    if: inputs.local_parent_run == ''
     name: Choose CI lane
     runs-on: ubuntu-24.04
     outputs:
-      lane: ${{ steps.choose.outputs.lane }}
+      lane: ${{ steps.choose.outputs.lane || steps.hosted.outputs.lane }}
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # Only trusted events may execute a router from this checkout.
       - id: choose
+        if: github.actor != 'dependabot[bot]' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
         env:
           LOCAL_ENABLED: ${{ vars.STLHUB_LOCAL_CI_ENABLED }}
-        run: |
-          python3 - <<'PYTHON'
-          import json, os
-          event = json.load(open(os.environ['GITHUB_EVENT_PATH']))
-          kind = os.environ['GITHUB_EVENT_NAME']
-          same_repo_pr = (kind == 'pull_request' and
-              event['pull_request']['head']['repo']['full_name'] == os.environ['GITHUB_REPOSITORY'])
-          main_push = kind == 'push' and os.environ['GITHUB_REF'] == 'refs/heads/main'
-          dispatch = kind == 'workflow_dispatch'
-          enabled = os.environ.get('LOCAL_ENABLED') == 'true'
-          lane = 'local' if enabled and (same_repo_pr or main_push or dispatch) else 'hosted'
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as handle:
-              handle.write('lane=' + lane + chr(10))
-          PYTHON
+          LOCAL_RUNNER_STATUS: ${{ vars.CI_LOCAL_RUNNER_STATUS }}
+        run: python3 scripts/ci/route.py
+      - id: hosted
+        if: ${{ !(github.actor != 'dependabot[bot]' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))) }}
+        run: echo "lane=hosted" >> "$GITHUB_OUTPUT"
 
   local:
-    name: Standpunkt / dispatched checks
+    name: Bounded local assignment
     needs: route
-    if: needs.route.outputs.lane == 'local'
-    runs-on: [self-hosted, Linux, X64, stlhub-local, standpunkt]
-    timeout-minutes: 40
+    if: >-
+      needs.route.outputs.lane == 'local' &&
+      (github.actor != 'dependabot[bot]' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write
+    timeout-minutes: ${{ inputs.integration && 70 || 55 }}
+    outputs:
+      lane: ${{ steps.attempt.outputs.lane }}
+      outcome: ${{ steps.attempt.outputs.outcome }}
+      child_run_id: ${{ steps.attempt.outputs.child_run_id }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - id: attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOCAL_PARENT_RUN: ${{ github.run_id }}
+          LOCAL_PARENT_ATTEMPT: ${{ github.run_attempt }}
+          LOCAL_CHECKOUT_SHA: ${{ github.sha }}
+          LOCAL_INTEGRATION: ${{ github.event_name == 'workflow_dispatch' && inputs.integration && github.ref == 'refs/heads/main' }}
+          LOCAL_DISPATCH_REF: ${{ github.head_ref || github.ref_name }}
+        run: exec python3 scripts/ci/local_attempt.py --execution-timeout ${{ inputs.integration && 3600 || 2700 }} --capacity-marker 'Local capacity unavailable'
+      - name: Reconcile known child after interruption
+        if: always()
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOCAL_PARENT_RUN: ${{ github.run_id }}
+          LOCAL_PARENT_ATTEMPT: ${{ github.run_attempt }}
+          LOCAL_CHECKOUT_SHA: ${{ github.sha }}
+        run: exec python3 scripts/ci/local_attempt.py --cleanup
+      - name: Report unavailable opt-in integration
+        if: inputs.integration && steps.attempt.outputs.outcome == 'capacity_unavailable'
+        run: echo '::warning::Live integration unavailable because local scheduling failed; hosted app/mesh checks do not validate cluster endpoints.'
+      - name: Preserve local execution failures
+        env:
+          OUTCOME: ${{ steps.attempt.outputs.outcome }}
+        run: test "$OUTCOME" != failure
+
+  child-validation:
+    name: Validate local parent
+    if: github.event_name == 'workflow_dispatch' && inputs.local_parent_run != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate immutable parent identity before assigning local runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOCAL_ENABLED: ${{ vars.STLHUB_LOCAL_CI_ENABLED }}
+          LOCAL_PARENT_RUN: ${{ inputs.local_parent_run }}
+          LOCAL_PARENT_ATTEMPT: ${{ inputs.local_parent_attempt }}
+          LOCAL_CHECKOUT_SHA: ${{ inputs.local_checkout_sha }}
+          LOCAL_INTEGRATION: ${{ inputs.local_integration }}
+        run: python3 scripts/ci/local_attempt.py --validate
+
+  local-execution:
+    name: Local execution
+    needs: child-validation
+    if: ${{ !cancelled() && needs.child-validation.result == 'success' }}
+    runs-on: [self-hosted, Linux, X64, stlhub-ci-local, standpunkt]
+    timeout-minutes: ${{ inputs.local_integration && 55 || 40 }}
+    outputs:
+      fallback: ${{ steps.dispatch.outputs.fallback }}
     env:
       KUBECONFIG: /runner/kubeconfig
+      EXPECTED_SHA: ${{ inputs.local_checkout_sha }}
       POD_NAME: stlhub-ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          ref: ${{ inputs.local_checkout_sha }}
           persist-credentials: false
 
       - name: Choose an output directory
@@ -80,11 +166,13 @@ jobs:
         # lands on the MERGE commit, which is what GITHUB_SHA names — comparing
         # against the PR head SHA fails every PR run.
         run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA" \
-            || { echo "checkout $(git rev-parse HEAD) differs from event SHA $GITHUB_SHA"; exit 1; }
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA" \
+            || { echo "checkout $(git rev-parse HEAD) differs from requested SHA $EXPECTED_SHA"; exit 1; }
 
       - name: Dispatch checks to a worker pod on standpunkt
+        id: dispatch
         run: |
+          set +e
           python3 scripts/ci/dispatch.py \
             --name "$POD_NAME" \
             --namespace "$CI_NAMESPACE" \
@@ -94,14 +182,21 @@ jobs:
             --output "$CI_OUTPUT" \
             --step "app=bash scripts/ci/app-checks.sh" \
             --step "mesh=bash scripts/ci/mesh-checks.sh"
+          code=$?
+          if [ "$code" -eq 75 ]; then
+            echo "fallback=true" >> "$GITHUB_OUTPUT"
+            echo "Confirmed local scheduling failure; retrying checks on hosted."
+          else
+            exit "$code"
+          fi
 
       - name: Confirm the worker pod is gone
         if: always()
         timeout-minutes: 3
         run: |
-          kubectl -n "$CI_NAMESPACE" get pod "$POD_NAME" >/dev/null 2>&1 \
-            && { echo "worker pod still present after cleanup"; exit 1; } \
-            || echo "worker pod removed"
+          remaining=$(kubectl -n "$CI_NAMESPACE" get pod "$POD_NAME" --ignore-not-found -o name)
+          test -z "$remaining" || { echo "worker pod still present after cleanup"; exit 1; }
+          echo "worker pod removed"
 
       - name: Upload logs and cleanup receipt
         if: always()
@@ -111,54 +206,37 @@ jobs:
           path: ${{ env.CI_OUTPUT }}
           if-no-files-found: warn
 
-  integration:
-    name: Standpunkt / live endpoints
-    needs: [route, local]
-    # Opt-in: these reach endpoints shared with every other cluster tenant.
-    if: needs.route.outputs.lane == 'local' && github.event_name == 'workflow_dispatch' && github.event.inputs.integration == 'true'
-    runs-on: [self-hosted, Linux, X64, stlhub-local, standpunkt]
-    timeout-minutes: 15
-    env:
-      KUBECONFIG: /runner/kubeconfig
-      POD_NAME: stlhub-int-${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Choose an output directory
-        run: echo "CI_OUTPUT=$RUNNER_TEMP/stlhub-int-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
-      - name: Dispatch integration checks
-        # Single quotes: $MESH_CI_VENV must expand in the WORKER, where the image
-        # sets it — on the runner it is unset and would expand to nothing.
+      - name: Opt-in live integration on the accepted local runner
+        if: inputs.local_integration && steps.dispatch.outputs.fallback != 'true'
         run: |
           python3 scripts/ci/dispatch.py \
-            --name "$POD_NAME" \
-            --namespace "$CI_NAMESPACE" \
-            --image "$WORKER_IMAGE" \
-            --node standpunkt \
-            --source "$GITHUB_WORKSPACE" \
-            --output "$CI_OUTPUT" \
+            --name "stlhub-int-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --namespace "$CI_NAMESPACE" --image "$WORKER_IMAGE" --node standpunkt \
+            --source "$GITHUB_WORKSPACE" --output "$CI_OUTPUT-integration" \
             --step 'integration="$MESH_CI_VENV/bin/python" scripts/ci/integration_checks.py'
-      - name: Confirm the worker pod is gone
-        if: always()
-        timeout-minutes: 3
-        run: |
-          kubectl -n "$CI_NAMESPACE" get pod "$POD_NAME" >/dev/null 2>&1 \
-            && { echo "worker pod still present after cleanup"; exit 1; } \
-            || echo "worker pod removed"
-      - name: Upload logs and cleanup receipt
-        if: always()
+      - name: Preserve opt-in integration evidence
+        if: always() && inputs.local_integration
         uses: actions/upload-artifact@v7.0.1
         with:
           name: standpunkt-integration-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.CI_OUTPUT }}
+          path: ${{ env.CI_OUTPUT }}-integration
           if-no-files-found: warn
+
+  capacity-unavailable:
+    name: Local capacity unavailable
+    needs: local-execution
+    if: needs.local-execution.result == 'success' && needs.local-execution.outputs.fallback == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo 'Worker could not schedule; owned pod cleanup and receipt upload succeeded.'
 
   hosted:
     name: GitHub-hosted / app + mesh
-    needs: route
-    if: needs.route.outputs.lane == 'hosted'
+    needs: [route, local]
+    if: >-
+      always() && !cancelled() && inputs.local_parent_run == '' && needs.route.result == 'success' &&
+      (needs.route.outputs.lane == 'hosted' ||
+       (needs.local.result == 'success' && needs.local.outputs.lane == 'hosted' && needs.local.outputs.outcome == 'capacity_unavailable'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -178,6 +256,7 @@ jobs:
         run: bash scripts/ci/mesh-checks.sh
 
   lifecycle:
+    if: inputs.local_parent_run == ''
     name: HTTP workflow / service replacement
     runs-on: ubuntu-24.04
     timeout-minutes: 20

@@ -1,0 +1,102 @@
+# Two CI-only registrations; runner.yaml remains the separate deployment listener.
+# Rebuilds: use scripts/ci/render-runners.py to update BOTH pinned image fields.
+# Apply rbac.yaml first. Provision a short-lived repo registration token in
+# Secret/ci-runner-registration; delete it after both registrations are established.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ci-runners
+  namespace: stlhub-ci
+spec:
+  clusterIP: None
+  selector:
+    app: stlhub-ci-runner
+  ports:
+    - name: unused
+      port: 8080
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: stlhub-ci
+  namespace: stlhub-ci
+spec:
+  serviceName: ci-runners
+  replicas: 2
+  selector:
+    matchLabels:
+      app: stlhub-ci-runner
+  template:
+    metadata:
+      labels:
+        app: stlhub-ci-runner
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: standpunkt
+        kubernetes.io/arch: amd64
+      serviceAccountName: dispatcher
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: owner
+          image: laminarflow:30500/stlhub/actions-runner@sha256:f5f05b7cc76560584676d408312dc9fea642bf557a4233a105002afdde48b0df
+          command: [chown, '1001:1001', /runner]
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN]
+          volumeMounts:
+            - name: runner
+              mountPath: /runner
+      containers:
+        - name: runner
+          image: laminarflow:30500/stlhub/actions-runner@sha256:f5f05b7cc76560584676d408312dc9fea642bf557a4233a105002afdde48b0df
+          securityContext:
+            runAsUser: 1001
+            runAsGroup: 1001
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: STLHUB_CI_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: RUNNER_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: RUNNER_LABELS
+              value: stlhub-ci-local,standpunkt
+            - name: RUNNER_REGISTRATION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: ci-runner-registration
+                  key: token
+                  optional: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: '1'
+              memory: 1Gi
+          volumeMounts:
+            - name: runner
+              mountPath: /runner
+  volumeClaimTemplates:
+    - metadata:
+        name: runner
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: local-path
+        resources:
+          requests:
+            storage: 32Gi
