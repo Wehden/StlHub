@@ -9,7 +9,7 @@ import { deleteProject, getGenerations, listJobs } from "./queries";
  * DELETE route and admin bulk user-data deletion so both follow one cleanup
  * path rather than two that can drift apart.
  *
- * Throws only when a remote mesh job could not be abandoned for a reason
+ * Throws when file cleanup fails or a remote mesh job could not be abandoned for a reason
  * other than it already being terminal — callers should treat that as
  * "retry shortly", not "this project is gone".
  */
@@ -24,13 +24,13 @@ export async function deleteProjectCompletely(id: string): Promise<void> {
   }
   for (const gen of getGenerations(id)) {
     for (const file of [scadPath(gen.id), stlPath(gen.id), thumbnailPath(gen.id), previewPath(gen.id), originalPath(gen.id)]) {
-      fs.rm(file, { force: true }, () => {});
+      await fs.promises.rm(file, { force: true });
     }
   }
   // Job rows cascade with the project, but their reference images are files and
   // would otherwise be orphaned on disk with nothing left pointing at them.
   for (const job of listJobs(id)) {
-    fs.rm(referencePath(job.id), { force: true }, () => {});
+    await fs.promises.rm(referencePath(job.id), { force: true });
   }
   fs.rmSync(editDirectory(id), { recursive: true, force: true });
   deleteProject(id);

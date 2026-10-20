@@ -35,16 +35,6 @@ function request(owner, method = 'GET', body, url = 'http://local/api/admin/user
 const context = identity => ({ params: Promise.resolve({ identity }) });
 const route = suffix => require(`../.test-build/app/api/${suffix}/route`);
 
-// File cleanup in deleteProjectCompletely fires fs.rm without awaiting it
-// (matching the existing single-project DELETE route), so give it a few
-// ticks to land before asserting the file is gone.
-async function eventually(check) {
-  for (let count = 0; count < 50 && !check(); count++) {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  return check();
-}
-
 function seed(owner, name, opts = {}) {
   const project = q.createProject(owner, name, 'qwen', 'A test part');
   const generation = q.addGeneration(project.id, `// ${name}`, opts.hasStl ?? true, true, opts.error ?? null);
@@ -127,6 +117,84 @@ test('deleting a user requires confirmIdentity to match exactly, then removes on
   assert.ok(body.deleted >= 1);
   assert.deepEqual(body.failed, []);
   assert.equal(q.getProject(target.project.id), undefined);
-  assert.ok(await eventually(() => !fs.existsSync(storage.stlPath(target.generation.id))));
+  assert.equal(fs.existsSync(storage.stlPath(target.generation.id)), false);
   assert.ok(q.getProject(survivor.project.id), "another user's data must survive");
+});
+
+test('pre-generation failures appear in account counts, activity and failure rollup', () => {
+  const p = q.createProject('failed@example.com', 'Provider failure');
+  const now = Date.now();
+  db.prepare("INSERT INTO build_tasks(id, project_id, kind, body, status, error, created_at, updated_at) VALUES (?, ?, 'generate', '{}', 'error', ?, ?, ?)")
+    .run('provider-failure', p.id, 'Provider unavailable (HTTP 503)', now, now);
+  const summary = q.summarizeActivity(86400000);
+  assert.ok(summary.taskErrorCount >= 1);
+  assert.ok(summary.activeUsers >= 1);
+  assert.equal(summary.topErrors.find(e => e.message === 'Provider unavailable (HTTP 503)').count, 1);
+  assert.equal(q.listAllUsers().find(u => u.owner_identity === 'failed@example.com').task_error_count, 1);
+  assert.ok(q.listAllActivity().some(e => e.project_id === p.id && e.kind === 'task' && e.status === 'error'));
+  assert.ok(!q.listActivity(karl).some(e => e.project_id === p.id));
+  db.prepare('UPDATE build_tasks SET updated_at = ? WHERE id = ?').run(now - 2 * 86400000, 'provider-failure');
+  assert.ok(!q.summarizeActivity(86400000).topErrors.some(e => e.message === 'Provider unavailable (HTTP 503)'));
+});
+
+test('last activity includes project, task and job updates after an old generation', () => {
+  const { project, generation } = seed('recent@example.com', 'Recent');
+  const now = Date.now();
+  db.prepare('UPDATE generations SET created_at = ? WHERE id = ?').run(now - 86400000, generation.id);
+  db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now, project.id);
+  const last = () => q.listAllUsers().find(u => u.owner_identity === 'recent@example.com').last_activity_at;
+  assert.equal(last(), now);
+  db.prepare("INSERT INTO build_tasks(id,project_id,kind,body,status,created_at,updated_at) VALUES (?,?,'generate','{}','done',?,?)").run('recent-task', project.id, now, now + 10);
+  assert.equal(last(), now + 10);
+  db.prepare("INSERT INTO jobs(id,project_id,kind,status,created_at,updated_at) VALUES (?,?,'trellis','done',?,?)").run('recent-job', project.id, now, now + 20);
+  assert.equal(last(), now + 20);
+});
+
+test('cleanup failure retains the project for retry and reports partial account deletion', async () => {
+  const a = seed('partial@example.com', 'Retained');
+  const b = seed('partial@example.com', 'Deleted');
+  fs.writeFileSync(storage.stlPath(a.generation.id), 'fixture');
+  const originalRm = fs.promises.rm;
+  fs.promises.rm = async (file, options) => {
+    if (file === storage.stlPath(a.generation.id)) throw new Error('Injected file cleanup failure');
+    return originalRm(file, options);
+  };
+  try {
+    const res = await route('admin/users/[identity]').DELETE(
+      request(admin, 'DELETE', JSON.stringify({confirmIdentity:'partial@example.com'})), context('partial@example.com'));
+    const result = await res.json();
+    assert.equal(result.deleted, 1);
+    assert.deepEqual(result.failed.map(f => f.id), [a.project.id]);
+    assert.ok(q.getProject(a.project.id));
+    assert.equal(q.getProject(b.project.id), undefined);
+    const users = await (await route('admin/users').GET(request(admin))).json();
+    assert.equal(users.users.find(u => u.owner_identity === 'partial@example.com').project_count, 1);
+  } finally { fs.promises.rm = originalRm; }
+  const retry = await route('admin/users/[identity]').DELETE(
+    request(admin, 'DELETE', JSON.stringify({confirmIdentity:'partial@example.com'})), context('partial@example.com'));
+  assert.deepEqual((await retry.json()).failed, []);
+  assert.equal(fs.existsSync(storage.stlPath(a.generation.id)), false);
+});
+
+test('admin access fails closed with no configured identities and Kubernetes uses the dedicated secret', async () => {
+  const configured = process.env.ADMIN_IDENTITIES;
+  delete process.env.ADMIN_IDENTITIES;
+  try { assert.equal((await route('admin/users').GET(request(admin))).status,403); }
+  finally { process.env.ADMIN_IDENTITIES = configured; }
+  const manifest = fs.readFileSync(path.resolve(__dirname,'../k8s/app.yaml'),'utf8');
+  assert.match(manifest,/name: ADMIN_IDENTITIES\s+valueFrom:\s+secretKeyRef:\s+name: stlhub-admin\s+key: identities\s+optional: true/);
+});
+
+test('job failures appear in common failures without recounting their request result', () => {
+  const p = q.createProject('job-failure@example.com', 'Mesh failure');
+  const now = Date.now();
+  db.prepare("INSERT INTO jobs(id,project_id,kind,status,error,created_at,updated_at) VALUES (?,?,'trellis','error',?,?,?)")
+    .run('mesh-error', p.id, 'Mesh worker unavailable', now, now);
+  db.prepare("INSERT INTO build_tasks(id,project_id,kind,body,status,error,result,created_at,updated_at) VALUES (?,?,'generate','{}','error',?,?,?,?)")
+    .run('mesh-request-error', p.id, 'Mesh worker unavailable', JSON.stringify({job:{id:'mesh-error',status:'error'}}), now, now);
+  const summary = q.summarizeActivity(86400000);
+  assert.equal(summary.topErrors.find(e=>e.message==='Mesh worker unavailable').count,1);
+  const account = q.listAllUsers().find(u=>u.owner_identity==='job-failure@example.com');
+  assert.equal(account.task_error_count,1);
+  assert.equal(account.job_error_count,1);
 });

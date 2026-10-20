@@ -306,7 +306,7 @@ export function failJob(id: string, message: string) {
 
 export type ActivityEvent = {
   at: number;
-  kind: "project" | "generation" | "job";
+  kind: "project" | "generation" | "job" | "task";
   status: "ok" | "warn" | "error" | "info";
   project_id: string;
   project_name: string;
@@ -320,7 +320,7 @@ export type ActivityEvent = {
  *
  * Derived from the existing tables rather than an events table: every row here
  * already records a timestamped fact, and a separate log would be a second thing
- * to keep true. Three cheap queries merged in JS beats a UNION that has to
+ * to keep true. Bounded queries merged in JS beats a UNION that has to
  * agree on column shape.
  *
  * `ownerIdentity` scopes the feed to one person's projects (the landing page);
@@ -440,6 +440,19 @@ function queryActivity(ownerIdentity: string | undefined, limit: number): Activi
     });
   }
 
+  const tasks = db.prepare(`SELECT t.updated_at, t.status, t.kind, t.error, t.project_id, p.name AS project_name, p.owner_identity
+    FROM build_tasks t JOIN projects p ON p.id = t.project_id
+    ${ownerFilter} ORDER BY t.updated_at DESC LIMIT ?`).all(...ownerArgs, limit) as {
+      updated_at: number; status: string; kind: string; error: string | null;
+      project_id: string; project_name: string; owner_identity: string;
+    }[];
+  for (const t of tasks) events.push({
+    at: t.updated_at, kind: "task", status: t.status === "error" ? "error" : "info",
+    project_id: t.project_id, project_name: t.project_name, owner_identity: t.owner_identity,
+    detail: `${t.kind} request — ${t.status}${t.error ? `: ${t.error.slice(0, 120)}` : ""}`,
+    generation_id: null,
+  });
+
   return events.sort((a, b) => b.at - a.at).slice(0, limit);
 }
 
@@ -459,6 +472,8 @@ export type AdminUserSummary = {
   generation_count: number;
   success_count: number;
   error_count: number;
+  task_error_count: number;
+  job_error_count: number;
   first_project_at: number;
   last_activity_at: number;
 };
@@ -473,7 +488,13 @@ export function listAllUsers(): AdminUserSummary[] {
               SUM(CASE WHEN g.has_stl = 1 AND g.error IS NULL THEN 1 ELSE 0 END) AS success_count,
               SUM(CASE WHEN g.error IS NOT NULL THEN 1 ELSE 0 END) AS error_count,
               MIN(p.created_at) AS first_project_at,
-              MAX(COALESCE(g.created_at, p.updated_at)) AS last_activity_at
+              (SELECT COUNT(*) FROM build_tasks t JOIN projects tp ON tp.id = t.project_id
+                WHERE tp.owner_identity = p.owner_identity AND t.status = 'error') AS task_error_count,
+              (SELECT COUNT(*) FROM jobs j JOIN projects jp ON jp.id = j.project_id
+                WHERE jp.owner_identity = p.owner_identity AND j.status = 'error') AS job_error_count,
+              MAX(MAX(p.updated_at, COALESCE(g.created_at, 0),
+                COALESCE((SELECT MAX(updated_at) FROM build_tasks WHERE project_id = p.id), 0),
+                COALESCE((SELECT MAX(updated_at) FROM jobs WHERE project_id = p.id), 0))) AS last_activity_at
          FROM projects p
          LEFT JOIN generations g ON g.project_id = p.id
         GROUP BY p.owner_identity
@@ -496,6 +517,8 @@ export type AdminActivitySummary = {
   errorCount: number;
   topErrors: { message: string; count: number }[];
   byMethod: { method: string; count: number }[];
+  totalTasks: number;
+  taskErrorCount: number;
   totalJobs: number;
   jobErrorCount: number;
 };
@@ -516,7 +539,12 @@ export function summarizeActivity(windowMs: number): AdminActivitySummary {
     )
     .all(since) as { error: string | null; method: string | null; has_stl: number; owner_identity: string }[];
 
-  const jobs = db.prepare("SELECT status FROM jobs WHERE updated_at >= ?").all(since) as { status: string }[];
+  const jobs = db.prepare(`SELECT j.status, j.error, p.owner_identity FROM jobs j
+    JOIN projects p ON p.id = j.project_id WHERE j.updated_at >= ?`).all(since) as { status: string; error: string | null; owner_identity: string }[];
+  const tasks = db.prepare(`SELECT t.status, t.error, t.result, p.owner_identity FROM build_tasks t
+    JOIN projects p ON p.id = t.project_id WHERE t.updated_at >= ?`).all(since) as {
+      status: string; error: string | null; result: string | null; owner_identity: string;
+    }[];
 
   const activeUsers = new Set<string>();
   const errorCounts = new Map<string, number>();
@@ -537,6 +565,20 @@ export function summarizeActivity(windowMs: number): AdminActivitySummary {
     }
   }
 
+  // Stage counts stay separate: a successful request may only have queued a mesh job.
+  // Do not count a job error twice when the request returns that same failed job.
+  for (const entry of [...jobs, ...tasks]) {
+    activeUsers.add(entry.owner_identity);
+    if (entry.status !== "error" || !entry.error) continue;
+    if ("result" in entry && typeof entry.result === "string" && entry.result) {
+      try { if (JSON.parse(entry.result).job?.status === "error") continue; } catch { /* legacy result */ }
+    }
+    const key = entry.error.split("\n")[0].slice(0, 120);
+    errorCounts.set(key, (errorCounts.get(key) ?? 0) + 1);
+  }
+  const projects = db.prepare("SELECT DISTINCT owner_identity FROM projects WHERE updated_at >= ?").all(since) as { owner_identity: string }[];
+  for (const project of projects) activeUsers.add(project.owner_identity);
+
   return {
     windowMs,
     activeUsers: activeUsers.size,
@@ -548,6 +590,8 @@ export function summarizeActivity(windowMs: number): AdminActivitySummary {
       .slice(0, 5)
       .map(([message, count]) => ({ message, count })),
     byMethod: [...methodCounts.entries()].map(([method, count]) => ({ method, count })),
+    totalTasks: tasks.length,
+    taskErrorCount: tasks.filter(t => t.status === "error").length,
     totalJobs: jobs.length,
     jobErrorCount: jobs.filter((j) => j.status === "error").length,
   };

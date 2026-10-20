@@ -8,13 +8,15 @@ type AdminUserSummary = {
   generation_count: number;
   success_count: number;
   error_count: number;
+  task_error_count: number;
+  job_error_count: number;
   first_project_at: number;
   last_activity_at: number;
 };
 
 type ActivityEvent = {
   at: number;
-  kind: "project" | "generation" | "job";
+  kind: "project" | "generation" | "job" | "task";
   status: "ok" | "warn" | "error" | "info";
   project_id: string;
   project_name: string;
@@ -31,6 +33,8 @@ type AdminActivitySummary = {
   errorCount: number;
   topErrors: { message: string; count: number }[];
   byMethod: { method: string; count: number }[];
+  totalTasks: number;
+  taskErrorCount: number;
   totalJobs: number;
   jobErrorCount: number;
 };
@@ -127,11 +131,13 @@ export default function AdminPage() {
         setError(body.error ?? "Could not delete that account's data.");
         return;
       }
-      setUsers((prev) => (prev ?? []).filter((u) => u.owner_identity !== deleteTarget));
-      setEvents((prev) => prev.filter((e) => e.owner_identity !== deleteTarget));
+      applyAdmin(await fetchAdmin(days));
+      setError(null);
       if (body.failed?.length) {
         setError(`${body.deleted} project(s) deleted; ${body.failed.length} could not be removed yet.`);
       }
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not confirm deletion. Refresh before retrying.");
     } finally {
       setDeleting(false);
       setDeleteTarget(null);
@@ -188,9 +194,11 @@ export default function AdminPage() {
           <>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
               <Stat label="Active users" value={summary.activeUsers} />
-              <Stat label="Builds" value={summary.totalGenerations} />
+              <Stat label="Versions" value={summary.totalGenerations} />
               <Stat label="Succeeded" value={summary.successCount} />
-              <Stat label="Failed" value={summary.errorCount} />
+              <Stat label="Version failures" value={summary.errorCount} />
+              <Stat label="Requests" value={summary.totalTasks} />
+              <Stat label="Request failures" value={summary.taskErrorCount} />
               <Stat label="Jobs" value={summary.totalJobs} />
               <Stat label="Job failures" value={summary.jobErrorCount} />
             </div>
@@ -240,9 +248,9 @@ export default function AdminPage() {
                 <tr>
                   <th className="px-3 py-2 font-medium">Identity</th>
                   <th className="px-3 py-2 font-medium">Models</th>
-                  <th className="px-3 py-2 font-medium">Builds</th>
+                  <th className="px-3 py-2 font-medium">Versions</th>
                   <th className="px-3 py-2 font-medium">Succeeded</th>
-                  <th className="px-3 py-2 font-medium">Failed</th>
+                  <th className="px-3 py-2 font-medium">Version / request / job failures</th>
                   <th className="px-3 py-2 font-medium">Last activity</th>
                   <th className="px-3 py-2 font-medium" />
                 </tr>
@@ -254,7 +262,7 @@ export default function AdminPage() {
                     <td className="px-3 py-2 text-neutral-400">{u.project_count}</td>
                     <td className="px-3 py-2 text-neutral-400">{u.generation_count}</td>
                     <td className="px-3 py-2 text-emerald-400">{u.success_count}</td>
-                    <td className="px-3 py-2 text-red-400">{u.error_count}</td>
+                    <td className="px-3 py-2 text-red-400">{u.error_count} / {u.task_error_count} / {u.job_error_count}</td>
                     <td className="px-3 py-2 text-neutral-500">{ago(u.last_activity_at)}</td>
                     <td className="px-3 py-2 text-right">
                       <button
@@ -322,6 +330,7 @@ export default function AdminPage() {
             />
             <div className="mt-4 flex justify-end gap-2">
               <button
+                disabled={deleting}
                 onClick={() => {
                   setDeleteTarget(null);
                   setConfirmText("");
