@@ -36,4 +36,4 @@ manifold3d>=3.5.2
 # imported by the service — see that module's docstring and REQ-POL-001.
 # Floor is 0.18: repair() dropped its `verbose` kwarg there and exposes
 # points/faces. Verified against 0.18.1 on 2026-09-17.
-pymeshfix>=0.18
+pymeshfix>=0.18.1
