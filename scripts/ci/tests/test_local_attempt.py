@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+import tempfile
 
 spec = importlib.util.spec_from_file_location('local_attempt', Path(__file__).parents[1] / 'local_attempt.py')
 m = importlib.util.module_from_spec(spec)
@@ -112,7 +113,7 @@ class ControllerTests(unittest.TestCase):
         workflow = (Path(__file__).resolve().parents[3] / '.github/workflows/ci.yml').read_text()
         local = workflow.split('  local-execution:', 1)[1].split('  capacity-unavailable:', 1)[0]
         self.assertIn('needs: child-validation', local)
-        self.assertIn("if: needs.child-validation.result == 'success'", local)
+        self.assertIn("!cancelled() && needs.child-validation.result == 'success'", local)
         self.assertIn('ref: ${{ inputs.local_checkout_sha }}', local)
         self.assertIn('inputs.local_parent_run || github.ref', workflow)
         self.assertIn("if: inputs.local_parent_run == ''", workflow)
@@ -144,3 +145,47 @@ class ControllerTests(unittest.TestCase):
         result = m.Controller(fake, lambda: fake.now, sleep).run('1', '1', SHA, 'main', execution_timeout=16)
         self.assertEqual(result['outcome'], 'failure')
         self.assertEqual(sleeps, [15, 15])
+
+    def test_workflow_path_suffixes(self):
+        for path, valid in [('.github/workflows/ci.yml', True), ('.github/workflows/ci.yml@refs/heads/main', True), ('.github/workflows/other.yml@main', False), ('.github/workflows/ci.yml@', False)]:
+            self.assertEqual(m.workflow_matches(path, 'ci.yml'), valid)
+
+    def test_cleanup_recovers_known_and_pending_discovery_receipts(self):
+        for known in (True, False):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'receipt.json'
+                m.write_child_receipt(path, {'child_run_id': 2 if known else None, 'correlation': 'ci-local-1-1-'+SHA})
+                fake = Fake()
+                def api(method, url, body=None):
+                    result = fake(method, url, body)
+                    if url == '/actions/runs/2':
+                        result.update(display_title='ci-local-1-1-'+SHA, event='workflow_dispatch', path='.github/workflows/ci.yml@main', repository={'id': 1}, head_repository={'id': 1})
+                    return result
+                m.cleanup(api, path, '1', '1', SHA)
+                self.assertTrue(fake.cancelled)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_cleanup_refuses_wrong_child(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'receipt.json'
+            m.write_child_receipt(path, {'child_run_id': 2, 'correlation': 'ci-local-1-1-'+SHA})
+            fake = Fake()
+            with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+                m.cleanup(fake, path, '1', '1', SHA)
+            self.assertFalse(fake.cancelled)
+
+    def test_intent_persisted_before_dispatch_and_signal_workflow(self):
+        fake = Fake(accepted=True, conclusion='success')
+        records = []
+        def api(method, path, body=None):
+            if path.endswith('/dispatches'):
+                self.assertEqual(records, [{'child_run_id': None, 'correlation': 'ci-local-1-1-'+SHA}])
+            return fake(method, path, body)
+        m.Controller(api, lambda: fake.now, fake.sleep, records.append).run('1', '1', SHA, 'main')
+        self.assertEqual(records[-1]['child_run_id'], 2)
+        workflow = (Path(__file__).resolve().parents[3] / '.github/workflows/ci.yml').read_text()
+        self.assertIn('run: exec python3 scripts/ci/local_attempt.py --execution-timeout', workflow)
+        cleanup = workflow.split('- name: Reconcile known child after interruption')[1].split('- name:', 1)[0]
+        self.assertIn('if: always()', cleanup)
+        self.assertIn('timeout-minutes: 2', cleanup)
+        self.assertIn('--cleanup', cleanup)

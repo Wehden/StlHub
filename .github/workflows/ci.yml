@@ -97,7 +97,16 @@ jobs:
           LOCAL_CHECKOUT_SHA: ${{ github.sha }}
           LOCAL_INTEGRATION: ${{ github.event_name == 'workflow_dispatch' && inputs.integration && github.ref == 'refs/heads/main' }}
           LOCAL_DISPATCH_REF: ${{ github.head_ref || github.ref_name }}
-        run: python3 scripts/ci/local_attempt.py --execution-timeout 2700
+        run: exec python3 scripts/ci/local_attempt.py --execution-timeout 2700
+      - name: Reconcile known child after interruption
+        if: always()
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOCAL_PARENT_RUN: ${{ github.run_id }}
+          LOCAL_PARENT_ATTEMPT: ${{ github.run_attempt }}
+          LOCAL_CHECKOUT_SHA: ${{ github.sha }}
+        run: exec python3 scripts/ci/local_attempt.py --cleanup
       - name: Report unavailable opt-in integration
         if: inputs.integration && steps.attempt.outputs.outcome == 'capacity_unavailable'
         run: echo '::warning::Live integration unavailable because local scheduling failed; hosted app/mesh checks do not validate cluster endpoints.'
@@ -131,7 +140,7 @@ jobs:
   local-execution:
     name: Local execution
     needs: child-validation
-    if: needs.child-validation.result == 'success'
+    if: ${{ !cancelled() && needs.child-validation.result == 'success' }}
     runs-on: [self-hosted, Linux, X64, stlhub-ci-local, standpunkt]
     timeout-minutes: 40
     outputs:
