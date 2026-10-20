@@ -18,6 +18,7 @@ export default function GettingStartedPage() {
       <div className="flex flex-wrap gap-3"><a href="#guided-start" className="rounded-lg bg-accent px-5 py-3 text-sm font-medium text-white">Start with guidance</a><Link href="/app" className="rounded-lg border border-border px-5 py-3 text-sm hover:border-accent">Open expert workspace</Link></div>
       <p className="text-sm leading-6 text-neutral-400">Your workspace starts empty. Projects, conversations, versions, and downloads belong to your account. A project link does not grant someone else access.</p>
     </section>
+    <section className="rounded-xl border border-border p-6"><h2 className="text-xl font-medium">Already have an STL?</h2><p className="mt-2 text-neutral-300">Import your existing model, then preview repair, smoothing, orientation, or Make solid. Each saved edit becomes a new version; your original stays available.</p><Link href="/app#stl-import" className="mt-3 inline-block text-accent underline">Import an STL →</Link></section>
     <GuidedStart />
     <section aria-labelledby="journey-heading">
       <h2 id="journey-heading" className="text-2xl font-semibold">The journey from idea to print</h2>

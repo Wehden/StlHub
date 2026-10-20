@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { StlImport } from "@/components/StlImport";
 import { GUIDED_DRAFT_KEY, parseGuidedDraft } from "@/lib/guidedStart";
 import { ModelSelector } from "@/components/ModelSelector";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -300,6 +301,8 @@ export default function HomePage() {
             <div className="mt-5 rounded-xl border border-border bg-surface p-4 text-sm">
               {guidedDraftLoaded ? <p role="status">Your guided draft is ready. Review the method{method === "uploaded-image" ? ", attach your image," : " and model"} below, then select <strong>Design it</strong>. Nothing has been generated yet.</p> : <p>New here? <Link href="/getting-started" className="text-accent underline">Start with guidance</Link> to choose an approach and prepare your first brief.</p>}
             </div>
+
+            <div id="stl-import" className="mt-5"><StlImport /></div>
 
             {/* ── Step 1: method (primary choice) ──────────────────────────── */}
             <div className="mt-6">

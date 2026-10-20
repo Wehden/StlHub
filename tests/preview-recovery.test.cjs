@@ -115,3 +115,13 @@ test('a failed enrichment task does not strand queued work and deleted generatio
     enrich.reviewGeneration = previousReview;
   }
 });
+
+test('imported STL gets a thumbnail without any AI enrichment', async () => {
+  calls.length = 0;
+  const p = q.createProject('karl@wehden.com', 'imported');
+  const g = q.addGeneration(p.id, '', true, false, null, undefined, 'imported', 'imported-stl');
+  db.prepare('UPDATE generations SET created_at = ? WHERE id = ?').run(Date.now() + 10000, g.id);
+  recoverMissingPreview(); finish(true); await flush();
+  assert.equal(q.getGeneration(g.id).has_thumbnail, 1);
+  assert.deepEqual(calls, [['render', g.id]]);
+});

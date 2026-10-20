@@ -1,3 +1,4 @@
+import { recoverMissingPreview } from "@/lib/previewRecovery";
 import { withAuthenticatedAdmission } from "@/lib/releaseControl";
 import { listBuildTasks } from "@/lib/buildTasks";
 import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
@@ -24,6 +25,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   if (!project) {
     return privateJson({ error: "Project not found" }, { status: 404 });
   }
+  // The project UI polls while previews are missing, including outside Kubernetes.
+  recoverMissingPreview(id);
   return privateJson({
     project,
     messages: getMessages(id),

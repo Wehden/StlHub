@@ -190,6 +190,7 @@ const METHOD_LABEL: Record<BuildMethod, string> = {
   parametric: "Parametric",
   "generated-image": "Generated image",
   "uploaded-image": "Your image",
+  "imported-stl": "Imported STL",
 };
 
 export function methodLabel(method: BuildMethod): string {
@@ -386,7 +387,7 @@ function queryActivity(ownerIdentity: string | undefined, limit: number): Activi
         : "Built a version — visual check flagged a mismatch";
       status = "warn";
     } else {
-      const what = g.source === "trellis" ? "Reconstructed a mesh" : "Built a version";
+      const what = g.source === "imported" ? "Imported or edited an STL" : g.source === "trellis" ? "Reconstructed a mesh" : "Built a version";
       detail = g.caption ? `${what} — ${g.caption}` : what;
       status = g.has_stl ? "ok" : "warn";
     }

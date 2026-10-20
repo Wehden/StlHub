@@ -263,8 +263,8 @@ export type MessageRow = {
   created_at: number;
 };
 
-export type GenerationSource = "openscad" | "trellis";
-export type BuildMethod = "parametric" | "generated-image" | "uploaded-image";
+export type GenerationSource = "openscad" | "trellis" | "imported";
+export type BuildMethod = "parametric" | "generated-image" | "uploaded-image" | "imported-stl";
 
 export type GenerationRow = {
   engineering_review: string | null;
