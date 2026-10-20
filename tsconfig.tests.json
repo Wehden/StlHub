@@ -12,7 +12,8 @@
   "include": [
     "src/lib/**/*.ts",
     "src/app/api/**/*.ts",
-    "src/components/ModelSelector.tsx"
+    "src/components/ModelSelector.tsx",
+    "src/components/AdminNavLink.tsx"
   ],
   "exclude": [
     "node_modules"

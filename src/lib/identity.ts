@@ -5,7 +5,7 @@ export const PRIVATE_HEADERS = {
 
 // The ingress strips caller-supplied headers and replaces them after ForwardAuth.
 // NetworkPolicy restricts the origin to that ingress; these are not signed tokens.
-export function requestIdentity(request: Request): string | null {
+export function requestIdentity(request: Pick<Request, "headers">): string | null {
   const identity = request.headers.get("X-Laminarauth-Identity");
   if (request.headers.get("X-Laminarauth-Identity-Kind") !== "email"
       || request.headers.get("X-Laminarauth-Route") !== "stlhub-main"
