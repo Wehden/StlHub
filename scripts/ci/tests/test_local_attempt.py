@@ -266,3 +266,11 @@ class ControllerTests(unittest.TestCase):
                 return result
             result = m.Controller(api, lambda: fake.now, fake.sleep).run('1', '1', SHA, 'main', queue_timeout=4, execution_timeout=4)
             self.assertEqual(result['outcome'], expected)
+
+    def test_opt_in_integration_retains_separate_fifteen_minute_budget(self):
+        workflow = (Path(__file__).resolve().parents[3] / '.github/workflows/ci.yml').read_text()
+        controller = workflow.split('  local:', 1)[1].split('  child-validation:', 1)[0]
+        child = workflow.split('  local-execution:', 1)[1].split('  capacity-unavailable:', 1)[0]
+        self.assertIn('timeout-minutes: ${{ inputs.local_integration && 55 || 40 }}', child)
+        self.assertIn('--execution-timeout ${{ inputs.integration && 3600 || 2700 }}', controller)
+        self.assertIn('timeout-minutes: ${{ inputs.integration && 70 || 55 }}', controller)

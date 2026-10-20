@@ -80,7 +80,7 @@ jobs:
     permissions:
       contents: read
       actions: write
-    timeout-minutes: 55
+    timeout-minutes: ${{ inputs.integration && 70 || 55 }}
     outputs:
       lane: ${{ steps.attempt.outputs.lane }}
       outcome: ${{ steps.attempt.outputs.outcome }}
@@ -97,7 +97,7 @@ jobs:
           LOCAL_CHECKOUT_SHA: ${{ github.sha }}
           LOCAL_INTEGRATION: ${{ github.event_name == 'workflow_dispatch' && inputs.integration && github.ref == 'refs/heads/main' }}
           LOCAL_DISPATCH_REF: ${{ github.head_ref || github.ref_name }}
-        run: exec python3 scripts/ci/local_attempt.py --execution-timeout 2700 --capacity-marker 'Local capacity unavailable'
+        run: exec python3 scripts/ci/local_attempt.py --execution-timeout ${{ inputs.integration && 3600 || 2700 }} --capacity-marker 'Local capacity unavailable'
       - name: Reconcile known child after interruption
         if: always()
         timeout-minutes: 3
@@ -143,7 +143,7 @@ jobs:
     needs: child-validation
     if: ${{ !cancelled() && needs.child-validation.result == 'success' }}
     runs-on: [self-hosted, Linux, X64, stlhub-ci-local, standpunkt]
-    timeout-minutes: 40
+    timeout-minutes: ${{ inputs.local_integration && 55 || 40 }}
     outputs:
       fallback: ${{ steps.dispatch.outputs.fallback }}
     env:
