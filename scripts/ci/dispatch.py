@@ -198,8 +198,8 @@ def main() -> int:
     parser.add_argument("--node", default="standpunkt")
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--cpu", default="4")
-    parser.add_argument("--memory", default="8Gi")
+    parser.add_argument("--cpu", default="6")
+    parser.add_argument("--memory", default="10Gi")
     parser.add_argument("--step", action="append", default=[], metavar="NAME=COMMAND")
     args = parser.parse_args()
     NAMESPACE = args.namespace

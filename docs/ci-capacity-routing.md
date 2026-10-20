@@ -8,6 +8,10 @@ CD workflow gates and serialization are unchanged. Lifecycle checks and Docker
 release builds remain hosted because their toolchain is not on the listeners.
 The opt-in live integration lane remains local only.
 
+Dispatched CI workers default to limits of 6 CPUs and 10 GiB memory, with
+scheduling requests unchanged at 1 CPU and 2 GiB. Listener resources and the
+separate deployment runner are unchanged.
+
 A trusted Laminarflow publisher updates repository variable
 `CI_LOCAL_RUNNER_STATUS` every 30 seconds with integer fields:
 
