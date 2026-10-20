@@ -25,8 +25,8 @@ class Fake:
         if '/runs?event=' in path:
             return {'workflow_runs': [{'id': 2, 'head_sha': self.child_sha, 'display_title': 'ci-local-1-1-' + SHA}]}
         if '/jobs?' in path:
-            jobs = [{'name': 'Local execution', 'runner_id': 7 if self.accepted or (self.cancelled and self.raced) else 0}]
-            if self.marker: jobs.append({'name': 'Local capacity unavailable', 'conclusion': 'success'})
+            jobs = [{'name': 'Local execution', 'status': 'completed', 'runner_id': 7 if self.accepted or (self.cancelled and self.raced) else 0, 'conclusion': self.conclusion}]
+            if self.marker: jobs.append({'name': 'Local capacity unavailable', 'status': 'completed', 'conclusion': 'success'})
             return {'jobs': jobs}
         if path.endswith('/cancel'):
             self.cancelled = True
@@ -36,7 +36,7 @@ class Fake:
             return {'status': 'completed' if done else 'in_progress', 'conclusion': self.conclusion or 'cancelled'}
         raise AssertionError(path)
     def run(self):
-        return m.Controller(self, lambda: self.now, self.sleep).run('1','1',SHA,'main',queue_timeout=4,execution_timeout=4)
+        return m.Controller(self, lambda: self.now, self.sleep).run('1','1',SHA,'main',queue_timeout=4,execution_timeout=4,capacity_marker='Local capacity unavailable' if self.marker else '')
 
 
 class ControllerTests(unittest.TestCase):
@@ -187,5 +187,32 @@ class ControllerTests(unittest.TestCase):
         self.assertIn('run: exec python3 scripts/ci/local_attempt.py --execution-timeout', workflow)
         cleanup = workflow.split('- name: Reconcile known child after interruption')[1].split('- name:', 1)[0]
         self.assertIn('if: always()', cleanup)
-        self.assertIn('timeout-minutes: 2', cleanup)
+        self.assertIn('timeout-minutes: 3', cleanup)
         self.assertIn('--cleanup', cleanup)
+
+    def test_terminal_jobs_are_refreshed_before_capacity_classification(self):
+        fake = Fake(accepted=True, conclusion='success')
+        reads = []
+        def api(method, path, body=None):
+            if '/jobs?' in path:
+                reads.append(path)
+                return {'jobs': [
+                    {'name': 'Local execution', 'status': 'completed', 'runner_id': 7, 'conclusion': 'success'},
+                    {'name': 'Local capacity unavailable', 'status': 'completed', 'conclusion': 'success' if len(reads) > 1 else None}]}
+            return fake(method, path, body)
+        result = m.Controller(api).run('1', '1', SHA, 'main', capacity_marker='Local capacity unavailable')
+        self.assertEqual(result['lane'], 'hosted')
+        self.assertGreaterEqual(len(reads), 2)
+
+    def test_required_terminal_marker_and_successful_execution(self):
+        for marker, local_conclusion, passed in [(None, 'success', False), ('pending', 'success', False), ('skipped', 'success', True), ('skipped', 'failure', False)]:
+            fake = Fake(accepted=True, conclusion='success')
+            def api(method, path, body=None):
+                if '/jobs?' in path:
+                    jobs = [{'name': 'Local execution', 'status': 'completed', 'runner_id': 7, 'conclusion': local_conclusion}]
+                    if marker is not None:
+                        jobs.append({'name': 'Local capacity unavailable', 'status': 'completed', 'conclusion': None if marker == 'pending' else marker})
+                    return {'jobs': jobs}
+                return fake(method, path, body)
+            result = m.Controller(api).run('1', '1', SHA, 'main', capacity_marker='Local capacity unavailable')
+            self.assertEqual(result['outcome'], 'success' if passed else 'failure')

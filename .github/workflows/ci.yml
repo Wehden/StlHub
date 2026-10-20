@@ -97,10 +97,10 @@ jobs:
           LOCAL_CHECKOUT_SHA: ${{ github.sha }}
           LOCAL_INTEGRATION: ${{ github.event_name == 'workflow_dispatch' && inputs.integration && github.ref == 'refs/heads/main' }}
           LOCAL_DISPATCH_REF: ${{ github.head_ref || github.ref_name }}
-        run: exec python3 scripts/ci/local_attempt.py --execution-timeout 2700
+        run: exec python3 scripts/ci/local_attempt.py --execution-timeout 2700 --capacity-marker 'Local capacity unavailable'
       - name: Reconcile known child after interruption
         if: always()
-        timeout-minutes: 2
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
           LOCAL_PARENT_RUN: ${{ github.run_id }}
