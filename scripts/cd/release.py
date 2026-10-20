@@ -150,7 +150,11 @@ def promote(sha, directory, receipt_file):
                 # admin configuration into the same drained rollout.
                 patch['spec']['template']['spec']['containers'][0]['env'] = [{
                     'name': 'ADMIN_IDENTITIES', 'valueFrom': {'secretKeyRef': {
-                        'name': 'stlhub-admin', 'key': 'identities', 'optional': True}}}]
+                        'name': 'stlhub-admin', 'key': 'identities', 'optional': True}}},
+                    {'name': 'LAMINARAUTH_DIRECTORY_URL', 'value':
+                     'http://laminarauth-stlhub-directory.laminarauth.svc:8083/v1/approved-users'},
+                    {'name': 'LAMINARAUTH_DIRECTORY_TOKEN', 'valueFrom': {'secretKeyRef': {
+                        'name': 'stlhub-approval-directory', 'key': 'token', 'optional': True}}}]
             promotion_started = True
             kubectl('patch', 'deployment', deployment, '--type=strategic', '-p', json.dumps(patch))
             kubectl('rollout', 'status', 'deployment/' + deployment, '--timeout=300s', timeout=320)

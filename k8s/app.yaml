@@ -80,6 +80,14 @@ spec:
                   name: stlhub-admin
                   key: identities
                   optional: true
+            - name: LAMINARAUTH_DIRECTORY_URL
+              value: http://laminarauth-stlhub-directory.laminarauth.svc:8083/v1/approved-users
+            - name: LAMINARAUTH_DIRECTORY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: stlhub-approval-directory
+                  key: token
+                  optional: true
             - name: RELEASE_CONTROL_TOKEN
               valueFrom:
                 secretKeyRef:
