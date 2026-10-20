@@ -211,6 +211,17 @@ client addresses.
 that proxy: with one present, Next buffers request bodies and silently truncates
 them at 10MB by default, below the 16MB image upload limit.
 
+### Admin
+
+`/admin` (and `/api/admin/*`) is gated by `ADMIN_IDENTITIES`, a fixed
+comma-separated allowlist — there is no users table or role column to extend
+instead. It shows every account's usage (model/build counts, last activity),
+a cross-account activity feed, and a rollup of recent failures meant to answer
+"what's worth fixing" (most common error messages, success rate, build method
+split). An admin can delete another account's models and files entirely; this
+cannot revoke their ability to sign in, since that is decided upstream by
+Cloudflare Access/LaminarAuth, not by this app.
+
 ### Backups
 
 The data volume is backed up daily at 02:30 America/Los_Angeles to the

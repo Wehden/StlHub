@@ -310,6 +310,7 @@ export type ActivityEvent = {
   status: "ok" | "warn" | "error" | "info";
   project_id: string;
   project_name: string;
+  owner_identity: string;
   detail: string;
   generation_id: string | null;
 };
@@ -321,13 +322,21 @@ export type ActivityEvent = {
  * already records a timestamped fact, and a separate log would be a second thing
  * to keep true. Three cheap queries merged in JS beats a UNION that has to
  * agree on column shape.
+ *
+ * `ownerIdentity` scopes the feed to one person's projects (the landing page);
+ * omit it for the admin feed across everyone.
  */
-export function listActivity(ownerIdentity: string, limit = 40): ActivityEvent[] {
+function queryActivity(ownerIdentity: string | undefined, limit: number): ActivityEvent[] {
   const events: ActivityEvent[] = [];
+  const ownerFilter = ownerIdentity ? "WHERE p.owner_identity = ?" : "";
+  const ownerArgs = ownerIdentity ? [ownerIdentity] : [];
 
   const projects = db
-    .prepare("SELECT id, name, created_at FROM projects WHERE owner_identity = ? ORDER BY created_at DESC LIMIT ?")
-    .all(ownerIdentity, limit) as { id: string; name: string; created_at: number }[];
+    .prepare(
+      `SELECT id, name, owner_identity, created_at FROM projects p ${ownerFilter}
+       ORDER BY created_at DESC LIMIT ?`
+    )
+    .all(...ownerArgs, limit) as { id: string; name: string; owner_identity: string; created_at: number }[];
   for (const p of projects) {
     events.push({
       at: p.created_at,
@@ -335,6 +344,7 @@ export function listActivity(ownerIdentity: string, limit = 40): ActivityEvent[]
       status: "info",
       project_id: p.id,
       project_name: p.name,
+      owner_identity: p.owner_identity,
       detail: "Model created",
       generation_id: null,
     });
@@ -343,11 +353,11 @@ export function listActivity(ownerIdentity: string, limit = 40): ActivityEvent[]
   const generations = db
     .prepare(
       `SELECT g.id, g.project_id, g.created_at, g.error, g.source, g.method, g.has_stl, g.has_thumbnail,
-              g.review_matches, g.caption, p.name AS project_name
+              g.review_matches, g.caption, p.name AS project_name, p.owner_identity
          FROM generations g JOIN projects p ON p.id = g.project_id
-        WHERE p.owner_identity = ? ORDER BY g.created_at DESC LIMIT ?`
+        ${ownerFilter} ORDER BY g.created_at DESC LIMIT ?`
     )
-    .all(ownerIdentity, limit) as {
+    .all(...ownerArgs, limit) as {
     id: string;
     project_id: string;
     created_at: number;
@@ -359,6 +369,7 @@ export function listActivity(ownerIdentity: string, limit = 40): ActivityEvent[]
     review_matches: number | null;
     caption: string | null;
     project_name: string;
+    owner_identity: string;
   }[];
   for (const g of generations) {
     let detail: string;
@@ -386,6 +397,7 @@ export function listActivity(ownerIdentity: string, limit = 40): ActivityEvent[]
       status,
       project_id: g.project_id,
       project_name: g.project_name,
+      owner_identity: g.owner_identity,
       detail,
       generation_id: g.id,
     });
@@ -394,11 +406,11 @@ export function listActivity(ownerIdentity: string, limit = 40): ActivityEvent[]
   const jobs = db
     .prepare(
       `SELECT j.id, j.project_id, j.updated_at, j.status, j.stage, j.error,
-              j.reference_source, p.name AS project_name
+              j.reference_source, p.name AS project_name, p.owner_identity
          FROM jobs j JOIN projects p ON p.id = j.project_id
-        WHERE p.owner_identity = ? ORDER BY j.updated_at DESC LIMIT ?`
+        ${ownerFilter} ORDER BY j.updated_at DESC LIMIT ?`
     )
-    .all(ownerIdentity, limit) as {
+    .all(...ownerArgs, limit) as {
     id: string;
     project_id: string;
     updated_at: number;
@@ -407,6 +419,7 @@ export function listActivity(ownerIdentity: string, limit = 40): ActivityEvent[]
     error: string | null;
     reference_source: string;
     project_name: string;
+    owner_identity: string;
   }[];
   for (const j of jobs) {
     const origin = j.reference_source === "generated" ? "Generated image → 3D" : "Image → 3D";
@@ -416,6 +429,7 @@ export function listActivity(ownerIdentity: string, limit = 40): ActivityEvent[]
       status: j.status === "error" ? "error" : j.status === "done" ? "ok" : "info",
       project_id: j.project_id,
       project_name: j.project_name,
+      owner_identity: j.owner_identity,
       detail:
         j.status === "error"
           ? `${origin} failed — ${(j.error ?? "").slice(0, 120)}`
@@ -427,6 +441,116 @@ export function listActivity(ownerIdentity: string, limit = 40): ActivityEvent[]
   }
 
   return events.sort((a, b) => b.at - a.at).slice(0, limit);
+}
+
+export function listActivity(ownerIdentity: string, limit = 40): ActivityEvent[] {
+  return queryActivity(ownerIdentity, limit);
+}
+
+export function listAllActivity(limit = 100): ActivityEvent[] {
+  return queryActivity(undefined, limit);
+}
+
+// ── Admin ─────────────────────────────────────────────────────────────────────
+
+export type AdminUserSummary = {
+  owner_identity: string;
+  project_count: number;
+  generation_count: number;
+  success_count: number;
+  error_count: number;
+  first_project_at: number;
+  last_activity_at: number;
+};
+
+/** One row per distinct identity that owns at least one project — there is no users table. */
+export function listAllUsers(): AdminUserSummary[] {
+  return db
+    .prepare(
+      `SELECT p.owner_identity,
+              COUNT(DISTINCT p.id) AS project_count,
+              COUNT(g.id) AS generation_count,
+              SUM(CASE WHEN g.has_stl = 1 AND g.error IS NULL THEN 1 ELSE 0 END) AS success_count,
+              SUM(CASE WHEN g.error IS NOT NULL THEN 1 ELSE 0 END) AS error_count,
+              MIN(p.created_at) AS first_project_at,
+              MAX(COALESCE(g.created_at, p.updated_at)) AS last_activity_at
+         FROM projects p
+         LEFT JOIN generations g ON g.project_id = p.id
+        GROUP BY p.owner_identity
+        ORDER BY last_activity_at DESC`
+    )
+    .all() as AdminUserSummary[];
+}
+
+export function listProjectIdsForIdentity(ownerIdentity: string): string[] {
+  return (
+    db.prepare("SELECT id FROM projects WHERE owner_identity = ?").all(ownerIdentity) as { id: string }[]
+  ).map((row) => row.id);
+}
+
+export type AdminActivitySummary = {
+  windowMs: number;
+  activeUsers: number;
+  totalGenerations: number;
+  successCount: number;
+  errorCount: number;
+  topErrors: { message: string; count: number }[];
+  byMethod: { method: string; count: number }[];
+  totalJobs: number;
+  jobErrorCount: number;
+};
+
+/**
+ * A rollup over a recent time window, meant to answer "what's worth fixing":
+ * recurring error messages point at a prompt or OpenSCAD gap, a lopsided
+ * byMethod split shows which build path people actually use.
+ */
+export function summarizeActivity(windowMs: number): AdminActivitySummary {
+  const since = Date.now() - windowMs;
+
+  const generations = db
+    .prepare(
+      `SELECT g.error, g.method, g.has_stl, p.owner_identity
+         FROM generations g JOIN projects p ON p.id = g.project_id
+        WHERE g.created_at >= ?`
+    )
+    .all(since) as { error: string | null; method: string | null; has_stl: number; owner_identity: string }[];
+
+  const jobs = db.prepare("SELECT status FROM jobs WHERE updated_at >= ?").all(since) as { status: string }[];
+
+  const activeUsers = new Set<string>();
+  const errorCounts = new Map<string, number>();
+  const methodCounts = new Map<string, number>();
+  let successCount = 0;
+  let errorCount = 0;
+
+  for (const g of generations) {
+    activeUsers.add(g.owner_identity);
+    const method = methodLabel((g.method ?? "parametric") as BuildMethod);
+    methodCounts.set(method, (methodCounts.get(method) ?? 0) + 1);
+    if (g.error) {
+      errorCount++;
+      const key = g.error.split("\n")[0].slice(0, 120);
+      errorCounts.set(key, (errorCounts.get(key) ?? 0) + 1);
+    } else if (g.has_stl) {
+      successCount++;
+    }
+  }
+
+  return {
+    windowMs,
+    activeUsers: activeUsers.size,
+    totalGenerations: generations.length,
+    successCount,
+    errorCount,
+    topErrors: [...errorCounts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([message, count]) => ({ message, count })),
+    byMethod: [...methodCounts.entries()].map(([method, count]) => ({ method, count })),
+    totalJobs: jobs.length,
+    jobErrorCount: jobs.filter((j) => j.status === "error").length,
+  };
 }
 
 export function startDesignRun(projectId: string, attribution: ModelAttribution) {

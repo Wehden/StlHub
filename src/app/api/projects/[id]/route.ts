@@ -1,11 +1,8 @@
-import { abandonRemoteJob, MeshTerminalError } from "@/lib/mesh";
 import { withAuthenticatedAdmission } from "@/lib/releaseControl";
 import { listBuildTasks } from "@/lib/buildTasks";
 import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
-import fs from "node:fs";
-import { originalPath, editDirectory } from "@/lib/storage";
+import { deleteProjectCompletely } from "@/lib/projectDeletion";
 import {
-  deleteProject,
   getGenerations,
   getMessages,
   getOwnedProject,
@@ -13,7 +10,6 @@ import {
   renameProject,
   setProjectModel,
 } from "@/lib/queries";
-import { referencePath, scadPath, stlPath, thumbnailPath, previewPath } from "@/lib/storage";
 import { isModelChoice } from "@/lib/modelChoices";
 import { modelAvailability } from "@/lib/design";
 import { IMAGE_MODELS, buildMethods, defaultImageModel } from "@/lib/methods";
@@ -83,25 +79,11 @@ async function admittedDELETE(request: Request, { params }: { params: Promise<{ 
   if (!project) {
     return privateJson({ error: "Project not found" }, { status: 404 });
   }
-  for (const job of listJobs(id)) {
-    if (!job.remote_job_id) continue;
-    try { await abandonRemoteJob(job.remote_job_id); }
-    catch (error) {
-      if (!(error instanceof MeshTerminalError)) return privateJson({ error: "Cannot stop this project's mesh work yet. Please retry deletion shortly." }, { status: 503 });
-    }
+  try {
+    await deleteProjectCompletely(id);
+  } catch {
+    return privateJson({ error: "Cannot stop this project's mesh work yet. Please retry deletion shortly." }, { status: 503 });
   }
-  for (const gen of getGenerations(id)) {
-    for (const file of [scadPath(gen.id), stlPath(gen.id), thumbnailPath(gen.id), previewPath(gen.id), originalPath(gen.id)]) {
-      fs.rm(file, { force: true }, () => {});
-    }
-  }
-  // Job rows cascade with the project, but their reference images are files and
-  // would otherwise be orphaned on disk with nothing left pointing at them.
-  for (const job of listJobs(id)) {
-    fs.rm(referencePath(job.id), { force: true }, () => {});
-  }
-  fs.rmSync(editDirectory(id), { recursive: true, force: true });
-  deleteProject(id);
   return privateJson({ ok: true });
 }
 
