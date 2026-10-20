@@ -1,0 +1,32 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: pip
+    directory: /mesh
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    # Most requirements are lower bounds without a lockfile; propose new floors.
+    versioning-strategy: increase
+    groups:
+      pip-minor-patch:
+        update-types: [minor, patch]
+        # Exact pin requires remeasurement (mesh/requirements.txt, mesh/README.md).
+        exclude-patterns: [trimesh]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      actions-minor-patch:
+        update-types: [minor, patch]
