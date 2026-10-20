@@ -29,9 +29,12 @@ class ReleaseTests(unittest.TestCase):
 
     def test_dynamic_ci_run_name_remains_eligible_but_other_workflows_and_children_do_not(self):
         # The live push run 39511888957 reported this display name in `name`.
-        payload = event(name='CI ' + SHA, path='.github/workflows/ci.yml')
-        with patch.object(r, 'current', return_value=True):
-            self.assertEqual(r.gate(payload), SHA)
+        for path in ['.github/workflows/ci.yml', '.github/workflows/ci.yml@main', '.github/workflows/ci.yml@refs/heads/main']:
+            payload = event(name='CI ' + SHA, path=path)
+            with patch.object(r, 'current', return_value=True):
+                self.assertEqual(r.gate(payload), SHA)
+        for path in ['.github/workflows/ci.yml@', '.github/workflows/ci.yml@main@other', '.github/workflows/ci.yml@main?bad', '.github/workflows/other.yml@main']:
+            self.assertFalse(r.eligible(event(path=path)))
         self.assertFalse(r.eligible(event(name='CI ' + SHA, path='.github/workflows/other.yml')))
         self.assertFalse(r.eligible(event(name='CI', path=None)))
         self.assertFalse(r.eligible(event(name='ci-local-123-1-' + SHA, event='workflow_dispatch')))
