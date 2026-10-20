@@ -40,9 +40,19 @@ docker build -f k8s/runner/Dockerfile -t laminarflow:30500/stlhub/actions-runner
 docker push laminarflow:30500/stlhub/actions-runner:ci-two-slot
 ```
 
-Replace `REPLACE_WITH_TESTED_DIGEST` in `k8s/runner/ci-runners.yaml` with an image
-reference using `@sha256:...` before applying it. The template deliberately does
-not reuse an old image lacking the parameterized registration name/labels.
+The checked-in manifest pins the currently tested image in both the listener and
+ownership init container. For a new build, obtain its pushed digest and render
+both fields explicitly (the renderer rejects tags or an unexpected field count):
+
+```sh
+runner_image=$(docker image inspect laminarflow:30500/stlhub/actions-runner:ci-two-slot --format '{{index .RepoDigests 0}}')
+python3 scripts/ci/render-runners.py --image "$runner_image" > /tmp/stlhub-ci-runners.yaml
+kubectl apply --dry-run=server -f /tmp/stlhub-ci-runners.yaml
+```
+
+Apply that rendered `/tmp/stlhub-ci-runners.yaml`, not the unchanged source file,
+after reviewing the new image. To reinstall the already tested image, use the
+checked-in manifest directly; rebuilding is unnecessary.
 Apply `k8s/runner/rbac.yaml` first, provision a short-lived repository registration
 token as `ci-runner-registration`, then apply the rendered StatefulSet manifest.
 Remove that Secret after both listeners register. Do not copy the old runner PVC.
@@ -58,3 +68,18 @@ Offline check:
 ```sh
 python3 -m unittest discover -s scripts/ci/tests -p 'test_route.py'
 ```
+
+## Worker scheduling fallback
+
+After a local listener accepts a job, the dispatcher waits up to 120 seconds
+for worker readiness (plus bounded Kubernetes requests). Only a confirmed Pending
+worker with `PodScheduled=False` and `reason=Unschedulable`, before source is sent,
+qualifies for hosted retry. The dispatcher must confirm its own pod was deleted
+before returning exit 75. The workflow then runs the normal hosted app/mesh checks.
+Test failures, image pull errors, source transport errors, cancellation, failed
+cleanup, and failed artifact upload remain failures and do not qualify for retry.
+Opt-in live integration checks are not attempted after this infrastructure fallback.
+
+This bounds Kubernetes worker scheduling, not GitHub's runner-assignment queue.
+The snapshot race described above can still queue a listener job; a separate
+reservation/watchdog design would be required to bound that queue.

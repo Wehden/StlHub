@@ -60,6 +60,8 @@ jobs:
       ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
     runs-on: [self-hosted, Linux, X64, stlhub-ci-local, standpunkt]
     timeout-minutes: 40
+    outputs:
+      fallback: ${{ steps.dispatch.outputs.fallback }}
     env:
       KUBECONFIG: /runner/kubeconfig
       POD_NAME: stlhub-ci-${{ github.run_id }}-${{ github.run_attempt }}
@@ -82,7 +84,9 @@ jobs:
             || { echo "checkout $(git rev-parse HEAD) differs from event SHA $GITHUB_SHA"; exit 1; }
 
       - name: Dispatch checks to a worker pod on standpunkt
+        id: dispatch
         run: |
+          set +e
           python3 scripts/ci/dispatch.py \
             --name "$POD_NAME" \
             --namespace "$CI_NAMESPACE" \
@@ -92,14 +96,21 @@ jobs:
             --output "$CI_OUTPUT" \
             --step "app=bash scripts/ci/app-checks.sh" \
             --step "mesh=bash scripts/ci/mesh-checks.sh"
+          code=$?
+          if [ "$code" -eq 75 ]; then
+            echo "fallback=true" >> "$GITHUB_OUTPUT"
+            echo "Confirmed local scheduling failure; retrying checks on hosted."
+          else
+            exit "$code"
+          fi
 
       - name: Confirm the worker pod is gone
         if: always()
         timeout-minutes: 3
         run: |
-          kubectl -n "$CI_NAMESPACE" get pod "$POD_NAME" >/dev/null 2>&1 \
-            && { echo "worker pod still present after cleanup"; exit 1; } \
-            || echo "worker pod removed"
+          remaining=$(kubectl -n "$CI_NAMESPACE" get pod "$POD_NAME" --ignore-not-found -o name)
+          test -z "$remaining" || { echo "worker pod still present after cleanup"; exit 1; }
+          echo "worker pod removed"
 
       - name: Upload logs and cleanup receipt
         if: always()
@@ -113,7 +124,7 @@ jobs:
     name: Standpunkt / live endpoints
     needs: [route, local]
     # Opt-in: these reach endpoints shared with every other cluster tenant.
-    if: needs.route.outputs.lane == 'local' && github.event_name == 'workflow_dispatch' && github.event.inputs.integration == 'true'
+    if: needs.route.outputs.lane == 'local' && needs.local.outputs.fallback != 'true' && github.event_name == 'workflow_dispatch' && github.event.inputs.integration == 'true'
     runs-on: [self-hosted, Linux, X64, stlhub-ci-local, standpunkt]
     timeout-minutes: 15
     env:
@@ -142,9 +153,9 @@ jobs:
         if: always()
         timeout-minutes: 3
         run: |
-          kubectl -n "$CI_NAMESPACE" get pod "$POD_NAME" >/dev/null 2>&1 \
-            && { echo "worker pod still present after cleanup"; exit 1; } \
-            || echo "worker pod removed"
+          remaining=$(kubectl -n "$CI_NAMESPACE" get pod "$POD_NAME" --ignore-not-found -o name)
+          test -z "$remaining" || { echo "worker pod still present after cleanup"; exit 1; }
+          echo "worker pod removed"
       - name: Upload logs and cleanup receipt
         if: always()
         uses: actions/upload-artifact@v7.0.1
@@ -155,8 +166,11 @@ jobs:
 
   hosted:
     name: GitHub-hosted / app + mesh
-    needs: route
-    if: needs.route.outputs.lane == 'hosted'
+    needs: [route, local]
+    if: >-
+      always() && !cancelled() && needs.route.result == 'success' &&
+      (needs.route.outputs.lane == 'hosted' ||
+       (needs.local.result == 'success' && needs.local.outputs.fallback == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

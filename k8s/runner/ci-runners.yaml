@@ -1,5 +1,5 @@
 # Two CI-only registrations; runner.yaml remains the separate deployment listener.
-# Build k8s/runner/Dockerfile and replace the image placeholder with its tested digest.
+# Rebuilds: use scripts/ci/render-runners.py to update BOTH pinned image fields.
 # Apply rbac.yaml first. Provision a short-lived repo registration token in
 # Secret/ci-runner-registration; delete it after both registrations are established.
 apiVersion: v1
