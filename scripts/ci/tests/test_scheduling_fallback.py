@@ -64,7 +64,9 @@ class SchedulingTests(unittest.TestCase):
             ('local', 'cancelled', 'true', False, False), ('local', 'success', 'true', True, False)]:
             value = expression.replace('always()', 'True').replace('!cancelled()', str(not cancelled))
             for key, replacement in [('needs.route.result', 'success'), ('needs.route.outputs.lane', lane),
-                                     ('needs.local.result', local), ('needs.local.outputs.fallback', fallback)]:
+                                     ('needs.local.result', local), ('needs.local.outputs.lane', 'hosted' if fallback == 'true' else 'local'),
+                                     ('needs.local.outputs.outcome', 'capacity_unavailable' if fallback == 'true' else 'success'),
+                                     ('inputs.local_parent_run', '')]:
                 value = value.replace(key, repr(replacement))
             actual = eval(' '.join(value.split()).replace('&&', ' and ').replace('||', ' or '), {'__builtins__': {}}, {})
             self.assertEqual(actual, expected)

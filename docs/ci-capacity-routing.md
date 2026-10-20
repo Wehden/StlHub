@@ -6,7 +6,7 @@ App and mesh CI prefer two dedicated Standpunkt listeners, `stlhub-ci-0` and
 listener and its `stlhub-local` label remain reserved for CD. Production secrets,
 CD workflow gates and serialization are unchanged. Lifecycle checks and Docker
 release builds remain hosted because their toolchain is not on the listeners.
-The opt-in live integration lane remains local only.
+Opt-in live integration stays on the accepted local runner, only for manual main runs.
 
 Dispatched CI workers default to limits of 6 CPUs and 10 GiB memory, with
 scheduling requests unchanged at 1 CPU and 2 GiB. Listener resources and the
@@ -26,10 +26,18 @@ more-than-15-second-future observations route to hosted. Both busy or unavailabl
 also route to hosted. Fork PRs remain hosted; manual local runs require main.
 `STLHUB_LOCAL_CI_ENABLED=false` disables local routing.
 
-This is snapshot-based, best-effort routing: simultaneous runs can observe the
-same idle slot before GitHub assigns it and briefly queue locally. A reservation
-broker would be required for a strict no-queue guarantee. Workflow cancellation
-and the existing dispatched-pod cleanup remain in place.
+The snapshot is only an initial hint. A hosted controller dispatches an internal
+child of the same CI workflow and waits at most 120 seconds for local assignment.
+If no local runner accepts it, the controller cancels that exact child and confirms
+completion and absence of assignment before running the hosted checks. An assignment
+racing cancellation, ambiguous API outcome, failed cleanup, accepted test failure,
+or accepted execution timeout fails closed without a hosted retry.
+
+The child validates its active same-repository parent and immutable source SHA on
+a hosted runner before assigning a local listener. PR execution checks out the exact
+recorded merge commit. Parent and child use separate concurrency groups. Only the
+trusted controller has Actions write permission for its dispatch/cancel operations;
+local test jobs retain contents-read permission.
 
 ## Installation
 
@@ -80,6 +88,9 @@ Test failures, image pull errors, source transport errors, cancellation, failed
 cleanup, and failed artifact upload remain failures and do not qualify for retry.
 Opt-in live integration checks are not attempted after this infrastructure fallback.
 
-This bounds Kubernetes worker scheduling, not GitHub's runner-assignment queue.
-The snapshot race described above can still queue a listener job; a separate
-reservation/watchdog design would be required to bound that queue.
+GitHub assignment and Kubernetes worker scheduling now have separate bounded
+checks. Local execution itself is monitored for at most 45 minutes after assignment;
+expiration fails rather than hiding a hung test behind a hosted retry.
+If requested live integration cannot run because assignment or worker scheduling
+fails, the summary explicitly reports it unavailable; hosted app/mesh checks do not
+validate cluster endpoints.

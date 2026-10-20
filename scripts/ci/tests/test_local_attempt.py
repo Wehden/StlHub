@@ -1,0 +1,117 @@
+import importlib.util
+from pathlib import Path
+import unittest
+
+spec = importlib.util.spec_from_file_location('local_attempt', Path(__file__).parents[1] / 'local_attempt.py')
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+SHA = 'a' * 40
+
+class Fake:
+    def __init__(self, accepted=False, conclusion=None, raced=False, cancel_stuck=False, child_sha=SHA, marker=False):
+        self.now = 0
+        self.accepted, self.conclusion, self.raced = accepted, conclusion, raced
+        self.cancel_stuck, self.child_sha, self.marker = cancel_stuck, child_sha, marker
+        self.cancelled = False
+        self.calls = []
+        self.parent = dict(run_attempt=1, path='.github/workflows/ci.yml', status='in_progress',
+            repository={'id': 1}, head_repository={'id': 1}, event='push', head_branch='main', head_sha=SHA)
+    def sleep(self, n): self.now += n
+    def __call__(self, method, path, body=None):
+        self.calls.append((method, path))
+        if path == '/actions/runs/1': return self.parent
+        if path.endswith('/dispatches'): return {}
+        if '/runs?event=' in path:
+            return {'workflow_runs': [{'id': 2, 'head_sha': self.child_sha, 'display_title': 'ci-local-1-1-' + SHA}]}
+        if '/jobs?' in path:
+            jobs = [{'name': 'Local execution', 'runner_id': 7 if self.accepted or (self.cancelled and self.raced) else 0}]
+            if self.marker: jobs.append({'name': 'Local capacity unavailable', 'conclusion': 'success'})
+            return {'jobs': jobs}
+        if path.endswith('/cancel'):
+            self.cancelled = True
+            return {}
+        if path == '/actions/runs/2':
+            done = self.conclusion is not None or (self.cancelled and not self.cancel_stuck)
+            return {'status': 'completed' if done else 'in_progress', 'conclusion': self.conclusion or 'cancelled'}
+        raise AssertionError(path)
+    def run(self):
+        return m.Controller(self, lambda: self.now, self.sleep).run('1','1',SHA,'main',queue_timeout=4,execution_timeout=4)
+
+
+class ControllerTests(unittest.TestCase):
+    def test_accepted_tests_never_retry(self):
+        for conclusion in ['success', 'failure', 'cancelled']:
+            result = Fake(accepted=True, conclusion=conclusion).run()
+            self.assertEqual(result['lane'], 'local')
+            self.assertEqual(result['outcome'], 'success' if conclusion == 'success' else 'failure')
+
+    def test_unassigned_child_cancelled_before_hosted(self):
+        fake = Fake()
+        self.assertEqual(fake.run()['lane'], 'hosted')
+        self.assertTrue(fake.cancelled)
+        self.assertEqual(Fake(raced=True).run()['outcome'], 'failure')
+        with self.assertRaisesRegex(ValueError, 'not confirmed'):
+            Fake(cancel_stuck=True).run()
+
+    def test_execution_timeout_and_changed_head_fail_closed(self):
+        fake = Fake(accepted=True)
+        self.assertEqual(fake.run()['outcome'], 'failure')
+        self.assertTrue(fake.cancelled)
+        fake = Fake(child_sha='b'*40)
+        with self.assertRaisesRegex(ValueError, 'advanced'):
+            fake.run()
+        self.assertTrue(fake.cancelled)
+
+    def test_capacity_marker_requires_successful_accepted_child(self):
+        for accepted, conclusion, lane in [(True, 'success', 'hosted'),
+                                          (False, 'success', 'local'), (True, 'failure', 'local')]:
+            self.assertEqual(Fake(accepted=accepted, conclusion=conclusion, marker=True).run()['lane'], lane)
+
+    def test_fork_parent_and_nonmanual_integration_rejected(self):
+        fake = Fake()
+        fake.parent['head_repository'] = {'id': 2}
+        with self.assertRaisesRegex(ValueError, 'Untrusted'):
+            fake.run()
+        self.assertFalse(any(method == 'POST' for method, _ in fake.calls))
+        fake = Fake()
+        with self.assertRaisesRegex(ValueError, 'integration'):
+            m.Controller(fake).run('1', '1', SHA, 'main', integration=True)
+
+    def test_exact_pr_merge_required(self):
+        fake = Fake()
+        fake.parent.update(event='pull_request', head_branch='topic', pull_requests=[{
+            'head': {'repo': {'id': 1}, 'sha': SHA}, 'base': {'sha': 'b'*40}}])
+        def api(method, path, body=None):
+            if path.startswith('/git/commits/'):
+                return {'parents': [{'sha': 'b'*40}, {'sha': SHA}]}
+            return fake(method, path, body)
+        self.assertEqual(m.validate_parent(api, '1', '1', 'c'*40)['event'], 'pull_request')
+        with self.assertRaises(ValueError):
+            m.validate_parent(lambda *args: fake.parent if args[1] == '/actions/runs/1' else {'parents': []}, '1', '1', 'c'*40)
+
+    def test_api_failures_do_not_duplicate_or_hide_unknown_child(self):
+        for status, fallback in [(404, True), (422, True), (403, False), ('transport', False)]:
+            fake = Fake()
+            calls = []
+            def api(method, path, body=None):
+                if path.endswith('/dispatches'):
+                    calls.append(path)
+                    raise m.APIError(status)
+                return fake(method, path, body)
+            controller = m.Controller(api, lambda: fake.now, fake.sleep)
+            if fallback:
+                self.assertEqual(controller.run('1', '1', SHA, 'main')['lane'], 'hosted')
+            else:
+                with self.assertRaises(m.APIError):
+                    controller.run('1', '1', SHA, 'main')
+            self.assertEqual(len(calls), 1)
+
+    def test_child_workflow_validates_before_local_and_tests_exact_sha(self):
+        workflow = (Path(__file__).resolve().parents[3] / '.github/workflows/ci.yml').read_text()
+        local = workflow.split('  local-execution:', 1)[1].split('  capacity-unavailable:', 1)[0]
+        self.assertIn('needs: child-validation', local)
+        self.assertIn("if: needs.child-validation.result == 'success'", local)
+        self.assertIn('ref: ${{ inputs.local_checkout_sha }}', local)
+        self.assertIn('inputs.local_parent_run || github.ref', workflow)
+        self.assertIn("if: inputs.local_parent_run == ''", workflow)
+        self.assertIn('name: Local capacity unavailable', workflow)
