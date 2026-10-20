@@ -67,11 +67,11 @@ class RoutingTests(unittest.TestCase):
         gate = re.search(r'- id: choose\n        if: (.*)', workflow)[1]
         local = workflow.split('  local:', 1)[1].split('    runs-on:', 1)[0]
         local_gate = re.search(r'    if: >-\n(.*)', local, re.S)[1].strip()
-        def evaluate(expression, event, repository, ref):
+        def evaluate(expression, event, repository, ref, actor='maintainer'):
             expression = expression.replace("needs.route.outputs.lane", repr('local'))
             for key, value in [('github.event.pull_request.head.repo.full_name', repository),
                                ('github.event_name', event), ('github.repository', 'Wehden/StlHub'),
-                               ('github.ref', ref)]:
+                               ('github.ref', ref), ('github.actor', actor)]:
                 expression = expression.replace(key, repr(value))
             return eval(' '.join(expression.split()).replace('&&', ' and ').replace('||', ' or '), {'__builtins__': {}}, {})
         for event, repository, ref, allowed in [
@@ -86,6 +86,8 @@ class RoutingTests(unittest.TestCase):
                 self.assertEqual(evaluate(gate, event, repository, ref), allowed)
                 # Even a forged router output cannot override the local job boundary.
                 self.assertEqual(evaluate(local_gate, event, repository, ref), allowed)
+        self.assertFalse(evaluate(gate, 'pull_request', 'Wehden/StlHub', 'refs/pull/7/merge', 'dependabot[bot]'))
+        self.assertFalse(evaluate(local_gate, 'pull_request', 'Wehden/StlHub', 'refs/pull/7/merge', 'dependabot[bot]'))
         self.assertIn('steps.choose.outputs.lane || steps.hosted.outputs.lane', workflow)
         self.assertIn('run: echo "lane=hosted" >> "$GITHUB_OUTPUT"', workflow)
 

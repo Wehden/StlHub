@@ -94,3 +94,9 @@ expiration fails rather than hiding a hung test behind a hosted retry.
 If requested live integration cannot run because assignment or worker scheduling
 fails, the summary explicitly reports it unavailable; hosted app/mesh checks do not
 validate cluster endpoints.
+
+The capacity hold workflow is manual-only on `main`. Once merged, dispatch
+`ci-capacity-acceptance.yml` from `main`; confirm two distinct runner names,
+then trigger ordinary CI while both five-minute holds are active. It performs
+no checkout and accepts no source inputs. PR labels cannot invoke the hold
+workflow, because PR-provided workflow content is outside this test's trust boundary.

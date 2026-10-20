@@ -238,3 +238,31 @@ class ControllerTests(unittest.TestCase):
                     m.authorize_child(api, fake.parent, '1', '1', SHA, '2', 'false' if fault == 'disabled' else 'true')
             else:
                 m.authorize_child(api, fake.parent, '1', '1', SHA, '2', 'true')
+
+    def test_capacity_holds_are_manual_main_only_without_checkout(self):
+        workflow = (Path(__file__).resolve().parents[3] / '.github/workflows/ci-capacity-acceptance.yml').read_text()
+        self.assertNotIn('pull_request', workflow)
+        self.assertIn('workflow_dispatch:', workflow)
+        self.assertIn("if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'", workflow)
+        self.assertNotIn('uses:', workflow)
+        self.assertNotIn('secrets.', workflow)
+        self.assertIn('sleep 300', workflow)
+
+    def test_deadline_cancellation_preserves_terminal_outcome(self):
+        cases = [(False, 'failure', False, True, 'failure'), (True, 'success', False, False, 'success'),
+                 (False, 'cancelled', False, False, 'failure'), (False, 'cancelled', True, True, 'failure'),
+                 (False, 'cancelled', True, False, 'capacity_unavailable')]
+        for assigned, terminal, cancel_accepted, job_failed, expected in cases:
+            fake = Fake(accepted=assigned)
+            def api(method, path, body=None):
+                if path.endswith('/cancel'):
+                    fake.cancelled = True
+                    fake.conclusion = terminal
+                    if not cancel_accepted: raise m.APIError(409)
+                    return {}
+                result = fake(method, path, body)
+                if '/jobs?' in path and job_failed:
+                    result['jobs'].append({'name': 'Validate local parent', 'conclusion': 'failure'})
+                return result
+            result = m.Controller(api, lambda: fake.now, fake.sleep).run('1', '1', SHA, 'main', queue_timeout=4, execution_timeout=4)
+            self.assertEqual(result['outcome'], expected)
