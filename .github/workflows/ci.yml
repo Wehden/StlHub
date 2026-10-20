@@ -38,29 +38,20 @@ jobs:
     outputs:
       lane: ${{ steps.choose.outputs.lane }}
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - id: choose
         env:
           LOCAL_ENABLED: ${{ vars.STLHUB_LOCAL_CI_ENABLED }}
-        run: |
-          python3 - <<'PYTHON'
-          import json, os
-          event = json.load(open(os.environ['GITHUB_EVENT_PATH']))
-          kind = os.environ['GITHUB_EVENT_NAME']
-          same_repo_pr = (kind == 'pull_request' and
-              event['pull_request']['head']['repo']['full_name'] == os.environ['GITHUB_REPOSITORY'])
-          main_push = kind == 'push' and os.environ['GITHUB_REF'] == 'refs/heads/main'
-          dispatch = kind == 'workflow_dispatch'
-          enabled = os.environ.get('LOCAL_ENABLED') == 'true'
-          lane = 'local' if enabled and (same_repo_pr or main_push or dispatch) else 'hosted'
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as handle:
-              handle.write('lane=' + lane + chr(10))
-          PYTHON
+          LOCAL_RUNNER_STATUS: ${{ vars.CI_LOCAL_RUNNER_STATUS }}
+        run: python3 scripts/ci/route.py
 
   local:
     name: Standpunkt / dispatched checks
     needs: route
     if: needs.route.outputs.lane == 'local'
-    runs-on: [self-hosted, Linux, X64, stlhub-local, standpunkt]
+    runs-on: [self-hosted, Linux, X64, stlhub-ci-local, standpunkt]
     timeout-minutes: 40
     env:
       KUBECONFIG: /runner/kubeconfig
@@ -116,7 +107,7 @@ jobs:
     needs: [route, local]
     # Opt-in: these reach endpoints shared with every other cluster tenant.
     if: needs.route.outputs.lane == 'local' && github.event_name == 'workflow_dispatch' && github.event.inputs.integration == 'true'
-    runs-on: [self-hosted, Linux, X64, stlhub-local, standpunkt]
+    runs-on: [self-hosted, Linux, X64, stlhub-ci-local, standpunkt]
     timeout-minutes: 15
     env:
       KUBECONFIG: /runner/kubeconfig
