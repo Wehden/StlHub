@@ -61,6 +61,35 @@ class RoutingTests(unittest.TestCase):
         self.assertIn('fieldPath: metadata.name', manifest)
         self.assertNotIn('claimName: runner', manifest)
 
+    def test_fork_cannot_execute_checkout_router_or_force_local_lane(self):
+        import re
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        gate = re.search(r'- id: choose\n        if: (.*)', workflow)[1]
+        local = workflow.split('  local:', 1)[1].split('    runs-on:', 1)[0]
+        local_gate = re.search(r'    if: >-\n(.*)', local, re.S)[1].strip()
+        def evaluate(expression, event, repository, ref):
+            expression = expression.replace("needs.route.outputs.lane", repr('local'))
+            for key, value in [('github.event.pull_request.head.repo.full_name', repository),
+                               ('github.event_name', event), ('github.repository', 'Wehden/StlHub'),
+                               ('github.ref', ref)]:
+                expression = expression.replace(key, repr(value))
+            return eval(' '.join(expression.split()).replace('&&', ' and ').replace('||', ' or '), {'__builtins__': {}}, {})
+        for event, repository, ref, allowed in [
+            ('pull_request', 'fork/StlHub', 'refs/pull/7/merge', False),
+            ('pull_request', 'Wehden/StlHub', 'refs/pull/7/merge', True),
+            ('push', '', 'refs/heads/main', True),
+            ('workflow_dispatch', '', 'refs/heads/main', True),
+            ('workflow_dispatch', '', 'refs/heads/feature', False),
+            ('pull_request_target', 'Wehden/StlHub', 'refs/heads/main', False),
+        ]:
+            with self.subTest(event=event, repository=repository, ref=ref):
+                self.assertEqual(evaluate(gate, event, repository, ref), allowed)
+                # Even a forged router output cannot override the local job boundary.
+                self.assertEqual(evaluate(local_gate, event, repository, ref), allowed)
+        self.assertIn('steps.choose.outputs.lane || steps.hosted.outputs.lane', workflow)
+        self.assertIn('run: echo "lane=hosted" >> "$GITHUB_OUTPUT"', workflow)
+
+
 
 if __name__ == '__main__':
     unittest.main()
