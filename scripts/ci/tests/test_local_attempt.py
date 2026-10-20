@@ -80,10 +80,12 @@ class ControllerTests(unittest.TestCase):
     def test_exact_pr_merge_required(self):
         fake = Fake()
         fake.parent.update(event='pull_request', head_branch='topic', pull_requests=[{
-            'head': {'repo': {'id': 1}, 'sha': SHA}, 'base': {'sha': 'b'*40}}])
+            'number': 7, 'head': {'repo': {'id': 1}, 'sha': SHA}, 'base': {'sha': 'b'*40}}])
         def api(method, path, body=None):
             if path.startswith('/git/commits/'):
                 return {'parents': [{'sha': 'b'*40}, {'sha': SHA}]}
+            if path == '/git/ref/pull/7/merge':
+                return {'object': {'sha': 'c'*40}}
             return fake(method, path, body)
         self.assertEqual(m.validate_parent(api, '1', '1', 'c'*40)['event'], 'pull_request')
         with self.assertRaises(ValueError):
@@ -115,3 +117,30 @@ class ControllerTests(unittest.TestCase):
         self.assertIn('inputs.local_parent_run || github.ref', workflow)
         self.assertIn("if: inputs.local_parent_run == ''", workflow)
         self.assertIn('name: Local capacity unavailable', workflow)
+
+    def test_stale_api_base_requires_exact_merge_ref_and_trusted_head(self):
+        for ref_sha, merge_head, allowed in [('c'*40, SHA, True), ('d'*40, SHA, False), ('c'*40, 'e'*40, False)]:
+            fake = Fake()
+            fake.parent.update(event='pull_request', head_branch='topic', pull_requests=[{
+                'number': 7, 'head': {'repo': {'id': 1}, 'sha': SHA}, 'base': {'sha': 'b'*40}}])
+            def api(method, path, body=None):
+                if path.startswith('/git/commits/'):
+                    return {'parents': [{'sha': 'f'*40}, {'sha': merge_head}]}
+                if path == '/git/ref/pull/7/merge':
+                    return {'object': {'sha': ref_sha}}
+                return fake(method, path, body)
+            if allowed:
+                self.assertEqual(m.validate_parent(api, '1', '1', 'c'*40)['event'], 'pull_request')
+            else:
+                with self.assertRaisesRegex(ValueError, 'trusted PR merge'):
+                    m.validate_parent(api, '1', '1', 'c'*40)
+
+    def test_accepted_polling_reduces_api_budget(self):
+        fake = Fake(accepted=True)
+        sleeps = []
+        def sleep(n):
+            sleeps.append(n)
+            fake.sleep(n)
+        result = m.Controller(fake, lambda: fake.now, sleep).run('1', '1', SHA, 'main', execution_timeout=16)
+        self.assertEqual(result['outcome'], 'failure')
+        self.assertEqual(sleeps, [15, 15])
