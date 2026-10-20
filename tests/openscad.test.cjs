@@ -8,12 +8,14 @@ const binary = path.join(dir, 'renderer');
 process.env.STORAGE_ROOT = dir;
 process.env.OPENSCAD_BIN = binary;
 process.env.OPENSCAD_TIMEOUT_MS = '1000';
+process.env.OPENSCAD_STL_TIMEOUT_MS = '2000';
 fs.writeFileSync(binary, `#!${process.execPath}
 const fs=require('fs');
 const args=process.argv.slice(2);
 if(args[0]==='--version'){process.stderr.write('fake OpenSCAD');process.exit(process.env.RENDER_TEST_MODE==='bad-version'?1:0);}
 const target=args[args.indexOf('-o')+1];
-if(process.env.RENDER_TEST_MODE==='slow'){setTimeout(()=>{},10000);return;}
+if(process.env.RENDER_TEST_MODE==='slow'){fs.writeFileSync(target,'partial');process.on('SIGTERM',()=>{});setTimeout(()=>{},10000);return;}
+if(process.env.RENDER_TEST_MODE==='solid-slow' && target.endsWith('.stl')){setTimeout(()=>fs.writeFileSync(target,'solid cube'),1200);return;}
 if(target.endsWith('.png')) {
  if(process.env.RENDER_TEST_MODE==='no-display'){process.stderr.write('Cannot open display');process.exit(1);}
  fs.writeFileSync(target,process.env.RENDER_TEST_MODE==='bad-png'?'broken':Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),Buffer.alloc(40)]));
@@ -43,7 +45,8 @@ test('renderer timeout leaves event loop responsive and health rejects nonzero v
  const timer=setTimeout(()=>{responsive=true;},20);
  const result=await renderer.renderScad('slow','cube(1);');
  clearTimeout(timer);
- assert.equal(responsive,true); assert.equal(result.stlOk,false); assert.ok(result.error);
+ assert.equal(responsive,true); assert.equal(result.stlOk,false); assert.match(result.error,/2-second render budget/);
+ assert.equal(fs.existsSync(storage.stlPath('slow')),false);
  process.env.RENDER_TEST_MODE='bad-version';
  assert.equal(await renderer.openscadVersion(),null);
  delete process.env.RENDER_TEST_MODE;
@@ -58,3 +61,10 @@ test('preview health starts pending, renders a PNG, and serves the cached result
  assert.equal(renderer.previewStatus().ok,true);
  delete process.env.RENDER_TEST_MODE;
 });
+
+ test('STL compilation has a longer budget than preview rendering', async()=>{
+ process.env.RENDER_TEST_MODE='solid-slow';
+ const result=await renderer.renderScad('long-solid','cube(1);');
+ assert.equal(result.stlOk,true);assert.equal(result.thumbnailOk,true);
+ delete process.env.RENDER_TEST_MODE;
+ });

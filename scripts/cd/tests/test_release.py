@@ -82,7 +82,10 @@ class ReleaseTests(unittest.TestCase):
             container = json.loads(call[-1])['spec']['template']['spec']['containers'][0]
             if container['name'] == 'app':
                 self.assertEqual(container['env'], [{'name': 'ADMIN_IDENTITIES',
-                    'valueFrom': {'secretKeyRef': {'name': 'stlhub-admin', 'key': 'identities', 'optional': True}}}])
+                    'valueFrom': {'secretKeyRef': {'name': 'stlhub-admin', 'key': 'identities', 'optional': True}}},
+                    {'name': 'LAMINARAUTH_DIRECTORY_URL', 'value': 'http://laminarauth-stlhub-directory.laminarauth.svc:8083/v1/approved-users'},
+                    {'name': 'LAMINARAUTH_DIRECTORY_TOKEN', 'valueFrom': {'secretKeyRef': {
+                        'name': 'stlhub-approval-directory', 'key': 'token', 'optional': True}}}])
             else:
                 self.assertNotIn('env', container)
 

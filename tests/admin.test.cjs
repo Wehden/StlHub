@@ -198,3 +198,35 @@ test('job failures appear in common failures without recounting their request re
   assert.equal(account.task_error_count,1);
   assert.equal(account.job_error_count,1);
 });
+
+test('admin roster includes approved users before usage and after deleting their last project', async()=>{
+ const oldFetch=global.fetch;
+ process.env.LAMINARAUTH_DIRECTORY_URL='http://directory/v1/approved-users';
+ process.env.LAMINARAUTH_DIRECTORY_TOKEN='test-token';
+ let calls=0;
+ global.fetch=async()=>{calls++;return Response.json({route_id:'stlhub-main',observed_at:new Date().toISOString(),users:[{email:'owen@example.com',approval_status:'approved'}]});};
+ try{
+  assert.equal((await route('admin/users').GET(request(other))).status,403);assert.equal(calls,0);
+  let body=await (await route('admin/users').GET(request(admin))).json();
+  assert.equal(body.directory.status,'available');
+  assert.equal(body.users.find(u=>u.owner_identity==='owen@example.com').last_activity_at,null);
+  seed('owen@example.com','Delete this project');
+  await route('admin/users/[identity]').DELETE(request(admin,'DELETE',JSON.stringify({confirmIdentity:'owen@example.com'})),context('owen@example.com'));
+  body=await (await route('admin/users').GET(request(admin))).json();
+  assert.equal(body.users.find(u=>u.owner_identity==='owen@example.com').project_count,0);
+  assert.equal(body.users.find(u=>u.owner_identity==='owen@example.com').approval_status,'approved');
+  global.fetch=async()=>{throw new Error('directory offline');};
+  body=await (await route('admin/users').GET(request(admin))).json();
+  assert.equal(body.directory.status,'unavailable');assert.ok(body.users.every(u=>u.approval_status==='unknown'));
+ }finally{global.fetch=oldFetch;delete process.env.LAMINARAUTH_DIRECTORY_URL;delete process.env.LAMINARAUTH_DIRECTORY_TOKEN;}
+});
+
+test('common failures retain latest raw diagnostic and timestamp when paths differ',()=>{
+ const a=seed('errors@example.com','Grouped A',{error:'ERROR: Parser error: syntax error in file /data/a.scad, line 17',hasStl:false});
+ const b=seed('errors@example.com','Grouped B',{error:'ERROR: Parser error: syntax error in file /data/b.scad, line 18',hasStl:false});
+ const now=Date.now();
+ db.prepare('UPDATE generations SET created_at=? WHERE id=?').run(now-1000,a.generation.id);
+ db.prepare('UPDATE generations SET created_at=? WHERE id=?').run(now,b.generation.id);
+ const error=q.summarizeActivity(86400000).topErrors.find(e=>e.message==='OpenSCAD syntax error');
+ assert.equal(error.count,2);assert.equal(error.last_at,now);assert.match(error.example,/b.scad, line 18/);
+});

@@ -10,8 +10,9 @@ type AdminUserSummary = {
   error_count: number;
   task_error_count: number;
   job_error_count: number;
-  first_project_at: number;
-  last_activity_at: number;
+  approval_status: "approved" | "not_approved" | "unknown";
+  first_project_at: number | null;
+  last_activity_at: number | null;
 };
 
 type ActivityEvent = {
@@ -31,7 +32,7 @@ type AdminActivitySummary = {
   totalGenerations: number;
   successCount: number;
   errorCount: number;
-  topErrors: { message: string; count: number }[];
+  topErrors: { message: string; count: number; last_at: number; example: string }[];
   byMethod: { method: string; count: number }[];
   totalTasks: number;
   taskErrorCount: number;
@@ -65,6 +66,7 @@ function Stat({ label, value }: { label: string; value: string | number }) {
 
 export default function AdminPage() {
   const [users, setUsers] = useState<AdminUserSummary[] | null>(null);
+  const [directoryAvailable, setDirectoryAvailable] = useState(true);
   const [events, setEvents] = useState<ActivityEvent[]>([]);
   const [summary, setSummary] = useState<AdminActivitySummary | null>(null);
   const [days, setDays] = useState(7);
@@ -86,7 +88,7 @@ export default function AdminPage() {
     if (u.status === 403 || a.status === 403) return { forbidden: true as const };
     if (!u.ok || !a.ok) throw new Error("Could not load admin data.");
     const [uj, aj] = await Promise.all([u.json(), a.json()]);
-    return { forbidden: false as const, users: uj.users ?? [], events: aj.events ?? [], summary: aj.summary ?? null };
+    return { forbidden: false as const, users: uj.users ?? [], directoryAvailable: uj.directory?.status === "available", events: aj.events ?? [], summary: aj.summary ?? null };
   }, []);
 
   const applyAdmin = useCallback((data: Awaited<ReturnType<typeof fetchAdmin>>) => {
@@ -95,6 +97,7 @@ export default function AdminPage() {
       return;
     }
     setUsers(data.users);
+    setDirectoryAvailable(data.directoryAvailable);
     setEvents(data.events);
     setSummary(data.summary);
   }, []);
@@ -211,9 +214,10 @@ export default function AdminPage() {
                 <ul className="space-y-1">
                   {summary.topErrors.map((e, i) => (
                     <li key={i} className="flex items-start justify-between gap-3 text-xs">
-                      <span className="min-w-0 flex-1 truncate text-neutral-300" title={e.message}>
-                        {e.message}
-                      </span>
+                      <details className="min-w-0 flex-1 text-neutral-300">
+                        <summary className="cursor-pointer">{e.message} <span className="text-neutral-500">· last {ago(e.last_at)}</span></summary>
+                        <pre className="mt-1 whitespace-pre-wrap break-all text-[11px] text-neutral-400">{e.example}</pre>
+                      </details>
                       <span className="shrink-0 rounded bg-surface-2 px-1.5 text-neutral-400">{e.count}×</span>
                     </li>
                   ))}
@@ -235,6 +239,10 @@ export default function AdminPage() {
         <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
           Accounts · {totalUsers}
         </h2>
+        <p className="mb-3 text-xs text-neutral-500">Approval is access to STL Hub. Activity reflects saved models and builds; it does not indicate approval.</p>
+        {users !== null && !directoryAvailable && (
+          <p role="status" className="mb-3 text-xs text-amber-400">Approval directory unavailable. Showing model owners only; approval status is unknown and approved users without models may be missing. Refresh to retry.</p>
+        )}
         {users === null ? (
           <p className="text-xs text-neutral-500">Loading…</p>
         ) : users.length === 0 ? (
@@ -247,6 +255,7 @@ export default function AdminPage() {
               <thead className="bg-surface-2 text-neutral-500">
                 <tr>
                   <th className="px-3 py-2 font-medium">Identity</th>
+                  <th className="px-3 py-2 font-medium">Approval</th>
                   <th className="px-3 py-2 font-medium">Models</th>
                   <th className="px-3 py-2 font-medium">Versions</th>
                   <th className="px-3 py-2 font-medium">Succeeded</th>
@@ -259,13 +268,14 @@ export default function AdminPage() {
                 {users.map((u) => (
                   <tr key={u.owner_identity}>
                     <td className="px-3 py-2 text-neutral-200">{u.owner_identity}</td>
+                    <td className="px-3 py-2 text-neutral-400">{u.approval_status === "approved" ? "Approved" : u.approval_status === "not_approved" ? "Not approved" : "Unknown"}</td>
                     <td className="px-3 py-2 text-neutral-400">{u.project_count}</td>
                     <td className="px-3 py-2 text-neutral-400">{u.generation_count}</td>
                     <td className="px-3 py-2 text-emerald-400">{u.success_count}</td>
                     <td className="px-3 py-2 text-red-400">{u.error_count} / {u.task_error_count} / {u.job_error_count}</td>
-                    <td className="px-3 py-2 text-neutral-500">{ago(u.last_activity_at)}</td>
+                    <td className="px-3 py-2 text-neutral-500">{u.last_activity_at === null ? "No activity yet" : ago(u.last_activity_at)}</td>
                     <td className="px-3 py-2 text-right">
-                      <button
+                      {u.project_count > 0 && <button
                         onClick={() => {
                           setDeleteTarget(u.owner_identity);
                           setConfirmText("");
@@ -273,7 +283,7 @@ export default function AdminPage() {
                         className="text-[11px] text-red-400 hover:text-red-300"
                       >
                         Delete data
-                      </button>
+                      </button>}
                     </td>
                   </tr>
                 ))}
