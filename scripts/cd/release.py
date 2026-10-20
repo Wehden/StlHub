@@ -37,7 +37,10 @@ def eligible(event):
     return (event.get('repository', {}).get('full_name', '').lower() == REPOSITORY.lower()
         and job.get('head_repository', {}).get('full_name', '').lower() == REPOSITORY.lower()
         and job.get('event') == 'push' and job.get('head_branch') == 'main'
-        and job.get('name') == 'CI' and job.get('conclusion') == 'success'
+        # GitHub reports run-name as name; use the workflow path, not its display label.
+        and isinstance(job.get('path'), str)
+        and re.fullmatch(r'\.github/workflows/ci\.yml(?:@[A-Za-z0-9_./-]+)?', job['path']) is not None
+        and job.get('conclusion') == 'success'
         and re.fullmatch('[0-9a-f]{40}', job.get('head_sha', '')) is not None)
 
 
