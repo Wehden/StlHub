@@ -141,7 +141,7 @@ export async function saveMeshPreview(
     false,
     null,
     generationId,
-    "trellis",
+    parent.source === "imported" ? "imported" : "trellis",
     parent.method,
   );
   setMeshMetadata(generationId, {

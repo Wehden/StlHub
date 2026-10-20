@@ -36,16 +36,18 @@ function enqueueEnrichment(task: EnrichmentTask) {
 }
 
 /** Recover one missing preview at a time, without touching saved geometry. */
-export function recoverMissingPreview() {
+export function recoverMissingPreview(projectId?: string) {
   if (recovering) return;
   const candidates = db.prepare(
-    "SELECT * FROM generations WHERE has_stl = 1 AND has_thumbnail = 0 ORDER BY created_at DESC"
-  ).all() as GenerationRow[];
+    `SELECT * FROM generations WHERE has_stl = 1 AND has_thumbnail = 0
+     ${projectId ? "AND project_id = ?" : ""} ORDER BY created_at DESC`
+  ).all(...(projectId ? [projectId] : [])) as GenerationRow[];
   const generation = candidates.find(g => (retryAfter.get(g.id) ?? 0) < Date.now());
   if (!generation) return;
   recovering = true;
-  retryAfter.set(generation.id, Date.now() + 10 * 60_000);
   void trackOptionalWork(async () => {
+    // A drain skips work entirely; it must not consume the retry window.
+    retryAfter.set(generation.id, Date.now() + 10 * 60_000);
     let enrichment: EnrichmentTask | undefined;
     try {
       if (!await renderStlThumbnail(generation.id)) return;
@@ -56,6 +58,8 @@ export function recoverMissingPreview() {
         return;
       }
       retryAfter.delete(generation.id);
+      // Imported geometry gets a thumbnail, never unsolicited model calls.
+      if (generation.source === "imported") return;
       const job = db.prepare("SELECT prompt FROM jobs WHERE generation_id = ? LIMIT 1").get(generation.id) as { prompt: string | null } | undefined;
       // Use the recorded request history at this version, never today's brief.
       const intent = job?.prompt ?? getMessages(generation.project_id)

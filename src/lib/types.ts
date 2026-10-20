@@ -12,9 +12,9 @@ export type ModelAttribution = {
 };
 
 /** How a version was produced. A project can hold versions from all three. */
-export type BuildMethod = "parametric" | "generated-image" | "uploaded-image";
+export type BuildMethod = "parametric" | "generated-image" | "uploaded-image" | "imported-stl";
 /** Auto is a request policy; versions always store the method actually used. */
-export type BuildChoice = BuildMethod | "auto";
+export type BuildChoice = Exclude<BuildMethod, "imported-stl"> | "auto";
 
 export type Project = {
   id: string;
@@ -45,7 +45,7 @@ export type Message = {
   model_attribution: string | null;
 };
 
-export type GenerationSource = "openscad" | "trellis";
+export type GenerationSource = "openscad" | "trellis" | "imported";
 
 export type Generation = {
   engineering_review: string | null;
