@@ -41,9 +41,22 @@ spec:
         fsGroup: 1001
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        - name: owner
+          image: laminarflow:30500/stlhub/actions-runner@sha256:f5f05b7cc76560584676d408312dc9fea642bf557a4233a105002afdde48b0df
+          command: [chown, '1001:1001', /runner]
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN]
+          volumeMounts:
+            - name: runner
+              mountPath: /runner
       containers:
         - name: runner
-          image: laminarflow:30500/stlhub/actions-runner:REPLACE_WITH_TESTED_DIGEST
+          image: laminarflow:30500/stlhub/actions-runner@sha256:f5f05b7cc76560584676d408312dc9fea642bf557a4233a105002afdde48b0df
           securityContext:
             runAsUser: 1001
             runAsGroup: 1001
