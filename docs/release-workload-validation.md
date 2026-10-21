@@ -151,3 +151,30 @@ Acceptance evidence must state exactly which path ran, test identity/project,
 source SHA, job IDs, duration, artifact validation and whether a restart occurred.
 Only then call the first-run workflow verified. Preserve the user's original
 owl project as evidence; do not delete or silently regenerate it.
+
+### Durable GPU recovery (STL reference protocol)
+
+Deploy the provider's `stl_reference` capability before enabling
+`TRELLIS_PROTOCOL=durable-v1` on mesh. The provider is maintained in CFDPlayground's
+`tools/generation_runtime`; `/cfd/status` must advertise `stl_reference: true`.
+CD carries the protocol setting into the mesh rollout.
+
+New jobs persist the provider URL and execution ID before submission. After mesh
+replacement, the worker queries that exact execution and collects its verified
+GLB when it succeeds. It does not restart a still-running GPU reconstruction.
+A failed or interrupted execution may be retried once, only when its receipt
+contains `stopped: true` after provider cleanup and GPU synchronization. The next
+attempt and preceding stop evidence are persisted before submission. Provider
+idleness, timeouts, missing receipts, malformed responses and lost submission
+responses never authorize another GPU attempt. A completed artifact whose bytes
+or SHA-256 do not match its receipt is not accepted or regenerated.
+
+Legacy Gradio jobs have no per-execution proof and retain their operator hold.
+Missing provider journals likewise remain held; automation must not guess that
+missing work has stopped. This is deliberate even when the GPU appears idle.
+
+Regression coverage includes killing a real mesh HTTP process while a separate
+provider retains its running execution, then completing and downloading the same
+job after replacement with exactly one provider submission. Live acceptance must
+repeat that sequence against the deployed provider and retain the execution ID,
+receipt, saved reference hash, output hash and browser preview/download evidence.
