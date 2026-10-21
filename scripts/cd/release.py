@@ -148,6 +148,9 @@ def promote(sha, directory, receipt_file):
             deployment = COMPONENTS[component]
             patch = {'spec': {'template': {'metadata': {'annotations': {'stlhub.wehden.com/source-sha': sha}},
                 'spec': {'containers': [{'name': component, 'image': images[component]}]}}}}
+            if component == 'mesh':
+                patch['spec']['template']['spec']['containers'][0]['env'] = [
+                    {'name': 'TRELLIS_PROTOCOL', 'value': 'durable-v1'}]
             if component == 'app':
                 # CD patches images rather than applying k8s/app.yaml. Carry the
                 # admin configuration into the same drained rollout.

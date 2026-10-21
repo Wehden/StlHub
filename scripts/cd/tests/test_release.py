@@ -98,6 +98,8 @@ class ReleaseTests(unittest.TestCase):
                     {'name': 'LAMINARAUTH_DIRECTORY_URL', 'value': 'http://laminarauth-stlhub-directory.laminarauth.svc:8083/v1/approved-users'},
                     {'name': 'LAMINARAUTH_DIRECTORY_TOKEN', 'valueFrom': {'secretKeyRef': {
                         'name': 'stlhub-approval-directory', 'key': 'token', 'optional': True}}}])
+            elif container['name'] == 'mesh':
+                self.assertEqual(container['env'], [{'name': 'TRELLIS_PROTOCOL', 'value': 'durable-v1'}])
             else:
                 self.assertNotIn('env', container)
 

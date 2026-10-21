@@ -58,6 +58,9 @@ spec:
                   key: token
             - name: TRELLIS_URL
               value: http://trellis2.trellis2.svc.cluster.local:7860
+            # Requires provider stl_reference capability and stopped receipts.
+            - name: TRELLIS_PROTOCOL
+              value: durable-v1
             # A cold Jetson reconstruction is minutes; this bounds one whole job.
             - name: TRELLIS_TIMEOUT_S
               value: "1800"

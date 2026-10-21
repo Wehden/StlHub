@@ -320,3 +320,21 @@ if jobs.recovery_held():
 print(json.dumps({{'collected':collected,'retained':retained,'removed':not j.dir.exists()}}))
 ''')
     assert after == {'collected':True,'retained':started and not finished,'removed':True}
+
+
+def test_durable_running_job_reattaches_instead_of_losing_identity(tmp_path):
+    before = child(tmp_path, '''
+from app import durable_trellis
+j=jobs.submit(b"reference", "input.png")
+j.provider_state=durable_trellis.initial_state(j.job_id,"http://recorded-provider")
+j.provider_state["submitted"]=True
+j.status="running";j.remote_started=True
+jobs._persist(j)
+print(json.dumps({"id":j.job_id,"state":j.provider_state}))
+''')
+    after = child(tmp_path, f'''
+jobs.recover()
+j=jobs.get({before['id']!r})
+print(json.dumps({{"status":j.status,"state":j.provider_state,"held":jobs.recovery_held(),"queued":jobs.queue_depth()}}))
+''')
+    assert after == {'status': 'queued', 'state': before['state'], 'held': False, 'queued': 1}
