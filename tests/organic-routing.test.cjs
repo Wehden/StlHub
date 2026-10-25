@@ -275,3 +275,38 @@ test('existing successful and failed SCAD versions cannot regenerate SCAD throug
     assert.equal(q.getLatestGeneration(p.id).id,original.id);
   }
 });
+
+test('failed legacy versions allow explicit image rebuilds, latest or selected', async () => {
+  const p = project('A spacer with a 6 mm bore');
+  const failed = q.addGeneration(p.id,'cube(',false,false,'compile error');
+  const before = {designs, jobs, drawings};
+  meshRoute = 'generate-mesh';
+  try {
+    for (const generationId of [undefined, failed.id]) {
+      const response = await route('chat').POST(req(JSON.stringify({message:'Rebuild using image-to-3D',generationId})),ctx(p));
+      assert.equal(response.status,202);
+      assert.equal((await response.json()).method,'generated-image');
+    }
+    assert.equal(designs,before.designs);
+    assert.equal(jobs,before.jobs+2);
+    assert.equal(drawings,before.drawings+2);
+    assert.equal(q.getLatestGeneration(p.id).id,failed.id);
+  } finally {meshRoute='discussion';}
+});
+
+test('failed legacy versions cannot run mesh operations without an STL', async () => {
+  const operations = require('../.test-build/lib/meshOperations');
+  const original = operations.previewMeshOperation;
+  let previews = 0;
+  operations.previewMeshOperation = async () => { previews++; throw new Error('Must not run'); };
+  const p = project('A spacer');
+  q.addGeneration(p.id,'cube(',false,false,'compile error');
+  try {
+    for (meshRoute of ['repair','smooth-medium']) {
+      const response = await route('chat').POST(req(JSON.stringify({message:'Update this model'})),ctx(p));
+      assert.equal(response.status,200);
+      assert.equal((await response.json()).generation,null);
+    }
+    assert.equal(previews,0);
+  } finally {meshRoute='discussion';operations.previewMeshOperation=original;}
+});

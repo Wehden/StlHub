@@ -119,3 +119,15 @@ test('disabled parametric requests do not enter the build queue', async () => {
   assert.equal(imageResponse.status,400);
   assert.equal(queue.listBuildTasks(p.id).length,0);
 });
+
+test('legacy parametric URL handoff is rejected without queueing an image build', async () => {
+  const {handoffMethod} = require('../.test-build/lib/buildHandoff');
+  const url = new URL('http://local/project/example?q=spacer&method=parametric');
+  const p = project();
+  const response = await queue.enqueueBuildRequest(request({method:handoffMethod(url.searchParams.get('method')),message:url.searchParams.get('q')}),p.id,'generate');
+  assert.equal(response.status,400);
+  assert.match((await response.json()).error,/temporarily disabled/);
+  assert.equal(queue.listBuildTasks(p.id).length,0);
+  for (const method of ['auto','generated-image','uploaded-image']) assert.equal(handoffMethod(method),method);
+  assert.equal(handoffMethod(null),'auto');
+});

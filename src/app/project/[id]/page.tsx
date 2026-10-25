@@ -1,4 +1,5 @@
 "use client";
+import { handoffMethod } from "@/lib/buildHandoff";
 import { JobTiming, RequestTiming } from "@/components/JobTiming";
 
 import type { BuildTask } from "@/lib/buildTasks";
@@ -492,10 +493,7 @@ function ProjectWorkspace({ id }: { id: string }) {
     const raw = searchParams.get("method");
     if (!q && !raw) return;
     autoSent.current = true;
-    const m: BuildChoice =
-      raw === "generated-image" || raw === "uploaded-image"
-        ? raw
-        : "auto";
+    const m = handoffMethod(raw);
     const chosenImageModel = searchParams.get("imageModel");
     // Drop the query string so a refresh does not re-run the build.
     router.replace(`/project/${id}`);

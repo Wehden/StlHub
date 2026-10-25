@@ -37,26 +37,24 @@ export async function executeChat(request: Request, { params }: { params: Promis
   }
 
   // Chat can discuss any saved version, but can only build meshes.
-  if (!previousGeneration || previousGeneration.has_stl) {
-    let route: Awaited<ReturnType<typeof routeMeshChat>> = "discussion";
-    try { route = await routeMeshChat(userText, history); }
-    catch { /* Router failure keeps the existing conversation available. */ }
-    if (route === "generate-mesh") {
-      return executeGenerate(new Request(request.url, { method: "POST", headers: request.headers,
-        body: JSON.stringify({ method: "generated-image", model: project.model,
-          message: withRefinement(project.brief, userText) }) }), { params: Promise.resolve({ id }) });
-    }
-    if (previousGeneration && (route === "repair" || route.startsWith("smooth-"))) {
-      try {
-        const preview = await previewMeshOperation(id, identity, previousGeneration.id, route === "repair" ? "repair" : "smooth", route === "repair" ? "medium" : route.slice(7));
-        addMessage(id, "user", userText);
-        const assistantMessage = addMessage(id, "assistant", `Prepared ${preview.report.operation} on version ${previousGeneration.id.slice(0, 8)}: ${preview.report.faces_in} → ${preview.report.faces_out} triangles, maximum measured movement ${preview.report.max_displacement_mm.toFixed(3)} mm. ${preview.report.warnings.join(" ")} Compare the preview before saving a new version. This does not resolve scale, orientation, thickness, or missing mechanisms.`);
-        return privateJson({preview, assistantMessage, generation:null});
-      } catch (error) {
-        addMessage(id, "user", userText);
-        const assistantMessage = addMessage(id, "assistant", error instanceof Error ? error.message : "Mesh operation failed; original retained");
-        return privateJson({ assistantMessage, generation: null });
-      }
+  let route: Awaited<ReturnType<typeof routeMeshChat>> = "discussion";
+  try { route = await routeMeshChat(userText, history); }
+  catch { /* Router failure keeps the existing conversation available. */ }
+  if (route === "generate-mesh") {
+    return executeGenerate(new Request(request.url, { method: "POST", headers: request.headers,
+      body: JSON.stringify({ method: "generated-image", model: project.model,
+        message: withRefinement(project.brief, userText) }) }), { params: Promise.resolve({ id }) });
+  }
+  if (previousGeneration?.has_stl && (route === "repair" || route.startsWith("smooth-"))) {
+    try {
+      const preview = await previewMeshOperation(id, identity, previousGeneration.id, route === "repair" ? "repair" : "smooth", route === "repair" ? "medium" : route.slice(7));
+      addMessage(id, "user", userText);
+      const assistantMessage = addMessage(id, "assistant", `Prepared ${preview.report.operation} on version ${previousGeneration.id.slice(0, 8)}: ${preview.report.faces_in} → ${preview.report.faces_out} triangles, maximum measured movement ${preview.report.max_displacement_mm.toFixed(3)} mm. ${preview.report.warnings.join(" ")} Compare the preview before saving a new version. This does not resolve scale, orientation, thickness, or missing mechanisms.`);
+      return privateJson({preview, assistantMessage, generation:null});
+    } catch (error) {
+      addMessage(id, "user", userText);
+      const assistantMessage = addMessage(id, "assistant", error instanceof Error ? error.message : "Mesh operation failed; original retained");
+      return privateJson({ assistantMessage, generation: null });
     }
   }
   const context = {
