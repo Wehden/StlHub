@@ -58,7 +58,7 @@ test('default and automatic organic builds use mesh, including ambiguity and cla
   }
 });
 
-test('automatic generation stays on the mesh pipeline; explicit SCAD remains available', async () => {
+test('automatic generation stays on the mesh pipeline; explicit SCAD is disabled', async () => {
   verdict = 'parametric';
   let response = await route('generate').POST(req(JSON.stringify({ method: 'auto' })), ctx(project('20 mm spacer with a 5 mm bore')));
   assert.equal(response.status, 202);
@@ -67,9 +67,12 @@ test('automatic generation stays on the mesh pipeline; explicit SCAD remains ava
   response = await route('generate').POST(req(JSON.stringify({ method: 'generated-image' })), ctx(project()));
   assert.equal(response.status, 202, 'explicit mesh must never encounter a SCAD advisory');
   verdict = 'organic';
+  const beforeDesigns = designs;
   response = await route('generate').POST(req(JSON.stringify({ method: 'parametric' })), ctx(project()));
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /temporarily disabled/);
   assert.equal(classifications, before);
+  assert.equal(designs, beforeDesigns);
 });
 
 test('mesh unavailability never falls back to SCAD', async () => {
@@ -84,15 +87,16 @@ test('mesh unavailability never falls back to SCAD', async () => {
   } finally { mesh.isMeshServiceConfigured = original; }
 });
 
-test('organic uploads reconstruct; explicit SCAD remains an intentional separate choice', async () => {
+test('organic uploads reconstruct; explicit SCAD is rejected', async () => {
   for (const mode of ['auto', 'trellis', 'openscad']) {
-    const before = jobs;
+    const before = jobs, beforeDesigns = designs;
     const form = new FormData();
     form.set('image', new File(['pixels'], 'donkey.png', { type: 'image/png' }));
     form.set('mode', mode);
     const response = await route('image').POST(req(form), ctx(project('Sea donkey')));
-    assert.equal(response.status, mode === 'openscad' ? 200 : 202);
+    assert.equal(response.status, mode === 'openscad' ? 400 : 202);
     assert.equal(jobs - before, mode === 'openscad' ? 0 : 1);
+    assert.equal(designs, beforeDesigns);
   }
 });
 
@@ -144,14 +148,14 @@ test('mesh questions receive answers and saved context without generating geomet
   } finally { design.runDesign = originalRun; }
 });
 
-test('an explicit SCAD rebuild can switch a reconstructed model to the parametric pipeline', async () => {
+test('even a stale SCAD router result cannot create a parametric version', async () => {
   meshRoute = 'scad';
   try {
     const p = project('Sea donkey');
     q.addGeneration(p.id, '', true, false, null, undefined, 'trellis', 'uploaded-image');
     const response = await route('chat').POST(req(JSON.stringify({ message: 'Rebuild this in SCAD as a parametric approximation' })), ctx(p));
     assert.equal(response.status, 200);
-    assert.equal((await response.json()).generation.source, 'openscad');
+    assert.equal((await response.json()).generation, null);
   } finally { meshRoute = 'discussion'; }
 });
 
@@ -169,7 +173,7 @@ test('router outage still allows mesh discussion without a procedural replacemen
   } finally { llm.routeMeshChat = original; }
 });
 
-test('generation carries prior requirements, conversation and version feedback to both model paths', async () => {
+test('generation carries prior requirements, conversation and version feedback to image generation', async () => {
   const p=project('A Gothic trap');
   q.addMessage(p.id,'user','The doorway must be 75 mm wide.');
   q.addMessage(p.id,'assistant','An unapproved design proposal.');
@@ -179,14 +183,13 @@ test('generation carries prior requirements, conversation and version feedback t
   design.runDesign=async(id,model,history,prompt,context)=>{captured.push({history,context});return {assistantText:'Done',scadCode:null,attribution:{}};};
   imagegen.generateReferenceImage=async(prompt,model,context,history)=>{captured.push({history,context});return {bytes:Buffer.from('image'),model:'test/image'};};
   try {
-    await route('generate').POST(req(JSON.stringify({method:'parametric'})),ctx(p));
     await route('generate').POST(req(JSON.stringify({method:'auto'})),ctx(p));
     for(const item of captured) {
       assert.ok(item.history.some(m=>m.content.includes('75 mm')));
       assert.equal(item.context.projectBrief,'A Gothic trap');
       assert.equal(item.context.previousScad,'cube(75);');
     }
-    assert.equal(captured.length,2);
+    assert.equal(captured.length,1);
     assert.equal(q.getLatestGeneration(p.id).id,g.id);
   } finally {design.runDesign=oldDesign;imagegen.generateReferenceImage=oldImage;}
 });
@@ -260,4 +263,50 @@ test('chat receives the selected version Argon report, not a newer version repor
     assert.equal(response.status,200);
     assert.equal((await response.json()).generation,null);
   } finally { design.runDesign = originalRun; }
+});
+
+test('existing successful and failed SCAD versions cannot regenerate SCAD through chat', async () => {
+  for (const hasStl of [true, false]) {
+    const p = project('A spacer');
+    const original = q.addGeneration(p.id, 'cube(10);', hasStl, false, hasStl ? null : 'compile error');
+    const response = await route('chat').POST(req(JSON.stringify({message:'Make it wider'})),ctx(p));
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).generation,null);
+    assert.equal(q.getLatestGeneration(p.id).id,original.id);
+  }
+});
+
+test('failed legacy versions allow explicit image rebuilds, latest or selected', async () => {
+  const p = project('A spacer with a 6 mm bore');
+  const failed = q.addGeneration(p.id,'cube(',false,false,'compile error');
+  const before = {designs, jobs, drawings};
+  meshRoute = 'generate-mesh';
+  try {
+    for (const generationId of [undefined, failed.id]) {
+      const response = await route('chat').POST(req(JSON.stringify({message:'Rebuild using image-to-3D',generationId})),ctx(p));
+      assert.equal(response.status,202);
+      assert.equal((await response.json()).method,'generated-image');
+    }
+    assert.equal(designs,before.designs);
+    assert.equal(jobs,before.jobs+2);
+    assert.equal(drawings,before.drawings+2);
+    assert.equal(q.getLatestGeneration(p.id).id,failed.id);
+  } finally {meshRoute='discussion';}
+});
+
+test('failed legacy versions cannot run mesh operations without an STL', async () => {
+  const operations = require('../.test-build/lib/meshOperations');
+  const original = operations.previewMeshOperation;
+  let previews = 0;
+  operations.previewMeshOperation = async () => { previews++; throw new Error('Must not run'); };
+  const p = project('A spacer');
+  q.addGeneration(p.id,'cube(',false,false,'compile error');
+  try {
+    for (meshRoute of ['repair','smooth-medium']) {
+      const response = await route('chat').POST(req(JSON.stringify({message:'Update this model'})),ctx(p));
+      assert.equal(response.status,200);
+      assert.equal((await response.json()).generation,null);
+    }
+    assert.equal(previews,0);
+  } finally {meshRoute='discussion';operations.previewMeshOperation=original;}
 });

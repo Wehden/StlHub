@@ -666,7 +666,7 @@ function Help({ methods }: { methods: MethodInfo[] }) {
         <ul className="mt-1 list-inside list-disc space-y-1">
           <li>
             <span className="text-neutral-300">Generated and rendered</span> — you get an STL and a
-            preview. Parametric builds compile OpenSCAD; a compile error is fed back on your next message.
+            preview. New builds reconstruct a generated or uploaded reference image. Parametric generation is temporarily disabled.
           </li>
           <li>
             <span className="text-neutral-300">Visually checked</span> — a vision model describes
@@ -692,7 +692,7 @@ function Help({ methods }: { methods: MethodInfo[] }) {
       <div>
         <h3 className="text-sm font-medium text-neutral-200">Tips</h3>
         <ul className="mt-1 list-inside list-disc space-y-1">
-          <li>Give real dimensions in millimetres — the parametric path uses them directly.</li>
+          <li>Check dimensions before printing — image-based generation does not guarantee exact sizes.</li>
           <li>
             Keep refining in the chat on a model&apos;s page; each reply becomes a new version.
           </li>

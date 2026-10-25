@@ -108,6 +108,8 @@ export async function enqueueBuildRequest(request: Request, projectId: string, k
       message: typeof form?.get("message") === "string" ? form.get("message") : "" };
   } else body = await request.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body)) return privateJson({ error: "A JSON object is required." }, { status: 400 });
+  if ((kind === "generate" && body.method === "parametric") || (kind === "image" && body.mode === "openscad"))
+    return privateJson({ error: "Parametric generation is temporarily disabled. Choose Generated image → 3D or Your image → 3D." }, { status: 400 });
   if (kind === "chat" && (typeof body.message !== "string" || !body.message.trim()))
     return privateJson({ error: "message is required" }, { status: 400 });
   if (kind === "generate") {

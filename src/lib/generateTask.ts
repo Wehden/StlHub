@@ -51,6 +51,7 @@ export async function executeGenerate(request: Request, { params }: { params: Pr
   if (body?.method !== undefined && body.method !== "auto" && !isMethod(body.method)) {
     return privateJson({ error: "Unknown build method" }, { status: 400 });
   }
+  if (body?.method === "parametric") return privateJson({ error: "Parametric generation is temporarily disabled. Choose Generated image → 3D or Your image → 3D." }, { status: 400 });
   const method: BuildMethod = isMethod(body?.method) ? body.method : "generated-image";
 
   if (method === "uploaded-image") {

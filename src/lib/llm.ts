@@ -220,20 +220,17 @@ Answer with ONLY a JSON object, no prose and no code fence:
 /** Routing needs only recent intent, not full design scripts. Keep at most six
  * bounded excerpts; generation still receives the complete saved conversation.
  * Mentioning SCAD is not authorization to rebuild. */
-export async function routeMeshChat(message: string, history: MessageRow[]): Promise<"discussion" | "scad" | "generate-mesh" | "repair" | "smooth-light" | "smooth-medium" | "smooth-strong"> {
+export async function routeMeshChat(message: string, history: MessageRow[]): Promise<"discussion" | "generate-mesh" | "repair" | "smooth-light" | "smooth-medium" | "smooth-strong"> {
   const recentHistory = history.slice(-6).map(({ role, content }) => ({
     role,
     content: content.length > 1000
       ? content.slice(0, 500) + "\n[Excerpt; middle omitted for routing]\n" + content.slice(-500)
       : content,
   }));
-  const prompt = `Choose a destination for this chat turn about a 3D model project. Image-to-3D is primary; SCAD is an explicit alternate.
-Return {"route":"scad"} ONLY when the user explicitly requests creating or rebuilding
-this model using SCAD, OpenSCAD, or the parametric method. An affirmative reply to
-an explicit offer of that conversion counts. Questions about SCAD, quoted text,
-negation, smoothing, resizing, or other edits without a method switch do not count.
+  const prompt = `Choose a destination for this chat turn about a 3D model project. Image-to-3D is the only generation method. Parametric/SCAD generation is temporarily disabled.
+Requests to use SCAD or parametric generation are discussion: explain the limitation and offer image-to-3D without starting a paid build.
 Return {"route":"generate-mesh"} when the user explicitly asks to create, regenerate,
-or retry a model, unless they explicitly choose SCAD. Questions about failed
+or retry a model using image-to-3D or without specifying a method. Questions about failed
 builds or methods are discussion, not requests to start another paid generation.
 Return {"route":"repair"} for a request to repair/close/make watertight the selected mesh.
 A generic request to address review findings is discussion until the intended operation is clear.
@@ -250,5 +247,5 @@ ${JSON.stringify({ history: recentHistory, message })}`;
   const match = raw.match(/\{[\s\S]*\}/);
   if (!match) return "discussion";
   const route = JSON.parse(match[0])?.route;
-  return ["scad", "generate-mesh", "repair", "smooth-light", "smooth-medium", "smooth-strong"].includes(route) ? route : "discussion";
+  return ["generate-mesh", "repair", "smooth-light", "smooth-medium", "smooth-strong"].includes(route) ? route : "discussion";
 }

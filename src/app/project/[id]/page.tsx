@@ -1,4 +1,5 @@
 "use client";
+import { handoffMethod } from "@/lib/buildHandoff";
 import { JobTiming, RequestTiming } from "@/components/JobTiming";
 
 import type { BuildTask } from "@/lib/buildTasks";
@@ -72,15 +73,10 @@ function ProjectWorkspace({ id }: { id: string }) {
   const [showCode, setShowCode] = useState(false);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Held rather than uploaded on pick, so the build path is an explicit choice:
-  // "auto" lets the vision model decide, but organic shapes and parametric parts
-  // want opposite pipelines and only the user really knows which they meant.
+  // Hold the upload until the user explicitly submits reconstruction.
   const [pendingImage, setPendingImage] = useState<File | null>(null);
-  const [imageMode, setImageMode] = useState<"auto" | "openscad" | "trellis">("auto");
-  // Which pipeline a typed request goes down. Parametric writes an OpenSCAD
-  // script; reconstruct has a frontier model draw a reference image, then
-  // rebuilds geometry from it with TRELLIS — for organic shapes that scripted
-  // CAD cannot express.
+  const [imageMode, setImageMode] = useState<"auto" | "trellis">("auto");
+  // Available image pipelines are advertised by the server.
   const [methods, setMethods] = useState<MethodInfo[]>([]);
   const [imageModels, setImageModels] = useState<{ value: string; label: string }[]>([]);
   const [imageModel, setImageModel] = useState("");
@@ -497,10 +493,7 @@ function ProjectWorkspace({ id }: { id: string }) {
     const raw = searchParams.get("method");
     if (!q && !raw) return;
     autoSent.current = true;
-    const m: BuildChoice =
-      raw === "generated-image" || raw === "uploaded-image" || raw === "parametric"
-        ? raw
-        : "auto";
+    const m = handoffMethod(raw);
     const chosenImageModel = searchParams.get("imageModel");
     // Drop the query string so a refresh does not re-run the build.
     router.replace(`/project/${id}`);
@@ -511,7 +504,7 @@ function ProjectWorkspace({ id }: { id: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, id, router]);
 
-  async function uploadImage(file: File, mode: "auto" | "openscad" | "trellis") {
+  async function uploadImage(file: File, mode: "auto" | "trellis") {
     setError(null);
     setSending(true);
     const instruction = input.trim();
@@ -929,12 +922,11 @@ function ProjectWorkspace({ id }: { id: string }) {
                 <select
                   value={imageMode}
                   onChange={(e) =>
-                    setImageMode(e.target.value as "auto" | "openscad" | "trellis")
+                    setImageMode(e.target.value as "auto" | "trellis")
                   }
                   className="min-w-0 max-w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-xs outline-none focus:border-accent"
                 >
-                  <option value="auto">Auto — let the vision model choose</option>
-                  <option value="openscad">Parametric — OpenSCAD script</option>
+                  <option value="auto">Image → 3D (default)</option>
                   <option value="trellis">Reconstruct — TRELLIS mesh</option>
                 </select>
                 <button
@@ -958,11 +950,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                 </button>
               </div>
               <p className="text-[11px] text-neutral-500">
-                {imageMode === "trellis"
-                  ? "Reconstruction runs on a single shared GPU and takes minutes; it is queued as a job."
-                  : imageMode === "openscad"
-                    ? "The image is read into a geometric brief, then built as an editable OpenSCAD script."
-                    : "Parametric for geometric parts, reconstruction for organic or scanned shapes."}
+                Reconstruction runs on a single shared GPU and takes minutes; it is queued as a job.
               </p>
             </div>
           )}
