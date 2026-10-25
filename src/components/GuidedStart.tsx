@@ -6,7 +6,6 @@ import { GUIDED_DRAFT_KEY, type GuidedMethod } from "@/lib/guidedStart";
 
 const paths: { method: GuidedMethod; title: string; detail: string; example: string }[] = [
   { method: "auto", title: "Make a character or sculpture", detail: "Start with a description. An image is generated, then reconstructed into a mesh. Allow a few minutes.", example: "A small seated owl figurine with folded wings, a rounded body, one connected piece, and a flat base." },
-  { method: "parametric", title: "Make a dimensioned part", detail: "Use Parametric for a spacer, bracket, or other geometric part. Specify dimensions in millimeters; verify the result before printing.", example: "A solid cylindrical spacer, 30 mm outer diameter, 6 mm center hole, and 5 mm thick." },
   { method: "uploaded-image", title: "Start from a photo or sketch", detail: "Choose Your image → 3D. You will attach the image in the workspace. Reconstruction produces a mesh, not an editable CAD script.", example: "Recreate the main object in my image as one connected piece. Keep its distinctive features and give it a stable base." },
 ];
 const button = "rounded-lg border border-border px-4 py-2 text-sm hover:border-accent focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent";
@@ -43,7 +42,7 @@ export default function GuidedStart() {
       </label>)}
     </fieldset>}
     {step === 1 && <div className="mt-5 space-y-4">
-      <p className="text-sm leading-6 text-neutral-300">Describe the object, what it should do, and the features you need. Start with one object. {method === "parametric" ? "Include sizes, hole diameters, and clearances in millimeters." : "Describe its shape, pose, and base. A visual resemblance does not establish mechanical function."}</p>
+      <p className="text-sm leading-6 text-neutral-300">Describe the object, what it should do, and the features you need. Start with one object. Describe its shape, pose, and base. A visual resemblance does not establish mechanical function.</p>
       <label className="block text-sm font-medium" htmlFor="guided-brief">Your brief</label>
       <textarea id="guided-brief" value={prompt} onChange={e => setPrompt(e.target.value)} maxLength={8000} rows={5} placeholder={selected.example} className="w-full rounded-lg border border-border bg-background p-4 text-sm focus:border-accent focus:outline-none" />
       <button type="button" className={button} onClick={() => setPrompt(selected.example)}>Use this example</button>

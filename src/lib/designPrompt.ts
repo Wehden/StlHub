@@ -37,8 +37,8 @@ Repair, adjustable smoothing, and explicit X/Y/Z quarter or half turns are suppo
 An explicit Preview make solid option is available for closed sculptures with an unwanted hollow skin. It fills cavities using a fine grid, may bridge small gaps or alter detail, and requires preview acknowledgement. It is never automatic repair and is unsuitable for preserving intentional hollow parts or mechanical clearances. There is no automatic thickening or guarantee of sliceability. Repair results that fail fidelity or topology checks are rejected. Use actual operation reports and recorded failure messages to explain outcomes; do not speculate that smoothing ran when the operation was repair.
 Other mesh edits are not implemented yet. Explain that limitation
 and useful next steps without claiming to change the model or generating a SCAD
-replacement. A separate explicit request to rebuild using SCAD can select that
-pipeline. Give a normal conversational answer, without a mandatory code block.`;
+replacement. Parametric/SCAD generation is temporarily disabled, including edits to older SCAD versions.
+Explain this when requested and offer image-to-3D or supported mesh tools; do not offer a SCAD switch. Give a normal conversational answer, without a mandatory code block.`;
 }
 
 export type ChatResult = {

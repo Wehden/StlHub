@@ -17,7 +17,7 @@ const client = require('../.test-build/lib/clientResponse');
 const owner = 'karl@wehden.com';
 const context = id => ({ params: Promise.resolve({ id }) });
 const headers = email => ({ 'X-Laminarauth-Identity': email, 'X-Laminarauth-Identity-Kind': 'email', 'X-Laminarauth-Route': 'stlhub-main' });
-const request = (body = { method: 'parametric' }, email = owner) => new Request('http://local', { method: 'POST', headers: headers(email), body: JSON.stringify(body) });
+const request = (body = { method: 'auto' }, email = owner) => new Request('http://local', { method: 'POST', headers: headers(email), body: JSON.stringify(body) });
 const project = () => q.createProject(owner, 'Queue fixture', 'qwen', 'A cube');
 const stop = () => { clearInterval(global.__stlhubBuildWorker); global.__stlhubBuildWorker = undefined; };
 after(() => { stop(); db.close(); Module._resolveFilename = resolve; fs.rmSync(directory, { recursive: true, force: true }); });
@@ -106,4 +106,16 @@ test('HTTP, login, malformed response, and transport failures remain distinguish
   await assert.rejects(client.readApiResponse(new Response('<html>not json</html>')), /unexpected response/);
   assert.match(client.requestFailure(new TypeError('fetch failed')), /may still be running/);
   assert.deepEqual(await client.readApiResponse(Response.json({ task:{ id:'one' } }, { status:202 })), { task:{ id:'one' } });
+});
+
+test('disabled parametric requests do not enter the build queue', async () => {
+  const p = project();
+  const generateResponse = await queue.enqueueBuildRequest(request({method:'parametric'}),p.id,'generate');
+  assert.equal(generateResponse.status,400);
+  const form = new FormData();
+  form.set('image',new File(['pixels'],'reference.png',{type:'image/png'}));
+  form.set('mode','openscad');
+  const imageResponse = await queue.enqueueBuildRequest(new Request('http://local',{method:'POST',headers:headers(owner),body:form}),p.id,'image');
+  assert.equal(imageResponse.status,400);
+  assert.equal(queue.listBuildTasks(p.id).length,0);
 });

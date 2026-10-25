@@ -20,8 +20,8 @@ export function ModelSelector({ models, value, onChange, disabled = false }: {
   return (
     <div className="min-w-0 w-full max-w-2xl">
       <label className="flex min-w-0 flex-col items-start gap-2 text-xs text-neutral-400">
-        Chat / parametric model
-        <select aria-label="Chat / parametric model" value={value ?? ""} disabled={disabled || value === null}
+        Chat model
+        <select aria-label="Chat model" value={value ?? ""} disabled={disabled || value === null}
           onChange={event => onChange(event.target.value as ModelChoice)}
           className="min-w-0 w-full max-w-full rounded-lg border border-border bg-surface-2 px-2 py-1.5 text-xs text-neutral-200 outline-none focus:border-accent">
           {value && !selected && <option value={value}>{value} — unavailable</option>}
@@ -35,7 +35,7 @@ export function ModelSelector({ models, value, onChange, disabled = false }: {
         {expanded ? "Show quick choices" : "Browse all models"}
       </button>
       {expanded && <div className="mt-2 space-y-2">
-        <input type="search" aria-label="Search chat / parametric models" placeholder="Search by model or provider…"
+        <input type="search" aria-label="Search chat models" placeholder="Search by model or provider…"
           value={search} onChange={event => setSearch(event.target.value)} disabled={disabled}
           className="w-full min-w-0 rounded-lg border border-border bg-surface-2 px-2 py-1.5 text-xs" />
         <label className="flex items-center gap-2 text-xs text-neutral-400">

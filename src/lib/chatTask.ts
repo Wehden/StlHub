@@ -3,54 +3,17 @@ import { requestIdentity, authenticationRequired, privateJson } from "@/lib/iden
 import { previewMeshOperation } from "@/lib/meshOperations";
 import { routeMeshChat } from "@/lib/llm";
 import { runDesign } from "@/lib/design";
-import { renderScad } from "@/lib/openscad";
 import {
-  addGeneration,
   addMessage,
   getGeneration,
   getLatestGeneration,
   getMessages,
   getOwnedProject,
-  setProjectBrief,
   touchProject,
 } from "@/lib/queries";
-import { reviewWithinBudget } from "@/lib/enrich";
 import { withRefinement } from "@/lib/brief";
 
 
-
-/**
- * Previous-turn feedback for the model: a compile error if the last script failed,
- * otherwise a visual-QA finding if the render compiled but did not look right.
- */
-function previousFeedback(generation: ReturnType<typeof getLatestGeneration>) {
-  if (!generation) return { previousScad: null, previousError: null, previousReview: null };
-  if (generation.error) {
-    return {
-      previousScad: generation.scad_code,
-      previousError: generation.error,
-      previousReview: null,
-    };
-  }
-  // review_matches is null when unreviewed, 0 when the VLM saw a mismatch.
-  if (generation.review_matches === 0 && generation.review_json) {
-    try {
-      const review = JSON.parse(generation.review_json) as {
-        observations: string;
-        problems: string[];
-      };
-      const problems = review.problems.map((p) => `- ${p}`).join("\n");
-      return {
-        previousScad: generation.scad_code,
-        previousError: null,
-        previousReview: `${review.observations}${problems ? `\n\nProblems:\n${problems}` : ""}`,
-      };
-    } catch {
-      // A malformed stored review is not worth failing the turn over.
-    }
-  }
-  return { previousScad: generation.scad_code, previousError: null, previousReview: null };
-}
 
 export async function executeChat(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const identity = requestIdentity(request);
@@ -73,9 +36,7 @@ export async function executeChat(request: Request, { params }: { params: Promis
     return privateJson({error:"Version not found"},{status:404});
   }
 
-  // Route the operation, not access to chat. Mesh conversations can select
-  // SCAD explicitly; ordinary questions and mesh edits never switch implicitly.
-  let canGenerateScad = previousGeneration?.source === "openscad";
+  // Chat can discuss any saved version, but can only build meshes.
   if (!previousGeneration || previousGeneration.has_stl) {
     let route: Awaited<ReturnType<typeof routeMeshChat>> = "discussion";
     try { route = await routeMeshChat(userText, history); }
@@ -97,9 +58,8 @@ export async function executeChat(request: Request, { params }: { params: Promis
         return privateJson({ assistantMessage, generation: null });
       }
     }
-    canGenerateScad = canGenerateScad || route === "scad";
   }
-  const context = canGenerateScad ? { ...previousFeedback(previousGeneration), projectBrief: project.brief } : {
+  const context = {
     meshInfo: JSON.stringify({
       brief: project.brief,
       caption: previousGeneration?.caption,
@@ -124,48 +84,13 @@ export async function executeChat(request: Request, { params }: { params: Promis
 
   const assistantMessage = addMessage(id, "assistant", result.assistantText, result.attribution);
 
-  let generation = null;
-  let review = null;
-  let reviewPending = false;
-  if (canGenerateScad && result.scadCode) {
-    const generationId = crypto.randomUUID();
-    const rendered = await renderScad(generationId, result.scadCode);
-    generation = addGeneration(
-      id,
-      result.scadCode,
-      rendered.stlOk,
-      rendered.thumbnailOk,
-      rendered.error,
-      generationId,
-      "openscad",
-      "parametric",
-      result.attribution
-    );
-
-    // The turn produced a new version, so the refinement is now part of what the
-    // group is for. Only on a version: a question ("how thick is the wall?") gets
-    // a text answer and changes nothing about the brief. This also gives a brief
-    // to a project that never had one.
-    const brief = withRefinement(project.brief, userText);
-    if (brief !== project.brief) setProjectBrief(id, brief);
-
-    if (rendered.stlOk && rendered.thumbnailOk) {
-      // Judged against the WHOLE brief, not this message. "Make the hole larger"
-      // names neither the object nor its other features, and the judge never sees
-      // the thread — on the fragment alone it can pass a render of the wrong part.
-      ({ pending: reviewPending } = await reviewWithinBudget(generationId, brief));
-      generation = getGeneration(generationId) ?? generation;
-      review = generation.review_json ? JSON.parse(generation.review_json) : null;
-    }
-  }
-
   touchProject(id);
 
   return privateJson({
     assistantMessage,
-    generation,
-    review,
-    reviewPending,
+    generation: null,
+    review: null,
+    reviewPending: false,
     modelUsed: result.attribution.responseModelId ?? result.attribution.modelId,
     modelAttribution: result.attribution,
     modelFellBackFrom: null,

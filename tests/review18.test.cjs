@@ -63,7 +63,7 @@ test('method descriptions and availability match the actual image pipeline', () 
       assert.equal(auto.available, i && m);
       assert.equal(auto.unavailableReason, generated.unavailableReason);
       assert.equal(methods.find(m => m.value === 'uploaded-image').available, m);
-      assert.equal(methods.find(m => m.value === 'parametric').available, true);
+      assert.equal(methods.find(m => m.value === 'parametric'), undefined);
     }
   } finally { image.isImageGenConfigured = imageConfigured; mesh.isMeshServiceConfigured = meshConfigured; }
 });
@@ -79,7 +79,7 @@ test('router bounds long history while preserving recent conversion offers and t
     return Response.json({choices:[{message:{content:'{"route":"scad"}'}}]});
   };
   const route = await require('../.test-build/lib/llm').routeMeshChat('Yes, please do that', history);
-  assert.equal(route, 'scad');
+  assert.equal(route, 'discussion');
   assert.match(sent.messages[0].content, /Would you like me to rebuild it in SCAD/);
   assert.match(sent.messages[0].content, /Yes, please do that/);
   assert.doesNotMatch(sent.messages[0].content, /OLD-0 /);

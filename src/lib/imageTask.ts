@@ -66,6 +66,7 @@ export async function executeImage(request: Request, { params }: { params: Promi
     );
   }
 
+  if (form.get("mode") === "openscad") return privateJson({ error: "Parametric generation is temporarily disabled. Choose Generated image → 3D or Your image → 3D." }, { status: 400 });
   const previous = generationContext(id);
   const rawMode = form.get("mode");
   const mode: Mode = isMode(rawMode) ? rawMode : "auto";

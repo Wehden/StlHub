@@ -2,16 +2,7 @@ import type { MethodInfo } from "./types";
 import { isImageGenConfigured } from "./imagegen";
 import { isMeshServiceConfigured } from "./mesh";
 
-/**
- * The default image pipeline and the three explicit ways to build a version.
- *
- * Method is the primary choice because it decides everything downstream: what
- * you get (an editable script vs a fixed mesh), how long it takes (seconds vs
- * minutes), and whether a design model is even involved. Which model to use is a
- * detail within that.
- *
- * MethodInfo lives in ./types, so the client and this builder cannot drift.
- */
+/** Available build methods. Historical parametric versions remain readable. */
 
 export type { MethodInfo };
 
@@ -36,21 +27,7 @@ export function buildMethods(): MethodInfo[] {
       needsUpload: false,
       available: imageGen && mesh,
       unavailableReason: imageUnavailable,
-      note: "Uses image-based generation. Select Parametric for an editable OpenSCAD design.",
-    },
-    {
-      value: "parametric",
-      label: "Parametric",
-      tagline: "A model writes OpenSCAD, the app compiles it",
-      output: "An STL plus the script that made it — editable, re-runnable",
-      speed: "Seconds to minutes",
-      bestFor: "Geometric parts: brackets, clips, spacers, enclosures, anything dimensioned",
-      usesDesignModel: true,
-      usesImageModel: false,
-      needsUpload: false,
-      available: true,
-      unavailableReason: null,
-      note: null,
+      note: "Uses image-based generation. Parametric generation is temporarily disabled.",
     },
     {
       value: "generated-image",
@@ -70,7 +47,7 @@ export function buildMethods(): MethodInfo[] {
       value: "uploaded-image",
       label: "Your image → 3D",
       tagline: "Attach a photo or sketch and rebuild it in 3D",
-      output: "A mesh STL; SCAD is available only through an explicit method switch",
+      output: "A reconstructed mesh STL",
       speed: "Minutes — queued on one shared GPU",
       bestFor: "Recreating something you can photograph, or working from a sketch",
       usesDesignModel: false,
@@ -79,8 +56,8 @@ export function buildMethods(): MethodInfo[] {
       available: mesh,
       unavailableReason: mesh ? null : "Needs the mesh service for reconstruction.",
       note: mesh
-        ? "Uploads use mesh reconstruction by default. SCAD requires an explicit choice."
-        : "The mesh service is unavailable. An explicit parametric request is a separate alternative.",
+        ? "Uploads use mesh reconstruction."
+        : "The mesh service is unavailable. Try again when it is ready.",
     },
   ];
 }
