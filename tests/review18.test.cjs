@@ -57,11 +57,10 @@ test('method descriptions and availability match the actual image pipeline', () 
       image.isImageGenConfigured = () => i;
       mesh.isMeshServiceConfigured = () => m;
       const methods = require('../.test-build/lib/methods').buildMethods();
-      const auto = methods.find(m => m.value === 'auto');
       const generated = methods.find(m => m.value === 'generated-image');
-      assert.equal(auto.label, 'Generated image → 3D (default)');
-      assert.equal(auto.available, i && m);
-      assert.equal(auto.unavailableReason, generated.unavailableReason);
+      assert.deepEqual(methods.map(m => m.value), ['generated-image','uploaded-image']);
+      assert.equal(generated.label, 'Generate an image');
+      assert.equal(generated.available, i && m);
       assert.equal(methods.find(m => m.value === 'uploaded-image').available, m);
       assert.equal(methods.find(m => m.value === 'parametric'), undefined);
     }

@@ -60,7 +60,7 @@ export default function HomePage() {
   const [methods, setMethods] = useState<MethodInfo[]>([]);
   const [imageModels, setImageModels] = useState<ImageModel[]>([]);
 
-  const [method, setMethod] = useState<BuildChoice>("auto");
+  const [method, setMethod] = useState<BuildChoice>("generated-image");
   const [model, setModel] = useState<ModelChoice | null>(null);
   const [imageModel, setImageModel] = useState<string>("");
   const [prompt, setPrompt] = useState("");
@@ -116,7 +116,7 @@ export default function HomePage() {
             try {
               const draft = parseGuidedDraft(sessionStorage.getItem(GUIDED_DRAFT_KEY));
               if (draft) {
-                setMethod(draft.method);
+                setMethod(draft.method === "auto" ? "generated-image" : draft.method);
                 setPrompt(draft.prompt);
                 setGuidedDraftLoaded(true);
               }
@@ -334,7 +334,6 @@ export default function HomePage() {
                     >
                       <p className="text-sm font-medium">{m.label}</p>
                       <p className="mt-1 text-[11px] leading-snug text-neutral-400">{m.tagline}</p>
-                      <p className="mt-2 text-[10px] text-neutral-500">{m.speed}</p>
                       {!m.available && (
                         <p className="mt-1 text-[10px] text-amber-500">{m.unavailableReason}</p>
                       )}
@@ -650,10 +649,10 @@ function Help({ methods }: { methods: MethodInfo[] }) {
         <ul className="mt-2 space-y-2">
           {methods.map((m) => (
             <li key={m.value}>
-              <span className="text-neutral-200">{m.label}</span> — {m.tagline}.
+              <span className="text-neutral-200">{m.label}</span> — {m.tagline}
               <br />
               <span className="text-neutral-500">
-                {m.speed}. {m.output}. Best for {m.bestFor.toLowerCase()}.
+                {m.output}. Best for {m.bestFor.toLowerCase()}.
                 {m.note ? ` ${m.note}` : ""}
               </span>
             </li>
@@ -666,7 +665,7 @@ function Help({ methods }: { methods: MethodInfo[] }) {
         <ul className="mt-1 list-inside list-disc space-y-1">
           <li>
             <span className="text-neutral-300">Generated and rendered</span> — you get an STL and a
-            preview. New builds reconstruct a generated or uploaded reference image. Parametric generation is temporarily disabled.
+            preview. New builds reconstruct a generated or uploaded reference image.
           </li>
           <li>
             <span className="text-neutral-300">Visually checked</span> — a vision model describes

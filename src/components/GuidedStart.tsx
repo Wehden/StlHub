@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { GUIDED_DRAFT_KEY, type GuidedMethod } from "@/lib/guidedStart";
 
 const paths: { method: GuidedMethod; title: string; detail: string; example: string }[] = [
-  { method: "auto", title: "Make a character or sculpture", detail: "Start with a description. An image is generated, then reconstructed into a mesh. Allow a few minutes.", example: "A small seated owl figurine with folded wings, a rounded body, one connected piece, and a flat base." },
+  { method: "auto", title: "Make a character or sculpture", detail: "Start with a description. An image is generated, then reconstructed into a mesh.", example: "A small seated owl figurine with folded wings, a rounded body, one connected piece, and a flat base." },
   { method: "uploaded-image", title: "Start from a photo or sketch", detail: "Choose Your image → 3D. You will attach the image in the workspace. Reconstruction produces a mesh, not an editable CAD script.", example: "Recreate the main object in my image as one connected piece. Keep its distinctive features and give it a stable base." },
 ];
 const button = "rounded-lg border border-border px-4 py-2 text-sm hover:border-accent focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent";

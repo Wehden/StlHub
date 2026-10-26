@@ -138,7 +138,6 @@ export type MethodInfo = {
   tagline: string;
   /** What the user ends up holding. */
   output: string;
-  speed: string;
   bestFor: string;
   /** Does this method use the design-model selector? */
   usesDesignModel: boolean;
