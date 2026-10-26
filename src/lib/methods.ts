@@ -16,25 +16,10 @@ export function buildMethods(): MethodInfo[] {
 
   return [
     {
-      value: "auto",
-      label: "Generated image → 3D (default)",
-      tagline: "Generate a reference image, then reconstruct it in 3D",
-      output: "A generated reference image reconstructed as a mesh",
-      speed: "Minutes — queued on one shared GPU",
-      bestFor: "Start here: the primary mesh pipeline",
-      usesDesignModel: false,
-      usesImageModel: true,
-      needsUpload: false,
-      available: imageGen && mesh,
-      unavailableReason: imageUnavailable,
-      note: "Uses image-based generation. Parametric generation is temporarily disabled.",
-    },
-    {
       value: "generated-image",
-      label: "Generated image → 3D",
-      tagline: "An image model draws it, TRELLIS rebuilds it in 3D",
-      output: "A mesh STL. No script, so it cannot be re-edited parametrically",
-      speed: "Minutes — queued on one shared GPU",
+      label: "Generate an image",
+      tagline: "Describe your model. We generate an image and turn it into 3D.",
+      output: "A 3D model you can download as an STL",
       bestFor: "Organic, sculptural, lifelike, or freeform shapes",
       usesDesignModel: false,
       usesImageModel: true,
@@ -45,19 +30,16 @@ export function buildMethods(): MethodInfo[] {
     },
     {
       value: "uploaded-image",
-      label: "Your image → 3D",
-      tagline: "Attach a photo or sketch and rebuild it in 3D",
-      output: "A reconstructed mesh STL",
-      speed: "Minutes — queued on one shared GPU",
+      label: "Upload an image",
+      tagline: "Start with a photo or sketch and turn it into a 3D model.",
+      output: "A 3D model you can download as an STL",
       bestFor: "Recreating something you can photograph, or working from a sketch",
       usesDesignModel: false,
       usesImageModel: false,
       needsUpload: true,
       available: mesh,
       unavailableReason: mesh ? null : "Needs the mesh service for reconstruction.",
-      note: mesh
-        ? "Uploads use mesh reconstruction."
-        : "The mesh service is unavailable. Try again when it is ready.",
+      note: null,
     },
   ];
 }
