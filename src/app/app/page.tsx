@@ -302,7 +302,6 @@ export default function HomePage() {
               {guidedDraftLoaded ? <p role="status">Your guided draft is ready. Review the method{method === "uploaded-image" ? ", attach your image," : " and model"} below, then select <strong>Design it</strong>. Nothing has been generated yet.</p> : <p>New here? <Link href="/getting-started" className="text-accent underline">Start with guidance</Link> to choose an approach and prepare your first brief.</p>}
             </div>
 
-            <div id="stl-import" className="mt-5"><StlImport /></div>
 
             {/* ── Step 1: method (primary choice) ──────────────────────────── */}
             <div className="mt-6">
@@ -482,6 +481,8 @@ export default function HomePage() {
               </form>
               {error && <p className="mt-2 text-xs text-red-400">{error}</p>}
             </div>
+
+            <div id="stl-import" className="mt-6"><StlImport /></div>
 
             <button
               onClick={() => setShowHelp((v) => !v)}
