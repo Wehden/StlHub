@@ -1,14 +1,15 @@
 // Keep the test-worker limit identical on POSIX and Windows npm shells.
-const fs = require('node:fs');
-const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 
 const workers = process.env.STLHUB_NODE_TEST_WORKERS ?? '2';
 if (!['1', '2'].includes(workers)) {
   console.error('STLHUB_NODE_TEST_WORKERS must be 1 or 2');
   process.exit(2);
 }
-const root = path.resolve(__dirname, '../..');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const files = fs.readdirSync(path.join(root, 'tests'))
   .filter(name => /\.test\.(cjs|mjs)$/.test(name))
   .sort().map(name => path.join('tests', name));
