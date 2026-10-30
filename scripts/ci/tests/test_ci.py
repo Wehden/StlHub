@@ -102,7 +102,7 @@ class GateTests(unittest.TestCase):
                     calls.append(args)
                     if args[0] == "create":
                         resources = json.loads(kwargs["input"])["spec"]["containers"][0]["resources"]
-                        self.assertEqual(resources["limits"], {"cpu": "6", "memory": "10Gi"})
+                        self.assertEqual(resources["limits"], {"cpu": "4", "memory": "4Gi"})
                         self.assertEqual(resources["requests"], {"cpu": "1", "memory": "2Gi"})
                     code = 1 if (scenario == "collision" and args[0] == "create") or (scenario == "cleanup" and args[0] == "delete") else 0
                     return subprocess.CompletedProcess(args, code, "", "injected failure" if code else "")

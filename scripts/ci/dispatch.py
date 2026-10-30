@@ -69,14 +69,14 @@ def worker_script(steps: list[tuple[str, str]], parallelism: int = 1) -> str:
     if parallelism == 2:
         # App and mesh have separate outputs. Capture each child's log and reap
         # every child before deciding success; cancellation deletes the whole Pod.
-        lines += ['logs=$(mktemp -d)', 'trap \'rm -rf "$logs"\' EXIT']
+        lines += ['logs=$(mktemp -d) || exit 1', 'trap \'rm -rf "$logs"\' EXIT']
         for offset in range(0, len(steps), 2):
             batch = steps[offset:offset + 2]
             for i, (_, command) in enumerate(batch):
                 lines += [f'( {command} ) >"$logs/{i}.log" 2>&1 &', f'pid{i}=$!']
             for i, (name, _) in enumerate(batch):
                 lines += [f'wait "$pid{i}"', 'code=$?', f"echo '::group::{name}'",
-                          f'cat "$logs/{i}.log"', "echo", "echo '::endgroup::'",
+                          f'cat "$logs/{i}.log" || failed=1', "echo", "echo '::endgroup::'",
                           f'echo "{STEP_MARKER} {name} exit=$code"',
                           '[ "$code" -eq 0 ] || failed=1']
         lines.append('exit "$failed"')
