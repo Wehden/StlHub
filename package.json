@@ -9,7 +9,7 @@
     "lint": "eslint",
     "ci:local": "python3 scripts/ci/local.py",
     "ci:quick": "python3 scripts/ci/local.py --quick",
-    "test": "tsc -p tsconfig.tests.json && node --test --test-concurrency=${STLHUB_NODE_TEST_WORKERS:-2} tests/*.test.cjs tests/*.test.mjs"
+    "test": "tsc -p tsconfig.tests.json && node scripts/ci/node-tests.cjs"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.8",
