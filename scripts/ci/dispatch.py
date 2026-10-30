@@ -233,8 +233,8 @@ def main() -> int:
     parser.add_argument("--node", default="standpunkt")
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--cpu", default="6")
-    parser.add_argument("--memory", default="10Gi")
+    parser.add_argument("--cpu", default="4")
+    parser.add_argument("--memory", default="4Gi")
     parser.add_argument("--ready-timeout", type=int, default=120)
     parser.add_argument("--step", action="append", default=[], metavar="NAME=COMMAND")
     parser.add_argument("--parallel-steps", type=int, choices=(1, 2), default=1,
