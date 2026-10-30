@@ -52,7 +52,7 @@ def kubectl(*args: str, **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(["kubectl", "--request-timeout=30s", "-n", NAMESPACE, *args], text=True, **kwargs)
 
 
-def worker_script(steps: list[tuple[str, str]]) -> str:
+def worker_script(steps: list[tuple[str, str]], parallelism: int = 1) -> str:
     """The pod's main process: wait for the checkout, run every step, report.
 
     Every step runs even after a failure, so one run reports everything that is
@@ -64,6 +64,23 @@ def worker_script(steps: list[tuple[str, str]]) -> str:
         "cd /workspace",
         "failed=0",
     ]
+    if parallelism not in (1, 2):
+        raise ValueError('Step parallelism must be 1 or 2')
+    if parallelism == 2:
+        # App and mesh have separate outputs. Capture each child's log and reap
+        # every child before deciding success; cancellation deletes the whole Pod.
+        lines += ['logs=$(mktemp -d)', 'trap \'rm -rf "$logs"\' EXIT']
+        for offset in range(0, len(steps), 2):
+            batch = steps[offset:offset + 2]
+            for i, (_, command) in enumerate(batch):
+                lines += [f'( {command} ) >"$logs/{i}.log" 2>&1 &', f'pid{i}=$!']
+            for i, (name, _) in enumerate(batch):
+                lines += [f'wait "$pid{i}"', 'code=$?', f"echo '::group::{name}'",
+                          f'cat "$logs/{i}.log"', "echo", "echo '::endgroup::'",
+                          f'echo "{STEP_MARKER} {name} exit=$code"',
+                          '[ "$code" -eq 0 ] || failed=1']
+        lines.append('exit "$failed"')
+        return '\n'.join(lines)
     for name, command in steps:
         lines += [
             f"echo '::group::{name}'",
@@ -220,6 +237,8 @@ def main() -> int:
     parser.add_argument("--memory", default="10Gi")
     parser.add_argument("--ready-timeout", type=int, default=120)
     parser.add_argument("--step", action="append", default=[], metavar="NAME=COMMAND")
+    parser.add_argument("--parallel-steps", type=int, choices=(1, 2), default=1,
+                        help="Run up to two independent checks together; default remains serial")
     args = parser.parse_args()
     NAMESPACE = args.namespace
     if not 1 <= args.ready_timeout <= 300:
@@ -250,7 +269,7 @@ def main() -> int:
     signal.signal(signal.SIGTERM, on_signal)
 
     manifest = worker_manifest(args.name, args.image, args.node, args.cpu, args.memory,
-                               worker_script(steps))
+                               worker_script(steps, args.parallel_steps))
     code: int | None = None
     created_here = False
     started = time.monotonic()

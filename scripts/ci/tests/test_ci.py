@@ -46,6 +46,22 @@ class GateTests(unittest.TestCase):
         self.assertIn("STLHUB_STEP app exit=7", result.stdout)
         self.assertIn("STLHUB_STEP mesh exit=0", result.stdout)
 
+    def test_parallel_steps_overlap_and_reap_failed_children(self):
+        # Each step waits for the other's file. A serial implementation times out.
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            steps = [(name, f'touch {directory}/{name}; '
+                      f'for n in 1 2 3 4 5; do test -f {directory}/{other} && break; sleep .1; done; '
+                      f'test -f {directory}/{other} || exit 9; exit {code}')
+                     for name, other, code in [('app', 'mesh', 7), ('mesh', 'app', 0)]]
+            script = dispatch.worker_script(steps, 2)
+            script = script.replace('until [ -f /workspace/.ready ]; do sleep 0.5; done', ':').replace('cd /workspace', ':')
+            result = subprocess.run(['sh', '-c', script], text=True, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('STLHUB_STEP app exit=7', result.stdout)
+            self.assertIn('STLHUB_STEP mesh exit=0', result.stdout)
+
     def test_pod_has_no_credentials_or_host_mounts(self):
         spec = dispatch.worker_manifest("test", "test@sha256:" + "a" * 64, "standpunkt", "4", "8Gi", "true")["spec"]
         self.assertFalse(spec["automountServiceAccountToken"])
