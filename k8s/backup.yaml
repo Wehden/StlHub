@@ -17,7 +17,7 @@ spec:
     - nfsvers=4.2
     - hard
   nfs:
-    server: 192.168.1.186
+    server: 192.168.1.101
     path: /home/stlhub-backups
   claimRef:
     namespace: stlhub
