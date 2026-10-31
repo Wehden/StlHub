@@ -180,6 +180,7 @@ jobs:
             --node standpunkt \
             --source "$GITHUB_WORKSPACE" \
             --output "$CI_OUTPUT" \
+            --parallel-steps 2 \
             --step "app=bash scripts/ci/app-checks.sh" \
             --step "mesh=bash scripts/ci/mesh-checks.sh"
           code=$?

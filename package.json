@@ -9,7 +9,7 @@
     "lint": "eslint",
     "ci:local": "python3 scripts/ci/local.py",
     "ci:quick": "python3 scripts/ci/local.py --quick",
-    "test": "tsc -p tsconfig.tests.json && node --test tests/*.test.cjs tests/*.test.mjs"
+    "test": "tsc -p tsconfig.tests.json && node scripts/ci/node-tests.mjs"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.8",

@@ -8,7 +8,7 @@ CD workflow gates and serialization are unchanged. Lifecycle checks and Docker
 release builds remain hosted because their toolchain is not on the listeners.
 Opt-in live integration stays on the accepted local runner, only for manual main runs.
 
-Dispatched CI workers default to limits of 6 CPUs and 10 GiB memory, with
+Dispatched CI workers default to limits of 4 CPUs and 4 GiB memory, with
 scheduling requests unchanged at 1 CPU and 2 GiB. Listener resources and the
 separate deployment runner are unchanged.
 
@@ -100,3 +100,34 @@ The capacity hold workflow is manual-only on `main`. Once merged, dispatch
 then trigger ordinary CI while both five-minute holds are active. It performs
 no checkout and accepts no source inputs. PR labels cannot invoke the hold
 workflow, because PR-provided workflow content is outside this test's trust boundary.
+
+## Test concurrency profile
+
+Keep two CI-only listener registrations. The separate worker Pod runs the
+independent app and mesh steps together with `--parallel-steps 2`. It waits
+for both children, retains separate logs and reports every exit code. Any
+failed step or missing log fails the worker; cleanup still removes only its
+own Pod. Other dispatcher callers remain serial by default, including the
+single integration step. Release/deployment workflows are unchanged.
+
+The app sequence remains install, lint, Node tests, CI/CD contract tests,
+Next build, then final typecheck. Build and typecheck are ordered because
+Next generates route types. Mesh runs in its own directory and creates an
+independent temporary test-storage root. Node tests use two processes by
+default; set `STLHUB_NODE_TEST_WORKERS=1` for a serial comparison. Only 1 or 2
+are accepted. The small Node launcher uses the same settings on POSIX and
+Windows rather than depending on shell-specific environment expansion.
+
+The full serial baseline took165 seconds; overlapping app/mesh with target
+4CPU/4Gi limits took122 seconds. Both passed161 Node tests,44 CI contract
+tests,19 CD contract tests and109 mesh tests with the same existing skip.
+The 161 Node test names match exactly. Mesh source/selection, counts and skip
+reason match; the serial baseline did not retain per-case mesh JUnit XML.
+Measured working set stayed near1Gi per worker. Resource requests stay
+1CPU/2Gi; limits drop from6CPU/10Gi to4CPU/4Gi. Kubernetes scheduling and
+bounded hosted fallback remain in effect when competing work does not fit.
+
+For rollback, omit `--parallel-steps 2`, set the Node worker count to1 and
+restore the previous worker limits if necessary. CI-only listener storage
+and deployment runner replicas, labels and production serialization groups
+remain unchanged. No deployment is performed as a benchmark.
