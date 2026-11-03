@@ -218,8 +218,13 @@ The corrected controller completed an operator release of the exact merged-main
 images with receipt status `ready`. All 14 public-route samples passed; that
 observer had no test cookie. Separately, the signed-in browser verified the guide,
 reconstruction, matching STL download after replacement, and orientation preview
-after resume. Automatic CD remains pending merge and a successful run of the
-controller fixes in PR #29.
+after resume. At that checkpoint, automatic CD still awaited the controller fixes
+in PR #29. That was a historical bootstrap condition, not the current release
+procedure. The current workflow runs CD after successful push CI on `main`;
+see [the workflow](../.github/workflows/cd.yml). For example,
+[PR #49 CD](https://github.com/Wehden/StlHub/actions/runs/40270284074)
+completed successfully. Each later release still needs its own receipt and
+acceptance evidence.
 
 ## Approved-user directory prerequisite
 
