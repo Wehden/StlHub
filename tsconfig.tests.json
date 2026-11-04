@@ -1,13 +1,13 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "module": "commonjs",
-    "moduleResolution": "node",
+    "module": "Node16",
+    "moduleResolution": "Node16",
     "noEmit": false,
     "incremental": false,
     "outDir": ".test-build",
     "rootDir": "src",
-    "ignoreDeprecations": "5.0"
+    "rewriteRelativeImportExtensions": true
   },
   "include": [
     "src/lib/**/*.ts",
