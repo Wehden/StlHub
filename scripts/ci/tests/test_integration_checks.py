@@ -39,7 +39,7 @@ class IntegrationChecksTests(unittest.TestCase):
         def get(url):
             if url.endswith('/healthz'):
                 return {'status': 'ok'}
-            model = 'qwen3.5:9b-q4_K_M' if 'qwen-pool' in url else 'qwen3.5:27b-q4_K_M'
+            model = 'gemma4:12b' if 'qwen-pool' in url else 'qwen3.5:27b-q4_K_M'
             return {'models': [] if 'eisbox-cpu' in url else [{'name': model}]}
         self.assertEqual(self.run_checks({}, get), 1)
 
@@ -51,7 +51,7 @@ class IntegrationChecksTests(unittest.TestCase):
                 raise TimeoutError('unreachable')
             if url.endswith('/healthz'):
                 return {'status': 'ok'}
-            return {'models': [{'name': 'qwen3.5:9b-q4_K_M' if 'qwen-pool' in url else 'qwen3.5:27b-q4_K_M'}]}
+            return {'models': [{'name': 'gemma4:12b' if 'qwen-pool' in url else 'qwen3.5:27b-q4_K_M'}]}
         self.assertEqual(self.run_checks({}, get), 1)
         self.assertTrue(any('eisbox-cpu' in url for url in visited))
 

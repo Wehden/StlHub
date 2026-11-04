@@ -2,7 +2,7 @@
 
 Welcome! STL Hub turns a description, photo, or sketch into a 3D model you can inspect and download as an STL file.
 
-The in-app [learning journey](https://stl.wehden.com/getting-started) provides a guided brief builder and checkpoints for inspecting, refining, and exporting your model. It requires the same approved sign-in as your workspace. This route becomes available when the learning-journey change is deployed.
+The in-app [learning journey](https://stl.wehden.com/getting-started) provides a guided brief builder and checkpoints for inspecting, refining, and exporting your model. It requires the same approved sign-in as your workspace.
 
 ## Open your workspace
 
@@ -12,19 +12,23 @@ Open [STL Hub](https://stl.wehden.com/app) and sign in with the Google account a
 
 ## Make your first model
 
-1. Under **How to build it**, keep **Generated image → 3D (default)** for a sculptural or organic model. It generates a reference image and reconstructs a mesh. For a dimensioned geometric part, explicitly select **Parametric** to generate an editable OpenSCAD design. **Your image → 3D** starts from a photo or sketch you upload.
-2. Describe one simple object and its important features. For a first image-based build, try: “A small seated owl figurine, folded wings, rounded body, one connected piece, with a flat base.” For a parametric example, try: “A solid spacer, 30 mm outer diameter, 6 mm center hole, 5 mm thick.” Check any requested dimensions in the result before printing.
+1. Under **How to build it**, choose **Generate an image** to describe a model, or **Upload an image** to start from a photo or sketch. Both reconstruct an image into a mesh. Image-based generation does not guarantee exact dimensions or working mechanisms.
+2. Describe one simple object and its important features. Try: “A small seated owl figurine, folded wings, rounded body, one connected piece, with a flat base.” Check any requested dimensions in the result before printing.
 3. Select **Design it**. Generation can take minutes, especially while the shared reconstruction GPU is busy. Once the page reports the request is queued or running, you can leave and return. Repeated submissions can create additional work.
 4. Inspect the model in the project viewer. Select version thumbnails to compare saved results. The selected version is the target for chat edits, mesh tools, engineering review, and download.
 5. Use **Download STL** for the selected version. Open it in your slicer to check scale, orientation, supports, and the layer preview before printing. STL Hub does not send jobs directly to your printer.
 
-The build method and AI model selector are separate choices. Selecting a text model does not switch an image-based build to Parametric. A generated mesh can resemble a working mechanism without containing functional moving parts.
+The image model selector chooses the provider used to generate a reference image. Uploading your own image skips that step. A generated mesh can resemble a working mechanism without containing functional moving parts.
+
+## Start with an existing STL
+
+Below step 3 in the workspace, use **Have an STL already?** Select **Choose STL file**, check the displayed filename, then select **Import STL**. Choosing a file alone does not import it. The imported model becomes a project where you can inspect it and preview mesh operations.
 
 ## Refine a version
 
-Use the chat box to discuss the result or request a change. Ask for one clear change at a time. Mesh repair and smoothing do not add working hinges, triggers, or other mechanisms, and do not establish precise dimensions. A parametric rebuild is a separate, explicit method choice.
+Use the chat box to discuss the result or request a change. Ask for one clear change at a time. Mesh repair and smoothing do not add working hinges, triggers, or other mechanisms, and do not establish precise dimensions. New parametric builds are not available; existing versions remain accessible.
 
-**Mesh tools** provides previews of repair, smoothing, and orientation. For orientation, choose X, Y, or Z and +90°, −90°, or 180°, then select **Preview orientation**. The operation preserves the geometry and places its lowest point at Z=0; inspect the preview to confirm the intended side is down.
+**Mesh tools** provides previews of repair, smoothing, make solid, and orientation. Make solid fills enclosed cavities and may change surface detail; inspect its report and preview before accepting it. For orientation, choose X, Y, or Z and +90°, −90°, or 180°, then select **Preview orientation**. The operation preserves the geometry and places its lowest point at Z=0; inspect the preview to confirm the intended side is down.
 
 Compare Before and After before choosing **Save as new version**. The source stays unchanged, and the saved version becomes selected for the next edit. **Discard preview** leaves the source alone. Significant smoothing changes require acknowledgement. Repairs that fail the topology or detail-preservation checks are rejected rather than offered as usable results. A rejected repair is not a reason to assume the original is printable.
 
