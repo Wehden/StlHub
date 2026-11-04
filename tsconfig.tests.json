@@ -6,7 +6,8 @@
     "noEmit": false,
     "incremental": false,
     "outDir": ".test-build",
-    "rootDir": "src"
+    "rootDir": "src",
+    "rewriteRelativeImportExtensions": true
   },
   "include": [
     "src/lib/**/*.ts",
