@@ -184,3 +184,20 @@ can still bundle the original TypeScript modules.
 Next builds also run their own type check; the final CI `tsc --noEmit` uses 7.
 `tests/toolchain.test.cjs` checks compiler identity, API availability, and rejection
 of an intentional type error. Do not replace these checks with build-error ignores.
+
+## ESLint compatibility and patched glob matching
+
+ESLint 10 uses `@eslint/compat` around Next's plugin rules. The React, import, and
+accessibility plugins still declare older ESLint peers, so scoped peer overrides
+select the root ESLint version. Keep the negative lint probe in
+`tests/toolchain.test.cjs`: it must report React, accessibility, and TypeScript
+rule violations. A clean lint run alone would not prove those rules are active.
+
+The `minimatch` override points to `tools/minimatch-compat`, a callable CommonJS
+adapter over patched upstream `minimatch-modern` (an npm alias for minimatch 11).
+Older plugins call the package directly; modern consumers use its named exports.
+The adapter supports both without retaining vulnerable minimatch implementations.
+It also adapts `defaults()` recursively. The Docker dependency stage copies this
+local package before `npm ci`. Keep its upstream alias current and run the adapter
+tests plus the full lint run when changing it. Do not suppress the advisory or
+force a modern object export into a caller expecting a function.

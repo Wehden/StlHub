@@ -24,3 +24,26 @@ test('native TypeScript checks code while the compatibility API remains availabl
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('ESLint compatibility preserves React, accessibility, and TypeScript rules', async () => {
+  const { ESLint } = require('eslint');
+  const lint = new ESLint({ overrideConfig: { rules: { 'import/no-internal-modules': ['error', { forbid: ['some-package/**'] }] } } });
+  const [result] = await lint.lintText("import value from 'some-package/internal';\nexport default () => <img />;\nconst unused: number = 1;\n", { filePath: 'src/components/ToolchainProbe.tsx' });
+  const rules = result.messages.map(message => message.ruleId);
+  assert.ok(rules.includes('import/no-internal-modules'), JSON.stringify(result.messages));
+  assert.ok(rules.includes('react/display-name'), JSON.stringify(result.messages));
+  assert.ok(rules.includes('jsx-a11y/alt-text'), JSON.stringify(result.messages));
+  assert.ok(rules.includes('@typescript-eslint/no-unused-vars'), JSON.stringify(result.messages));
+});
+
+test('patched minimatch retains callable and object APIs for lint consumers', () => {
+  const mm = require('minimatch');
+  assert.equal(mm('src/a.ts', '**/*.ts'), true);
+  assert.equal(mm('src/a.js', '**/*.ts'), false);
+  assert.equal(mm.defaults({ nocase: true })('A.TS', '*.ts'), true);
+  assert.equal(new mm.Minimatch('src/{a,b}.ts').match('src/a.ts'), true);
+  assert.deepEqual(mm.match(['a.ts', 'b.js'], '*.ts'), ['a.ts']);
+  assert.equal(typeof mm.makeRe('*.ts').test, 'function');
+  const modernPackage = require('minimatch-modern/package.json');
+  assert.ok(Number(modernPackage.version.split('.')[0]) >= 11);
+});

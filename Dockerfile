@@ -16,6 +16,7 @@ RUN apt-get update \
         g++ \
     && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
+COPY tools/minimatch-compat ./tools/minimatch-compat
 RUN npm ci
 
 FROM node:22-bookworm-slim AS builder
