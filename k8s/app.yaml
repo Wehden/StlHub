@@ -99,7 +99,7 @@ spec:
             - name: OLLAMA_BASE_URL
               value: http://ollama-qwen-pool.ollama.svc:11434/v1
             - name: OLLAMA_MODEL
-              value: qwen3.5:9b-q4_K_M
+              value: gemma4:12b
             # Dedicated vision services: GPU first, CPU fallback.
             - name: VLM_MODEL
               value: qwen3.5:27b-q4_K_M
