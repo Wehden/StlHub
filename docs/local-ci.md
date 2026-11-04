@@ -171,3 +171,15 @@ Official references: [Node 20 retirement](https://github.blog/changelog/2025-09-
 [upload-artifact release](https://github.com/actions/upload-artifact/releases/tag/v7.0.1),
 [setup-node release](https://github.com/actions/setup-node/releases/tag/v7.0.0), and
 [setup-python release](https://github.com/actions/setup-python/releases/tag/v7.0.0).
+
+## TypeScript compiler and tooling API
+
+`tsc` is TypeScript 7 from the `@typescript/native` npm alias. Lint tooling imports
+`typescript`, which aliases the TypeScript 6 compatibility API. This follows
+[TypeScript's side-by-side guidance](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/#running-side-by-side-with-typescript-6-0).
+Keep both packages: typescript-eslint needs the API that TypeScript 7 does not
+provide. The test build uses Node16 resolution and explicit `.js` extensions for
+dynamic local imports so the emitted CommonJS tests run with Node's resolver.
+Next builds also run their own type check; the final CI `tsc --noEmit` uses 7.
+`tests/toolchain.test.cjs` checks compiler identity, API availability, and rejection
+of an intentional type error. Do not replace these checks with build-error ignores.

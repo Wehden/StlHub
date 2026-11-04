@@ -63,10 +63,10 @@ export async function runBuildTask() {
     });
     const context = { params: Promise.resolve({ id: task.project_id }) };
     const response = task.kind === "generate"
-      ? await (await import("./generateTask")).executeGenerate(request, context)
-      : task.kind === "review" ? await (await import("./engineeringReviewTask")).executeReview(request, context)
-      : task.kind === "image" ? await (await import("./imageTask")).executeImage(request, context)
-      : await (await import("./chatTask")).executeChat(request, context);
+      ? await (await import("./generateTask.js")).executeGenerate(request, context)
+      : task.kind === "review" ? await (await import("./engineeringReviewTask.js")).executeReview(request, context)
+      : task.kind === "image" ? await (await import("./imageTask.js")).executeImage(request, context)
+      : await (await import("./chatTask.js")).executeChat(request, context);
     const result = await response.json();
     const error = response.ok ? null : safeFailure(new Error(result.error || `Build failed (HTTP ${response.status}).`));
     if (error) result.error = error;
