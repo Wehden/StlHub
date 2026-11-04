@@ -1,3 +1,4 @@
+import { failureCategory } from "./failureSummary";
 import type { CompletionDiagnostics } from "./completion";
 import { randomUUID } from "node:crypto";
 import type { ModelAttribution } from "./types";
@@ -516,7 +517,7 @@ export type AdminActivitySummary = {
   totalGenerations: number;
   successCount: number;
   errorCount: number;
-  topErrors: { message: string; count: number }[];
+  topErrors: { message: string; count: number; last_at: number; example: string }[];
   byMethod: { method: string; count: number }[];
   totalTasks: number;
   taskErrorCount: number;
@@ -534,21 +535,28 @@ export function summarizeActivity(windowMs: number): AdminActivitySummary {
 
   const generations = db
     .prepare(
-      `SELECT g.error, g.method, g.has_stl, p.owner_identity
+      `SELECT g.error, g.method, g.has_stl, g.created_at, p.owner_identity
          FROM generations g JOIN projects p ON p.id = g.project_id
         WHERE g.created_at >= ?`
     )
-    .all(since) as { error: string | null; method: string | null; has_stl: number; owner_identity: string }[];
+    .all(since) as { error: string | null; method: string | null; has_stl: number; created_at: number; owner_identity: string }[];
 
-  const jobs = db.prepare(`SELECT j.status, j.error, p.owner_identity FROM jobs j
-    JOIN projects p ON p.id = j.project_id WHERE j.updated_at >= ?`).all(since) as { status: string; error: string | null; owner_identity: string }[];
-  const tasks = db.prepare(`SELECT t.status, t.error, t.result, p.owner_identity FROM build_tasks t
+  const jobs = db.prepare(`SELECT j.status, j.error, j.updated_at, p.owner_identity FROM jobs j
+    JOIN projects p ON p.id = j.project_id WHERE j.updated_at >= ?`).all(since) as { status: string; error: string | null; updated_at: number; owner_identity: string }[];
+  const tasks = db.prepare(`SELECT t.status, t.error, t.result, t.updated_at, p.owner_identity FROM build_tasks t
     JOIN projects p ON p.id = t.project_id WHERE t.updated_at >= ?`).all(since) as {
-      status: string; error: string | null; result: string | null; owner_identity: string;
+      status: string; error: string | null; result: string | null; updated_at: number; owner_identity: string;
     }[];
 
   const activeUsers = new Set<string>();
-  const errorCounts = new Map<string, number>();
+  const errorCounts = new Map<string, { count: number; last_at: number; example: string }>();
+  function recordError(error: string, at: number) {
+    const key = failureCategory(error);
+    const previous = errorCounts.get(key);
+    errorCounts.set(key, { count: (previous?.count ?? 0) + 1,
+      last_at: Math.max(previous?.last_at ?? 0, at),
+      example: previous && previous.last_at > at ? previous.example : error.slice(0, 2000) });
+  }
   const methodCounts = new Map<string, number>();
   let successCount = 0;
   let errorCount = 0;
@@ -559,8 +567,7 @@ export function summarizeActivity(windowMs: number): AdminActivitySummary {
     methodCounts.set(method, (methodCounts.get(method) ?? 0) + 1);
     if (g.error) {
       errorCount++;
-      const key = g.error.split("\n")[0].slice(0, 120);
-      errorCounts.set(key, (errorCounts.get(key) ?? 0) + 1);
+      recordError(g.error, g.created_at);
     } else if (g.has_stl) {
       successCount++;
     }
@@ -574,8 +581,7 @@ export function summarizeActivity(windowMs: number): AdminActivitySummary {
     if ("result" in entry && typeof entry.result === "string" && entry.result) {
       try { if (JSON.parse(entry.result).job?.status === "error") continue; } catch { /* legacy result */ }
     }
-    const key = entry.error.split("\n")[0].slice(0, 120);
-    errorCounts.set(key, (errorCounts.get(key) ?? 0) + 1);
+    recordError(entry.error, entry.updated_at);
   }
   const projects = db.prepare("SELECT DISTINCT owner_identity FROM projects WHERE updated_at >= ?").all(since) as { owner_identity: string }[];
   for (const project of projects) activeUsers.add(project.owner_identity);
@@ -587,9 +593,9 @@ export function summarizeActivity(windowMs: number): AdminActivitySummary {
     successCount,
     errorCount,
     topErrors: [...errorCounts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5)
-      .map(([message, count]) => ({ message, count })),
+      .sort((a, b) => b[1].count - a[1].count || b[1].last_at - a[1].last_at)
+      .slice(0, 10)
+      .map(([message, detail]) => ({ message, ...detail })),
     byMethod: [...methodCounts.entries()].map(([method, count]) => ({ method, count })),
     totalTasks: tasks.length,
     taskErrorCount: tasks.filter(t => t.status === "error").length,

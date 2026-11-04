@@ -37,7 +37,10 @@ def eligible(event):
     return (event.get('repository', {}).get('full_name', '').lower() == REPOSITORY.lower()
         and job.get('head_repository', {}).get('full_name', '').lower() == REPOSITORY.lower()
         and job.get('event') == 'push' and job.get('head_branch') == 'main'
-        and job.get('name') == 'CI' and job.get('conclusion') == 'success'
+        # GitHub reports run-name as name; use the workflow path, not its display label.
+        and isinstance(job.get('path'), str)
+        and re.fullmatch(r'\.github/workflows/ci\.yml(?:@[A-Za-z0-9_./-]+)?', job['path']) is not None
+        and job.get('conclusion') == 'success'
         and re.fullmatch('[0-9a-f]{40}', job.get('head_sha', '')) is not None)
 
 
@@ -145,12 +148,19 @@ def promote(sha, directory, receipt_file):
             deployment = COMPONENTS[component]
             patch = {'spec': {'template': {'metadata': {'annotations': {'stlhub.wehden.com/source-sha': sha}},
                 'spec': {'containers': [{'name': component, 'image': images[component]}]}}}}
+            if component == 'mesh':
+                patch['spec']['template']['spec']['containers'][0]['env'] = [
+                    {'name': 'TRELLIS_PROTOCOL', 'value': 'durable-v1'}]
             if component == 'app':
                 # CD patches images rather than applying k8s/app.yaml. Carry the
                 # admin configuration into the same drained rollout.
                 patch['spec']['template']['spec']['containers'][0]['env'] = [{
                     'name': 'ADMIN_IDENTITIES', 'valueFrom': {'secretKeyRef': {
-                        'name': 'stlhub-admin', 'key': 'identities', 'optional': True}}}]
+                        'name': 'stlhub-admin', 'key': 'identities', 'optional': True}}},
+                    {'name': 'LAMINARAUTH_DIRECTORY_URL', 'value':
+                     'http://laminarauth-stlhub-directory.laminarauth.svc:8083/v1/approved-users'},
+                    {'name': 'LAMINARAUTH_DIRECTORY_TOKEN', 'valueFrom': {'secretKeyRef': {
+                        'name': 'stlhub-approval-directory', 'key': 'token', 'optional': True}}}]
             promotion_started = True
             kubectl('patch', 'deployment', deployment, '--type=strategic', '-p', json.dumps(patch))
             kubectl('rollout', 'status', 'deployment/' + deployment, '--timeout=300s', timeout=320)

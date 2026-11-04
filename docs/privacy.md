@@ -1,6 +1,6 @@
 # Private STL models
 
-TASK-110 candidate, pending release approval. Each signed-in user sees and manages
+Each signed-in user sees and manages
 their own models, conversations, versions, reference images, downloads and activity.
 There is no shared gallery or ownership transfer action. Existing models are
 assigned to `karl@wehden.com`, as explicitly approved. New models belong to the

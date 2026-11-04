@@ -2,16 +2,7 @@ import type { MethodInfo } from "./types";
 import { isImageGenConfigured } from "./imagegen";
 import { isMeshServiceConfigured } from "./mesh";
 
-/**
- * The default image pipeline and the three explicit ways to build a version.
- *
- * Method is the primary choice because it decides everything downstream: what
- * you get (an editable script vs a fixed mesh), how long it takes (seconds vs
- * minutes), and whether a design model is even involved. Which model to use is a
- * detail within that.
- *
- * MethodInfo lives in ./types, so the client and this builder cannot drift.
- */
+/** Available build methods. Historical parametric versions remain readable. */
 
 export type { MethodInfo };
 
@@ -25,39 +16,10 @@ export function buildMethods(): MethodInfo[] {
 
   return [
     {
-      value: "auto",
-      label: "Generated image → 3D (default)",
-      tagline: "Generate a reference image, then reconstruct it in 3D",
-      output: "A generated reference image reconstructed as a mesh",
-      speed: "Minutes — queued on one shared GPU",
-      bestFor: "Start here: the primary mesh pipeline",
-      usesDesignModel: false,
-      usesImageModel: true,
-      needsUpload: false,
-      available: imageGen && mesh,
-      unavailableReason: imageUnavailable,
-      note: "Uses image-based generation. Select Parametric for an editable OpenSCAD design.",
-    },
-    {
-      value: "parametric",
-      label: "Parametric",
-      tagline: "A model writes OpenSCAD, the app compiles it",
-      output: "An STL plus the script that made it — editable, re-runnable",
-      speed: "Seconds to minutes",
-      bestFor: "Geometric parts: brackets, clips, spacers, enclosures, anything dimensioned",
-      usesDesignModel: true,
-      usesImageModel: false,
-      needsUpload: false,
-      available: true,
-      unavailableReason: null,
-      note: null,
-    },
-    {
       value: "generated-image",
-      label: "Generated image → 3D",
-      tagline: "An image model draws it, TRELLIS rebuilds it in 3D",
-      output: "A mesh STL. No script, so it cannot be re-edited parametrically",
-      speed: "Minutes — queued on one shared GPU",
+      label: "Generate an image",
+      tagline: "Describe your model. We generate an image and turn it into 3D.",
+      output: "A 3D model you can download as an STL",
       bestFor: "Organic, sculptural, lifelike, or freeform shapes",
       usesDesignModel: false,
       usesImageModel: true,
@@ -68,19 +30,16 @@ export function buildMethods(): MethodInfo[] {
     },
     {
       value: "uploaded-image",
-      label: "Your image → 3D",
-      tagline: "Attach a photo or sketch and rebuild it in 3D",
-      output: "A mesh STL; SCAD is available only through an explicit method switch",
-      speed: "Minutes — queued on one shared GPU",
+      label: "Upload an image",
+      tagline: "Start with a photo or sketch and turn it into a 3D model.",
+      output: "A 3D model you can download as an STL",
       bestFor: "Recreating something you can photograph, or working from a sketch",
       usesDesignModel: false,
       usesImageModel: false,
       needsUpload: true,
       available: mesh,
       unavailableReason: mesh ? null : "Needs the mesh service for reconstruction.",
-      note: mesh
-        ? "Uploads use mesh reconstruction by default. SCAD requires an explicit choice."
-        : "The mesh service is unavailable. An explicit parametric request is a separate alternative.",
+      note: null,
     },
   ];
 }

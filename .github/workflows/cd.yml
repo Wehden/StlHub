@@ -58,7 +58,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
           docker build --label "org.opencontainers.image.revision=$RELEASE_SHA" -t "stlhub-release:$COMPONENT" -f "$DOCKERFILE" "$CONTEXT"
           docker save "stlhub-release:$COMPONENT" -o image.tar
-      - uses: actions/upload-artifact@v7.0.1
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: release-${{ matrix.component }}
           path: image.tar
@@ -101,7 +101,7 @@ jobs:
         run: python3 scripts/cd/release.py deploy --sha "$RELEASE_SHA"
       - name: Save release receipt
         if: always()
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: release-receipt
           path: |

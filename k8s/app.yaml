@@ -80,6 +80,14 @@ spec:
                   name: stlhub-admin
                   key: identities
                   optional: true
+            - name: LAMINARAUTH_DIRECTORY_URL
+              value: http://laminarauth-stlhub-directory.laminarauth.svc:8083/v1/approved-users
+            - name: LAMINARAUTH_DIRECTORY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: stlhub-approval-directory
+                  key: token
+                  optional: true
             - name: RELEASE_CONTROL_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -91,7 +99,7 @@ spec:
             - name: OLLAMA_BASE_URL
               value: http://ollama-qwen-pool.ollama.svc:11434/v1
             - name: OLLAMA_MODEL
-              value: qwen3.5:9b-q4_K_M
+              value: gemma4:12b
             # Dedicated vision services: GPU first, CPU fallback.
             - name: VLM_MODEL
               value: qwen3.5:27b-q4_K_M

@@ -46,7 +46,7 @@ test('release token is required, exact, and cannot be replaced with user identit
 
 test('same saved-reference retry is idempotent even after the original retry finishes',async()=>{
   const owner='karl@wehden.com', p=q.createProject(owner,'retry','qwen','A cube');
-  const req=()=>new Request('http://local',{method:'POST',headers:{'X-Laminarauth-Identity':owner,'X-Laminarauth-Identity-Kind':'email','X-Laminarauth-Route':'stlhub-main'},body:JSON.stringify({method:'parametric'})});
+  const req=()=>new Request('http://local',{method:'POST',headers:{'X-Laminarauth-Identity':owner,'X-Laminarauth-Identity-Kind':'email','X-Laminarauth-Route':'stlhub-main'},body:JSON.stringify({method:'auto'})});
   const first=await (await queue.enqueueBuildRequest(req(),p.id,'generate','retry:original')).json(); stop();
   db.prepare("UPDATE build_tasks SET status='done', body='' WHERE id=?").run(first.task.id);
   const second=await (await queue.enqueueBuildRequest(req(),p.id,'generate','retry:original')).json(); stop();

@@ -1,6 +1,6 @@
 # Service surface
 fastapi>=0.115
-uvicorn[standard]>=0.32
+uvicorn[standard]>=0.54.0
 python-multipart>=0.0.9
 
 # TRELLIS is a Gradio app; the client handles its session/upload/queue protocol,
@@ -21,7 +21,7 @@ rtree>=1.4
 # imports networkx. Without it, splitting ANY mesh with open edges raises
 # ModuleNotFoundError — and open edges are precisely the TRELLIS case. Measured
 # 2026-09-17 against trimesh 5.0.0.
-networkx>=3.0
+networkx>=3.7
 # REQUIRED for GLB: trimesh imports PIL to handle the textures TRELLIS bakes in.
 # Without it every mend fails with ModuleNotFoundError and nothing is repaired —
 # observed on the live cluster 2026-09-18, 2063 bodies, 2063 failures.
@@ -36,4 +36,4 @@ manifold3d>=3.5.2
 # imported by the service — see that module's docstring and REQ-POL-001.
 # Floor is 0.18: repair() dropped its `verbose` kwarg there and exposes
 # points/faces. Verified against 0.18.1 on 2026-09-17.
-pymeshfix>=0.18
+pymeshfix>=0.18.1

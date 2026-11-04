@@ -12,7 +12,7 @@ SHA = 'a' * 40
 
 
 def event(**changes):
-    job = {'event': 'push', 'head_branch': 'main', 'name': 'CI', 'conclusion': 'success', 'head_sha': SHA, 'head_repository': {'full_name': r.REPOSITORY}}
+    job = {'event': 'push', 'head_branch': 'main', 'name': 'CI', 'path': '.github/workflows/ci.yml', 'conclusion': 'success', 'head_sha': SHA, 'head_repository': {'full_name': r.REPOSITORY}}
     job.update(changes)
     return {'repository': {'full_name': r.REPOSITORY}, 'workflow_run': job}
 
@@ -20,12 +20,24 @@ def event(**changes):
 class ReleaseTests(unittest.TestCase):
     def test_only_successful_main_push_from_this_repository_is_eligible(self):
         self.assertTrue(r.eligible(event()))
-        for change in [{'event':'pull_request'}, {'head_branch':'codex/live-baseline-20261009'}, {'conclusion':'failure'}, {'name':'Other'}, {'head_sha':'bad'}, {'head_repository':{'full_name':'fork/StlHub'}}]:
+        for change in [{'event':'pull_request'}, {'head_branch':'codex/live-baseline-20261009'}, {'conclusion':'failure'}, {'path':'.github/workflows/other.yml'}, {'head_sha':'bad'}, {'head_repository':{'full_name':'fork/StlHub'}}]:
             self.assertFalse(r.eligible(event(**change)))
         with patch.object(r, 'current', return_value=False):
             self.assertIsNone(r.gate(event()))
         with patch.object(r, 'current', return_value=True):
             self.assertEqual(r.gate(event()), SHA)
+
+    def test_dynamic_ci_run_name_remains_eligible_but_other_workflows_and_children_do_not(self):
+        # The live push run 39511888957 reported this display name in `name`.
+        for path in ['.github/workflows/ci.yml', '.github/workflows/ci.yml@main', '.github/workflows/ci.yml@refs/heads/main']:
+            payload = event(name='CI ' + SHA, path=path)
+            with patch.object(r, 'current', return_value=True):
+                self.assertEqual(r.gate(payload), SHA)
+        for path in ['.github/workflows/ci.yml@', '.github/workflows/ci.yml@main@other', '.github/workflows/ci.yml@main?bad', '.github/workflows/other.yml@main']:
+            self.assertFalse(r.eligible(event(path=path)))
+        self.assertFalse(r.eligible(event(name='CI ' + SHA, path='.github/workflows/other.yml')))
+        self.assertFalse(r.eligible(event(name='CI', path=None)))
+        self.assertFalse(r.eligible(event(name='ci-local-123-1-' + SHA, event='workflow_dispatch')))
 
     def fixture(self, root):
         for component in r.COMPONENTS:
@@ -82,7 +94,12 @@ class ReleaseTests(unittest.TestCase):
             container = json.loads(call[-1])['spec']['template']['spec']['containers'][0]
             if container['name'] == 'app':
                 self.assertEqual(container['env'], [{'name': 'ADMIN_IDENTITIES',
-                    'valueFrom': {'secretKeyRef': {'name': 'stlhub-admin', 'key': 'identities', 'optional': True}}}])
+                    'valueFrom': {'secretKeyRef': {'name': 'stlhub-admin', 'key': 'identities', 'optional': True}}},
+                    {'name': 'LAMINARAUTH_DIRECTORY_URL', 'value': 'http://laminarauth-stlhub-directory.laminarauth.svc:8083/v1/approved-users'},
+                    {'name': 'LAMINARAUTH_DIRECTORY_TOKEN', 'valueFrom': {'secretKeyRef': {
+                        'name': 'stlhub-approval-directory', 'key': 'token', 'optional': True}}}])
+            elif container['name'] == 'mesh':
+                self.assertEqual(container['env'], [{'name': 'TRELLIS_PROTOCOL', 'value': 'durable-v1'}])
             else:
                 self.assertNotIn('env', container)
 

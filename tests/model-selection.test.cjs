@@ -203,26 +203,18 @@ test('create/PATCH/GET APIs preserve selection and expose sanitized compatible o
   assert.equal(bad.status, 400);
 });
 
-test('chat, parametric generation and image routes persist exact attribution on run/message/version', async () => {
-  for (const name of ['chat', 'generate', 'image']) {
-    const project = queries.createProject('karl@wehden.com', name, 'auto', 'cube');
-    const route = { POST: require(`../.test-build/lib/${name}Task`)[`execute${name[0].toUpperCase()}${name.slice(1)}`] };
-    let body;
-    if (name === 'image') {
-      body = new FormData(); body.set('image', new File(['mock'], 'cube.png', { type: 'image/png' })); body.set('mode', 'openscad');
-    } else body = JSON.stringify({ message: 'cube', method: 'parametric' });
-    const response = await route.POST(authenticatedRequest('http://local', { method: 'POST', body }), { params: Promise.resolve({ id: project.id }) });
-    const data = await response.json();
-    assert.equal(response.status, 200, JSON.stringify(data));
-    assert.equal(data.modelUsed, 'preferred/vision');
-    assert.equal(JSON.parse(data.assistantMessage.model_attribution).policyId, policy.id);
-    assert.equal(JSON.parse(data.generation.model_attribution).modelId, 'preferred/vision');
-    if (name === 'image') assert.equal(data.modelSawImage, true);
-    const before = data.generation.model_attribution;
-    queries.setProjectModel(project.id, 'openrouter:backup/vision');
-    assert.equal(queries.getGeneration(data.generation.id).model_attribution, before);
-    assert.equal(db.prepare('SELECT status FROM design_runs WHERE project_id = ?').get(project.id).status, 'completed');
-  }
+test('chat retains model attribution but cannot publish returned SCAD', async () => {
+  const project = queries.createProject('karl@wehden.com','chat','auto','cube');
+  const response = await require('../.test-build/lib/chatTask').executeChat(
+    authenticatedRequest('http://local',{method:'POST',body:JSON.stringify({message:'cube'})}),
+    {params:Promise.resolve({id:project.id})});
+  const data = await response.json();
+  assert.equal(response.status,200);
+  assert.equal(data.modelUsed,'preferred/vision');
+  assert.equal(JSON.parse(data.assistantMessage.model_attribution).policyId,policy.id);
+  assert.equal(data.generation,null);
+  assert.equal(queries.getLatestGeneration(project.id),undefined);
+  assert.equal(db.prepare('SELECT status FROM design_runs WHERE project_id = ?').get(project.id).status,'completed');
 });
 
 test('text-only answers retain attribution even without a generated version', async () => {
@@ -265,7 +257,7 @@ test('selector visibly explains Auto and preserves an unavailable stored exact c
   const models = [{ value: 'auto', label: 'Select best available', available: true, unavailableReason: null,
     description: 'preferred/vision — configured preference, not a benchmark ranking.' }];
   const html = renderToStaticMarkup(React.createElement(ModelSelector, { models, value: 'auto', onChange: () => {} }));
-  assert.match(html, /aria-label="Chat \/ parametric model"/);
+  assert.match(html, /aria-label="Chat model"/);
   assert.match(html, /Select best available/);
   assert.match(html, /preferred\/vision/);
   assert.match(html, /not a benchmark ranking/);

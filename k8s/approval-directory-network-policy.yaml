@@ -1,0 +1,25 @@
+# Read-only application-scoped roster; does not permit the auth management port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: stlhub-approval-directory
+  namespace: stlhub
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: stlhub
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: DoesNotExist
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: laminarauth
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: laminarauth-console
+      ports:
+        - protocol: TCP
+          port: 8083

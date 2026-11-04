@@ -8,6 +8,8 @@ import { SCAD_DIR, scadPath, stlPath, thumbnailPath } from "./storage";
 
 const execFileAsync = promisify(execFile);
 const TIMEOUT_MS = Number(process.env.OPENSCAD_TIMEOUT_MS ?? 30_000);
+// Solid boolean compilation can take longer than a gallery preview.
+const STL_TIMEOUT_MS = Number(process.env.OPENSCAD_STL_TIMEOUT_MS ?? process.env.OPENSCAD_TIMEOUT_MS ?? 120_000);
 const OPENSCAD_BIN = process.env.OPENSCAD_BIN ?? "openscad";
 
 export type RenderResult = {
@@ -26,11 +28,14 @@ const THUMBNAIL_ARGS = [
 async function runOpenscad(args: string[], timeout = TIMEOUT_MS) {
   try {
     const result = await execFileAsync(/*turbopackIgnore: true*/ OPENSCAD_BIN, args, {
-      timeout, encoding: "utf8", maxBuffer: 2 * 1024 * 1024,
+      timeout, killSignal: "SIGKILL", encoding: "utf8", maxBuffer: 2 * 1024 * 1024,
     });
     return { ...result, error: null, status: 0 };
   } catch (err) {
-    const error = err as Error & { stderr?: string };
+    const error = err as Error & { stderr?: string; killed?: boolean; signal?: string; code?: string | number };
+    if (error.killed && error.signal === "SIGKILL" && error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+      return { stdout: "", stderr: "", error: new Error(`OpenSCAD exceeded its ${timeout / 1000}-second render budget. Simplify the geometry or reduce curve resolution before retrying.`), status: 1 };
+    }
     return { stdout: "", stderr: error.stderr ?? "", error, status: 1 };
   }
 }
@@ -46,9 +51,10 @@ export async function renderScad(generationId: string, scadCode: string): Promis
   const scadFile = scadPath(generationId);
   fs.writeFileSync(scadFile, scadCode, "utf8");
 
-  const stlResult = await runOpenscad(["-o", stlPath(generationId), scadFile]);
+  const stlResult = await runOpenscad(["-o", stlPath(generationId), scadFile], STL_TIMEOUT_MS);
 
   if (stlResult.error || stlResult.status !== 0) {
+    fs.rmSync(stlPath(generationId), { force: true });
     return {
       stlOk: false,
       thumbnailOk: false,

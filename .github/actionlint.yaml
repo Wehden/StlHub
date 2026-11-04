@@ -3,4 +3,5 @@
 self-hosted-runner:
   labels:
     - stlhub-local
+    - stlhub-ci-local
     - standpunkt

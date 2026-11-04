@@ -6,7 +6,8 @@ the card and risk reading each other's state. One worker thread, one job at a
 time, is the correct concurrency here — not a limitation to be tuned away.
 
 Accepted jobs and artifacts are journaled on /work. An interrupted remote
-session is held for operator reconciliation; it is never silently resubmitted.
+legacy session is held for operator reconciliation. Durable executions reconnect
+by ID and retry once only after an explicit stopped receipt.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import trellis
+from . import trellis, durable_trellis
 from .condition import condition
 
 log = logging.getLogger("stlhub.mesh.jobs")
@@ -55,6 +56,7 @@ class Job:
     # None preserves the conservative hold for journals from older versions.
     remote_started: bool | None = None
     abandoned: bool = False
+    provider_state: dict | None = None
 
     @property
     def dir(self) -> Path:
@@ -141,6 +143,10 @@ def recover() -> None:
                 raise ValueError("Invalid job state: " + str(journal))
             if not job.image_path.is_file():
                 raise ValueError("Missing accepted job input: " + str(journal))
+            if job.status == "running" and job.provider_state is not None:
+                job.status = "queued"
+                job.stage = "Reconnecting to the previous GPU execution"
+                _persist(job)
             if job.status == "running":
                 job.status = "error"
                 job.stage = "interrupted" if job.remote_started is not False and not job.remote_finished else "failed"
@@ -265,6 +271,7 @@ def submit(
         decimation_target=decimation_target,
         target_max_mm=target_max_mm,
         allow_voxel_remesh=allow_voxel_remesh,
+        provider_state=durable_trellis.initial_state(job_id, trellis.TRELLIS_URL) if durable_trellis.enabled() else None,
     )
     with _lock:
         _persist(job)
@@ -342,16 +349,29 @@ def _process(job: Job) -> None:
         _persist(job)
 
     glb = job.dir / "reconstruction.glb"
-    trellis.reconstruct(
-        job.image_path,
-        glb,
-        seed=job.seed,
-        resolution=job.resolution,
-        ss_sampling_steps=job.ss_sampling_steps,
-        decimation_target=job.decimation_target,
-        progress=progress,
-        session_starting=session_starting,
-    )
+    if job.provider_state is not None:
+        session_starting()
+        try:
+            durable_trellis.reconstruct(
+                job.image_path, glb, job.provider_state, checkpoint=lambda: _persist(job),
+                progress=progress, retry_allowed=lambda: not job.abandoned, seed=job.seed, resolution=job.resolution,
+                ss_sampling_steps=job.ss_sampling_steps, decimation_target=job.decimation_target,
+            )
+        except durable_trellis.StoppedExecutionError:
+            job.remote_finished = True
+            _persist(job)
+            raise
+    else:
+        trellis.reconstruct(
+            job.image_path,
+            glb,
+            seed=job.seed,
+            resolution=job.resolution,
+            ss_sampling_steps=job.ss_sampling_steps,
+            decimation_target=job.decimation_target,
+            progress=progress,
+            session_starting=session_starting,
+        )
 
     job.remote_finished = True
     progress("conditioning mesh", 0.8)
