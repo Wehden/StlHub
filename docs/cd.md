@@ -259,3 +259,13 @@ STL compilation defaults to a 120-second budget; previews retain 30 seconds.
 `OPENSCAD_TIMEOUT_MS` remains the fallback for both. Timeout failures remove any
 partial STL and report the applicable budget. Increasing these values does not
 fix invalid geometry or establish printability.
+
+## Installed mesh package audit
+
+Before publishing a release, the hosted mesh-image build exports its installed
+Python package inventory, including pip, and audits those exact versions with
+pip-audit. The audit disables dependency resolution and package installation;
+missing inventory, scanner failures, or reported vulnerabilities block image
+publication. The `mesh-package-audit` artifact retains the inventory and report.
+This checks Python packages, not operating-system packages or model quality.
+The image upgrades its base installer to pip 26.3 before installing requirements.
