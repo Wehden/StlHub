@@ -26,7 +26,7 @@ def audit(inventory: Path, report: Path) -> int:
         pinned.write_text('\n'.join(sorted(requirements)) + '\n')
         # No dependency resolution or package installation: audit exactly what
         # the built image ships, including pip and transitive dependencies.
-        return subprocess.run([sys.executable, '-m', 'pip_audit', '--no-deps',
+        return subprocess.run([sys.executable, '-m', 'pip_audit', '--strict', '--no-deps',
                                '--disable-pip', '-r', str(pinned), '-f', 'json',
                                '-o', str(report.resolve())], check=False).returncode
 

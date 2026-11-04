@@ -16,6 +16,7 @@ class ImageAuditTests(unittest.TestCase):
             inventory = Path(directory) / 'packages.json'
             inventory.write_text(json.dumps([{'name': 'pip', 'version': '26.3'}, {'name': 'uvicorn', 'version': '0.54.0'}]))
             def scan(command, **kwargs):
+                self.assertIn('--strict', command)
                 self.assertIn('--disable-pip', command)
                 self.assertIn('--no-deps', command)
                 self.assertEqual(Path(command[command.index('-r') + 1]).read_text(), 'pip==26.3\nuvicorn==0.54.0\n')
