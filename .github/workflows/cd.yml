@@ -58,6 +58,22 @@ jobs:
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
           docker build --label "org.opencontainers.image.revision=$RELEASE_SHA" -t "stlhub-release:$COMPONENT" -f "$DOCKERFILE" "$CONTEXT"
           docker save "stlhub-release:$COMPONENT" -o image.tar
+      - name: Audit installed mesh image packages
+        if: matrix.component == 'mesh'
+        run: |
+          docker run --rm --entrypoint python stlhub-release:mesh -m pip list --format=json > mesh-packages.json
+          python3 -m venv /tmp/stlhub-image-audit
+          /tmp/stlhub-image-audit/bin/python -m pip install --upgrade pip==26.3 pip-audit
+          /tmp/stlhub-image-audit/bin/python scripts/cd/audit_python_inventory.py mesh-packages.json mesh-audit.json
+      - name: Preserve mesh package audit
+        if: always() && matrix.component == 'mesh'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: mesh-package-audit
+          path: |
+            mesh-packages.json
+            mesh-audit.json
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: release-${{ matrix.component }}
