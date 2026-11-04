@@ -26,6 +26,7 @@ export default function EngineeringReview({ projectId, generation, busy, onQueue
       <h3 className="font-medium text-neutral-200">Engineering review · Gemini 4 Argon</h3>
       <button onClick={review} disabled={busy || sending} className="rounded border border-border px-3 py-2 text-accent disabled:opacity-40">{sending ? "Queuing…" : report ? "Review again" : "Review this version"}</button>
     </div>
+    <p className="break-all text-neutral-400">Selected version: {generation.id}</p>
     <p className="text-neutral-400">Optional paid AI review of this version’s STL views and dimensions against your brief. Leaves the model unchanged. Does not simulate physics or certify printability or function.</p>
     {error && <p role="alert" className="text-red-400">{error}</p>}
     {report && <details open>

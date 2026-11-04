@@ -52,9 +52,9 @@ export the intended STL. No improved completion rate is claimed yet.
 ## Documentation and release evidence
 
 The user guide is [getting-started.md](getting-started.md); the in-app guide is
-`https://stl.wehden.com/getting-started`, under approved sign-in. One stale label
-in `GuidedStart.tsx` still says “Your image → 3D”; align it with **Upload an image**
-when implementing the increment.
+`https://stl.wehden.com/getting-started`, under approved sign-in. The guided-start uploaded-image label now matches **Upload an image** in the
+implementation candidate. Guided inspection is not claimed as deployed until its
+implementation is merged and accepted through CD.
 
 Historical acceptance reports retain their original test boundaries. The old
 isolated release test does not prove production login or current live health.

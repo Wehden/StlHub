@@ -283,6 +283,17 @@ jobs:
         env:
           STORAGE_ROOT: /tmp/stlhub-lifecycle-build
         run: npm run build
+      - name: Guided inspection browser regressions
+        run: |
+          npx playwright install --only-shell chromium
+          npm run test:browser
+      - name: Preserve browser failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: guided-inspection-${{ github.run_id }}
+          path: test-results
+          if-no-files-found: ignore
       - name: Exercise HTTP workflow across service replacement
         run: /tmp/stlhub-lifecycle/bin/python scripts/diagnostics/workflow_lifecycle.py /tmp/stlhub-lifecycle-receipt
       - name: Preserve acceptance evidence
