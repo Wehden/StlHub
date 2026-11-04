@@ -16,7 +16,7 @@ export async function collectTerminalMeshJobs(): Promise<void> {
         if (remote.status === "done") {
           const job = getJob(row.id);
           if (job) {
-            const { completeRemoteJob } = await import("./trellisJob.js");
+            const { completeRemoteJob } = await import("./trellisJob.ts");
             try {
               await completeRemoteJob(job, remote);
             } catch (error) {
