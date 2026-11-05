@@ -25,7 +25,7 @@ networkx>=3.7
 # REQUIRED for GLB: trimesh imports PIL to handle the textures TRELLIS bakes in.
 # Without it every mend fails with ModuleNotFoundError and nothing is repaired —
 # observed on the live cluster 2026-09-18, 2063 bodies, 2063 failures.
-Pillow>=10.0
+Pillow>=13.0.0
 # Marching cubes for the voxel-remesh rung, via trimesh. BSD-3, so it links in
 # process — no GPL boundary needed. Without it that rung reports "failed" and a
 # fragmented reconstruction stays open.
