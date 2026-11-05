@@ -11,7 +11,7 @@ gradio-client>=1.5
 # handling of the winding flip from a negative-determinant transform is
 # undocumented and was measured, not assumed. Re-measure before moving it.
 trimesh==5.0.0
-numpy>=2.0
+numpy>=2.5.4
 # trimesh's split/fix_normals/repair paths need scipy's connected components;
 # its absence silently disables them.
 scipy>=1.11
