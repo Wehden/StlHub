@@ -5,7 +5,7 @@ python-multipart>=0.0.9
 
 # TRELLIS is a Gradio app; the client handles its session/upload/queue protocol,
 # which is far more fragile to hand-roll than it looks.
-gradio-client>=1.5
+gradio-client>=2.7.2
 
 # Mesh stack. The trimesh pin is EXACT and inherited from CFDPlayground: its
 # handling of the winding flip from a negative-determinant transform is
