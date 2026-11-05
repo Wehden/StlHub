@@ -11,6 +11,7 @@ import Link from "next/link";
 import { ModelSelector, ModelProvenance } from "@/components/ModelSelector";
 import { MessageContent } from "@/components/MessageContent";
 import EngineeringReview from "@/components/EngineeringReview";
+import GuidedInspection from "@/components/GuidedInspection";
 import { MeshTools, MeshReport as OperationReportView } from "@/components/MeshTools";
 import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
 import { ModelViewer } from "@/components/ModelViewer";
@@ -65,6 +66,7 @@ function ProjectWorkspace({ id }: { id: string }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [generations, setGenerations] = useState<Generation[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [guided, setGuided] = useState(false);
   const [meshPreview, setMeshPreview] = useState<MeshPreview | null>(null);
   const [input, setInput] = useState("");
   const [tasks, setTasks] = useState<BuildTask[]>([]);
@@ -570,6 +572,10 @@ function ProjectWorkspace({ id }: { id: string }) {
           </span>
         )}
 
+        <div role="group" aria-label="Project view" className="flex flex-wrap gap-2">
+          <button aria-pressed={!guided} onClick={() => setGuided(false)} className="rounded border border-border px-3 py-2 text-xs aria-pressed:border-accent aria-pressed:text-accent">Expert</button>
+          <button aria-pressed={guided} onClick={() => setGuided(true)} className="rounded border border-border px-3 py-2 text-xs aria-pressed:border-accent aria-pressed:text-accent">Guided inspection</button>
+        </div>
         <div className="ml-auto flex items-center gap-2">
           {confirmDelete ? (
             <>
@@ -659,11 +665,9 @@ function ProjectWorkspace({ id }: { id: string }) {
 
           <div className="flex items-center justify-between border-t border-border px-4 py-3">
             <span className="text-xs text-neutral-500">
-              {lastGeneration?.error
-                ? "Last generation failed to compile"
-                : latestGeneration
-                  ? `Version ${generations.indexOf(latestGeneration) + 1}`
-                  : "No successful render yet"}
+              {latestGeneration
+                ? `Version ${generations.indexOf(latestGeneration) + 1} · ${latestGeneration.id.slice(0, 8)}`
+                : lastGeneration?.error ? "Last generation failed to compile" : "No successful render yet"}
             </span>
             <div className="flex gap-3">
               <button
@@ -673,7 +677,7 @@ function ProjectWorkspace({ id }: { id: string }) {
               >
                 {showCode ? "Hide code" : "View code"}
               </button>
-              {latestGeneration && (
+              {latestGeneration?.has_stl && (
                 <a
                   href={`/api/files/${latestGeneration.id}/stl?private=1`}
                   className="text-xs font-medium text-accent hover:underline"
@@ -699,9 +703,11 @@ function ProjectWorkspace({ id }: { id: string }) {
               This surface was rebuilt on a voxel grid. Fine detail may have been lost and gaps bridged, even though the result is watertight.
             </p>
           )}
-          <MeshTools projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} onSaved={async (generationId) => { await load(); setPinnedGenerationId(generationId); }} />
+          <GuidedInspection active={guided} project={project} generation={latestGeneration} version={latestGeneration ? generations.indexOf(latestGeneration) + 1 : 0} sourceReport={sourceReport} preview={meshPreview}>
+          <MeshTools alternateView={guided ? "Expert" : "Guided inspection"} onToggleView={() => setGuided(value => !value)} onSelectSource={setPinnedGenerationId} projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} onSaved={async (generationId) => { await load(); setPinnedGenerationId(generationId); }} />
           <EngineeringReview projectId={id} generation={latestGeneration} busy={busy} onQueued={task => setTasks(previous => [task, ...previous.filter(t => t.id !== task.id)])} />
           {latestGeneration?.operation_report && <div className="border-t border-border p-4"><OperationReportView report={JSON.parse(latestGeneration.operation_report) as OperationReport}/></div>}
+          </GuidedInspection>
           {/* The SELECTED version's source, like the viewer and the download
               beside it — not the newest generation's, which may be a mesh with
               no source at all while an older scripted version is on screen. */}

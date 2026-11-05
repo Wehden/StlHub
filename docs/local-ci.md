@@ -201,3 +201,17 @@ It also adapts `defaults()` recursively. The Docker dependency stage copies this
 local package before `npm ci`. Keep its upstream alias current and run the adapter
 tests plus the full lint run when changing it. Do not suppress the advisory or
 force a modern object export into a caller expecting a function.
+
+
+## Guided inspection browser checks
+
+After `npm ci` and `npm run build`, install the headless Chromium shell with
+`npx playwright install --only-shell chromium`, then run `npm run test:browser`.
+The suite starts its own app on loopback port 3317 with an isolated storage root.
+Project and mesh responses are deterministic browser fixtures; external providers
+are not called. These checks cover session state, version targeting, late preview
+responses, material-change acknowledgement, save/discard, service errors, downloads,
+and a narrow-screen keyboard path. They do not qualify real geometry repair.
+The lifecycle CI job runs these checks alongside the existing HTTP/service
+replacement acceptance and preserves browser traces on failure. Real mesh behavior
+and production acceptance still need their existing tests and release evidence.

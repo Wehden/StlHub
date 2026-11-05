@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { previewSaveBlocked } from "@/lib/guidedInspection";
 import { ModelViewer } from "./ModelViewer";
 import type { Generation } from "@/lib/types";
 import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
@@ -40,17 +41,29 @@ export function MeshTools({
   preview,
   onPreview,
   onSaved,
+  onSelectSource,
+  alternateView,
+  onToggleView,
 }: {
   projectId: string;
   generation: Generation | null;
   preview: MeshPreview | null;
   onPreview: (preview: MeshPreview | null) => void;
+  alternateView?: string;
+  onToggleView?: () => void;
+  onSelectSource?: (generationId: string) => void;
   onSaved: (generationId: string) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (preview) dialog.current?.showModal();
   }, [preview]);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const blocked = preview ? previewSaveBlocked(preview.parent, generation?.id ?? null, preview.created, now) : null;
   const [axis, setAxis] = useState("x");
   const [degrees, setDegrees] = useState(90);
   const [strength, setStrength] = useState("medium");
@@ -59,6 +72,7 @@ export function MeshTools({
   const [error, setError] = useState("");
   const [acceptedId, setAcceptedId] = useState<string | null>(null);
   async function request(body: object) {
+    if ("previewId" in body && preview && previewSaveBlocked(preview.parent, generation?.id ?? null, preview.created, Date.now())) return;
     setBusy(true);
     setError("");
     try {
@@ -88,7 +102,7 @@ export function MeshTools({
       <p className="text-sm font-medium">Mesh tools</p>
       <p className="text-xs text-neutral-400">
         Preview an operation on the selected version, then save a separate
-        version. Its source stays unchanged.
+        version. Its source stays unchanged. Source: {generation.id}.
       </p>
       {Boolean(generation.raw_available) && (
         <label className="flex gap-2 text-xs">
@@ -177,6 +191,9 @@ export function MeshTools({
             preview · source version {preview.parent.slice(0, 8)}
             {preview.original ? " · original TRELLIS surface" : ""}
           </p>
+          {onToggleView && <button className="rounded border border-border px-3 py-2 text-xs" onClick={onToggleView}>Switch to {alternateView}</button>}
+          {blocked && <p role="alert" className="text-amber-300">{blocked}</p>}
+          {preview.parent !== generation.id && onSelectSource && <button className="rounded border border-accent px-3 py-2 text-sm" onClick={() => onSelectSource(preview.parent)}>Return to source version</button>}
           <div className="grid gap-2 md:grid-cols-2">
             <div>
               <p className="mb-1 text-xs">Before</p>
@@ -217,6 +234,7 @@ export function MeshTools({
             <button
               disabled={
                 busy ||
+                Boolean(blocked) ||
                 !preview.report.can_save ||
                 (preview.report.material_change && acceptedId !== preview.id)
               }

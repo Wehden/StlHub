@@ -1,7 +1,8 @@
 # In-project guided inspection: next increment
 
-Status: scoped proposal for implementation, 2026-11-03. No runtime changes are
-included in this documentation update. Baseline: main `9b32394`.
+Status: implementation candidate, 2026-11-04, based on main `7b13a5b`.
+Runtime code and automated regression coverage are included in the implementation
+PR. Production acceptance and the first-time-user walkthrough remain release work.
 
 ## Outcome and boundary
 

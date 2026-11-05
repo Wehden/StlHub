@@ -58,3 +58,6 @@ mesh/.venv-ci/
 /.ci/
 
 /.test-build/
+
+/test-results/
+/playwright-report/
