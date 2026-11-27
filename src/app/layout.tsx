@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import Link from "next/link";
 import AdminNavLink from "@/components/AdminNavLink";
+import LogoutButton from "@/components/LogoutButton";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -35,12 +36,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <Link href="/getting-started" className="text-sm text-neutral-300 hover:text-accent">Getting started</Link>
             <Link href="/app" className="text-sm text-neutral-300 hover:text-accent">Expert workspace</Link>
             <AdminNavLink />
-            <a
-              href="/cdn-cgi/access/logout"
-              className="rounded border border-border px-3 py-1.5 text-sm text-neutral-300 hover:border-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-            >
-              Log out
-            </a>
+            <LogoutButton />
             </div>
           </nav>
         </header>
