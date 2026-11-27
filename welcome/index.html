@@ -22,6 +22,7 @@
     a:hover { border-color: #ddd2ff; background: #26222f; }
     a.primary:hover { background: #d0c3ff; }
     a:focus-visible { outline: 3px solid #e4dcff; outline-offset: 5px; }
+    [hidden] { display: none; }
     .note { margin-top: 20px; color: #9998a6; font-size: 13px; line-height: 1.6; }
     .object { aspect-ratio: 1; display: grid; place-items: center; border: 1px solid #303039; border-radius: 28px; background: radial-gradient(ellipse at 55% 35%, #302842, #19191f 68%); }
     svg { width: 90%; height: auto; }
@@ -38,9 +39,9 @@
       <p class="intro">Describe a part or start with an image. Build a 3D model, refine it in conversation, and download an STL ready for your slicer.</p>
       <nav class="actions" aria-label="Get started">
         <a class="primary" href="/app">Sign in with Google</a>
-        <a href="/onboarding">Request access</a>
+        <a href="/onboarding" data-enrollment hidden>Request access</a>
       </nav>
-      <p class="note">New here? Request access with your Google account.<br>An operator will review your request.</p>
+      <p class="note" data-enrollment hidden>New here? Request access with your Google account.<br>An operator will review your request.</p>
     </section>
     <div class="object" aria-hidden="true">
       <svg viewBox="0 0 400 400" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -58,14 +59,29 @@
     </div>
   </main>
   <script>
-    (async () => {
+    async function showRequestAccess() {
+      try {
+        const enrollment = await fetch('/onboarding', {
+          method: 'HEAD', credentials: 'omit', redirect: 'manual', cache: 'no-store'
+        });
+        if (enrollment.status === 200 && !enrollment.redirected &&
+            enrollment.headers.get('X-LaminarAuth-Enrollment') === 'available') {
+          for (const element of document.querySelectorAll('[data-enrollment]')) element.hidden = false;
+        }
+      } catch {}
+    }
+
+    async function openWorkspace() {
+      if (new URLSearchParams(window.location.search).get('signed_out') === '1') return;
       try {
         const session = await fetch('/api/auth/session', {
           credentials: 'same-origin', redirect: 'manual', cache: 'no-store'
         });
         if (session.status === 204) window.location.replace('/app');
       } catch {}
-    })();
+    }
+
+    Promise.all([showRequestAccess(), openWorkspace()]);
   </script>
 </body>
 </html>

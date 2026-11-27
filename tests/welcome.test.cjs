@@ -31,6 +31,9 @@ test('welcome is self-contained with fixed sign-in and request-access destinatio
   assert.deepEqual([...response.body.matchAll(/<a\b[^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/g)].map(m => [m[1], m[2]]), [
     ['/app', 'Sign in with Google'], ['/onboarding', 'Request access'],
   ]);
+  assert.match(response.body, /<a href="\/onboarding" data-enrollment hidden>/);
+  assert.match(response.body, /<p class="note" data-enrollment hidden>/);
+  assert.match(response.body, /\[hidden\]\s*{\s*display:\s*none;/);
   assert.doesNotMatch(response.body, /<link|<form|\bsrc=|\bon\w+=|http-equiv=/i);
   const scripts = [...response.body.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   assert.equal(scripts.length, 1);
@@ -41,18 +44,20 @@ test('welcome is self-contained with fixed sign-in and request-access destinatio
   assert.equal(response.headers['set-cookie'], undefined);
 });
 
-test('the protected session probe enters the workspace only for an authorized204', async () => {
+test('the protected session probe enters the workspace only for an authorized 204', async () => {
   const { body } = await request();
   const script = body.match(/<script>([\s\S]*?)<\/script>/)[1];
   for (const status of [204, 200, 301, 302, 307, 401, 403, 404, 500, 0, 'network-error']) {
     const calls = [], destinations = [];
     await vm.runInNewContext(script, {
       fetch: async (url, options) => {
+        if (url === '/onboarding') return { status: 403 };
         calls.push({ url, options });
         if (status === 'network-error') throw new Error('Offline');
         return { status, type: status === 0 ? 'opaqueredirect' : 'basic' };
       },
-      window: { location: { replace: url => destinations.push(url) } },
+      URLSearchParams,
+      window: { location: { search: '', replace: url => destinations.push(url) } },
     });
     assert.equal(calls.length, 1);
     assert.equal(calls[0].url, '/api/auth/session');
@@ -61,6 +66,46 @@ test('the protected session probe enters the workspace only for an authorized204
     assert.equal(calls[0].options.cache, 'no-store');
     assert.equal(calls[0].options.method, undefined);
     assert.deepEqual(destinations, status === 204 ? ['/app'] : [], String(status));
+  }
+});
+
+test('signed-out landing suppresses the workspace redirect and shows only confirmed request access', async () => {
+  const { body } = await request();
+  const script = body.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const cases = [
+    { status: 200, marker: 'available', expected: true },
+    { status: 200, marker: 'available', redirected: true },
+    { status: 200, marker: null },
+    { status: 200, marker: 'disabled' },
+    ...[0, 302, 403, 404, 503, 'network-error'].map(status => ({ status, marker: 'available' })),
+  ];
+  for (const { status, marker, redirected, expected } of cases) {
+    const elements = [{ hidden: true }, { hidden: true }];
+    const calls = [];
+    await vm.runInNewContext(script, {
+      fetch: async (url, options) => {
+        calls.push(url);
+        assert.equal(options.method, 'HEAD');
+        assert.equal(options.credentials, 'omit');
+        assert.equal(options.redirect, 'manual');
+        assert.equal(options.cache, 'no-store');
+        if (status === 'network-error') throw new Error('Offline');
+        return { status, redirected, headers: { get(name) {
+          assert.equal(name, 'X-LaminarAuth-Enrollment');
+          return marker;
+        } } };
+      },
+      document: { querySelectorAll(selector) {
+        assert.equal(selector, '[data-enrollment]');
+        return elements;
+      } },
+      URLSearchParams,
+      window: { location: { search: '?signed_out=1', replace() {
+        assert.fail('signed-out landing tried to enter the workspace');
+      } } },
+    });
+    assert.deepEqual(calls, ['/onboarding']);
+    assert.deepEqual(elements.map(element => element.hidden), [!expected, !expected]);
   }
 });
 
