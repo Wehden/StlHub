@@ -13,7 +13,8 @@
     "src/lib/**/*.ts",
     "src/app/api/**/*.ts",
     "src/components/ModelSelector.tsx",
-    "src/components/AdminNavLink.tsx"
+    "src/components/AdminNavLink.tsx",
+    "src/components/EngineeringReview.tsx"
   ],
   "exclude": [
     "node_modules"

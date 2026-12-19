@@ -1,7 +1,7 @@
 # Optional engineering review
 
 After generating a printable version, select **Review this version** beside repair
-and smoothing. This queues a paid, read-only Gemini 4 Argon review through the
+and smoothing. This queues a paid, read-only Gemini 4 Carbon review through the
 existing OpenRouter account. It does not generate or edit geometry, choose a build
 method, or run a physical simulation.
 
@@ -40,9 +40,9 @@ bounded by the model's advertised limit, independently of design output settings
 ## Provider policy
 
 Requires the existing `STL_HUB_KEY` or `OPENROUTER_API_KEY`. Uses only
-`google/gemini-4-argon`; no fallback model or batch adapter is selected. The account
+`google/gemini-4-carbon`; no fallback model or batch adapter is selected. The account
 catalogue must advertise vision and structured response support. Dedicated caps
-are $2 per million input tokens, $10 per million output tokens, $0.000002 per input
+are $4 per million input tokens, $20 per million output tokens, $0.000004 per input
 image, and $0 per request. These caps are also sent to OpenRouter provider routing.
 If prices rise above those caps, reviews fail with an actionable message until the
 review policy is deliberately updated. Generation's price policy is unchanged.
@@ -65,3 +65,17 @@ Argon identified the lack of a visible entrance, closing door and trigger, and
 flagged the scale. It left topology and hidden mechanisms unverified. The call
 used four images, 5,014 input tokens and 709 output tokens. The source hash remained
 unchanged. The report and controls were also inspected in the isolated preview.
+
+
+## Model refresh
+
+The review now selects Gemini 4 Carbon through the existing OpenRouter route.
+The provider catalogue advertises image input and JSON-schema response support:
+[Carbon API](https://openrouter.ai/google/gemini-4-carbon?view=api).
+Nitrogen is not listed in the checked catalogue. Robotics-specific APIs would
+require a separate integration and task evaluation; this change updates the
+existing rendered-STL review. Review quality on STL Hub models still needs a
+comparison; provider benchmarks alone do not establish an improvement here.
+Saved reviews retain their original model identifier, including older Argon
+reports. The UI shows that identifier beside the saved review date. The reference
+image generator and its pricing policy are unchanged.

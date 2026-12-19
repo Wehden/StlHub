@@ -9,6 +9,7 @@ import { requestIdentity, authenticationRequired, privateJson } from "./identity
 import { stlPath } from "./storage";
 import { getModelCatalogue, withinBudget } from "./modelCatalogue";
 import { callOpenRouter } from "./openrouter";
+import { REVIEW_MODEL_LABEL } from "./reviewModel";
 import { measureStl, parseReview, REVIEW_FORMAT, REVIEW_MODEL, REVIEW_PRICE_CAPS, type EngineeringReview } from "./engineeringReview";
 import type { ContentPart } from "./designPrompt";
 
@@ -37,7 +38,7 @@ export async function executeReview(request: Request, context: { params: Promise
   const catalogue = await getModelCatalogue();
   const model = catalogue.models.find(m => m.id === REVIEW_MODEL);
   if (!model || !model.vision || !model.parameters.includes("response_format") || !withinBudget(model, REVIEW_PRICE_CAPS)) {
-    throw new Error("Gemini 4 Argon review is unavailable or exceeds the review price cap. No alternate model was called.");
+    throw new Error(`${REVIEW_MODEL_LABEL} review is unavailable or exceeds the review price cap. No alternate model was called.`);
   }
   const filename = stlPath(generation.id);
   if ((await fs.stat(filename)).size > 64 * 1024 * 1024) throw new Error("Review supports STL files up to 64 MiB.");
