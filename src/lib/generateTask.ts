@@ -1,3 +1,4 @@
+import { generateReferenceChoices, selectReferenceCandidate } from "./referenceChoices";
 import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
 import { randomUUID } from "node:crypto";
 import { runDesign } from "@/lib/design";
@@ -11,10 +12,9 @@ import {
   touchProject,
 } from "@/lib/queries";
 import { isModelChoice } from "@/lib/modelChoices";
-import { generateReferenceImage, isImageGenConfigured } from "@/lib/imagegen";
+import { isImageGenConfigured } from "@/lib/imagegen";
 import { generationContext } from "./generationContext";
 import { reviewWithinBudget } from "@/lib/enrich";
-import { startTrellisJob } from "@/lib/trellisJob";
 import { isMeshServiceConfigured } from "@/lib/mesh";
 import type { BuildMethod } from "@/lib/types";
 
@@ -61,6 +61,12 @@ export async function executeGenerate(request: Request, { params }: { params: Pr
     );
   }
 
+  if (body.candidateId !== undefined) {
+    if (typeof body.candidateId !== "string") return privateJson({error:"Invalid reference candidate."},{status:400});
+    if (!isMeshServiceConfigured()) return privateJson({error:"Mesh service is unavailable."},{status:503});
+    return selectReferenceCandidate(id, body.candidateId);
+  }
+
   // A fresh instruction revises the brief; otherwise reuse what the group is for.
   const incoming = typeof body?.message === "string" ? body.message.trim() : "";
   const prompt = incoming || project.brief || "";
@@ -94,39 +100,10 @@ export async function executeGenerate(request: Request, { params }: { params: Pr
       );
     }
 
-    addMessage(id, "user", `[Generated image → TRELLIS] ${prompt}`);
-
-    let generated;
-    try {
-      generated = await generateReferenceImage(
-        prompt,
-        typeof body?.imageModel === "string" ? body.imageModel : null,
-        context, history
-      );
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not generate a reference image.";
-      addMessage(id, "assistant", `I couldn't generate a reference image: ${message}`);
-      touchProject(id);
-      return privateJson({ error: message }, { status: 502 });
-    }
-
-    addMessage(
-      id,
-      "assistant",
-      `Drew a reference with \`${generated.model}\` and sent it to TRELLIS. This runs on a single shared GPU, so it takes a few minutes.${generated.note ? `\n\n${generated.note}` : ""}`
-    );
-
-    const job = await startTrellisJob(id, generated.bytes, "generated-reference.png", {
-      prompt,
-      referenceSource: "generated",
-      referenceModel: generated.model,
-    });
+    addMessage(id, "user", `[Reference choices] ${prompt}`);
+    const referenceSet = await generateReferenceChoices(id, prompt, context, history);
     touchProject(id);
-
-    if (job.status === "error") {
-      return privateJson({ error: job.error, job }, { status: 502 });
-    }
-    return privateJson({ method, routing, imageDiagnostics: generated.diagnostics, job }, { status: 202 });
+    return privateJson({ method, routing, referenceSet }, { status: 202 });
   }
 
   // ── Parametric ─────────────────────────────────────────────────────────────

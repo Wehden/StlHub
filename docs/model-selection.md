@@ -75,3 +75,26 @@ The supported Codex in-app browser exercised the production webpack build agains
 - Removed a saved exact model from the catalogue: its unavailable choice stayed selected, the history stayed intact, and a new request failed without substitution or inference.
 
 The browser run made exactly three mocked inference calls (two successful responses and one simulated 503). Geometry rendering and paid/live inference were not exercised by this smoke test. Screenshot evidence was saved in the task workspace `ui-verification/`; no production data, credentials or CI configuration was changed.
+
+
+## Current Gemini chat choices
+
+The deployment default is Gemini 4 Carbon. The quick selector also exposes
+Carbon, Neon, Hydrogen, and Argon when returned by the account catalogue;
+unavailable choices stay disabled. Other providers remain under Browse all models.
+Exact stored model selections remain unchanged. The legacy Deployment default
+selection follows the current deployment configuration.
+
+The deployed `gemini-4-chat-v1` policy prefers Carbon only and caps input at
+$4/M tokens, output at $20/M tokens, image surcharge at $0.000004/image, and
+request surcharge at zero. Explicit choices must satisfy the same policy caps.
+There is no automatic substitute if Carbon is unavailable. This changes chat,
+not the reference-image generator or the separate engineering-review policy.
+
+
+Generated-image builds no longer ask users to select an image model from a
+menu. They request three separate image proposals from Gemini Nano Banana 3,
+GPT-5.4 Image 2, and Gemini 3 Pro Image, then wait for an explicit selection
+before starting a single reconstruction. This comparison set is configured;
+STL Hub has not established a quality ranking between these models. Interactive
+chat retains its own model selector and the Carbon default described above.

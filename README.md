@@ -21,7 +21,7 @@ Automatic [CD](docs/cd.md) deploys successful CI builds from `main` only.
 
 | Role | Model | Where |
 |---|---|---|
-| Chat / parametric (preferred) | any OpenRouter slug, default `anthropic/claude-sonnet-5` | OpenRouter, needs a key |
+| Chat / mesh editing | any eligible OpenRouter slug, default `google/gemini-4-carbon` | OpenRouter, needs a key |
 | Chat / parametric (local option) | `qwen2.5:7b` | laminarflow qwen pool, keyless in-cluster |
 | Reference images | `google/gemini-3-pro-image` | OpenRouter, needs a key |
 | Vision | `qwen2.5vl:7b` | eisbox GPU, with two CPU fallbacks |

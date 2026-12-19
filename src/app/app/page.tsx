@@ -24,7 +24,6 @@ type ActivityEvent = {
   generation_id: string | null;
 };
 
-type ImageModel = { value: string; label: string; note: string };
 
 function parseTags(raw: string | null): string[] {
   if (!raw) return [];
@@ -58,11 +57,9 @@ export default function HomePage() {
   const [events, setEvents] = useState<ActivityEvent[]>([]);
   const [models, setModels] = useState<ModelAvailability[]>([]);
   const [methods, setMethods] = useState<MethodInfo[]>([]);
-  const [imageModels, setImageModels] = useState<ImageModel[]>([]);
 
   const [method, setMethod] = useState<BuildChoice>("generated-image");
   const [model, setModel] = useState<ModelChoice | null>(null);
-  const [imageModel, setImageModel] = useState<string>("");
   const [prompt, setPrompt] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [starting, setStarting] = useState(false);
@@ -94,8 +91,6 @@ export default function HomePage() {
       const available = (data.p.models as ModelAvailability[]) ?? [];
       setModels(available);
       setMethods((data.p.methods as MethodInfo[]) ?? []);
-      setImageModels((data.p.imageModels as ImageModel[]) ?? []);
-      setImageModel((data.p.defaultImageModel as string) ?? "");
       setModel((prev) => {
         if (prev) return prev;
         const preferred = available.find((m) => m.value === data.p.defaultModel && m.available);
@@ -264,7 +259,6 @@ export default function HomePage() {
       // Navigate first, build there: a parametric run takes seconds and a
       // reconstruction takes minutes, and neither belongs behind a spinner here.
       const params = new URLSearchParams({ q: text, method });
-      if ((method === "generated-image" || method === "auto") && imageModel) params.set("imageModel", imageModel);
       router.push(`/project/${project.id}?${params.toString()}`);
     } catch {
       setError("Could not start that build.");
@@ -444,22 +438,7 @@ export default function HomePage() {
                   {active?.usesDesignModel && (
                     <ModelSelector models={models} value={model} onChange={setModel} disabled={starting} />
                   )}
-                  {active?.usesImageModel && (
-                    <label className="flex items-center gap-1.5 text-[11px] text-neutral-500">
-                      Image model
-                      <select
-                        value={imageModel}
-                        onChange={(e) => setImageModel(e.target.value)}
-                        className="rounded-lg border border-border bg-surface-2 px-2 py-1.5 text-xs text-neutral-200 outline-none focus:border-accent"
-                      >
-                        {imageModels.map((m) => (
-                          <option key={m.value} value={m.value}>
-                            {m.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
+                  {active?.usesImageModel && <p className="text-xs text-neutral-400">Generate three paid image proposals from different AI models, then choose one to build in 3D.</p>}
                   {!active?.usesDesignModel && !active?.usesImageModel && (
                     <span className="text-[11px] text-neutral-600">
                       No model choice — the shape comes from your image.

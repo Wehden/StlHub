@@ -93,11 +93,17 @@ class ReleaseTests(unittest.TestCase):
                 continue
             container = json.loads(call[-1])['spec']['template']['spec']['containers'][0]
             if container['name'] == 'app':
-                self.assertEqual(container['env'], [{'name': 'ADMIN_IDENTITIES',
+                self.assertEqual(container['env'][:3], [{'name': 'ADMIN_IDENTITIES',
                     'valueFrom': {'secretKeyRef': {'name': 'stlhub-admin', 'key': 'identities', 'optional': True}}},
                     {'name': 'LAMINARAUTH_DIRECTORY_URL', 'value': 'http://laminarauth-stlhub-directory.laminarauth.svc:8083/v1/approved-users'},
                     {'name': 'LAMINARAUTH_DIRECTORY_TOKEN', 'valueFrom': {'secretKeyRef': {
                         'name': 'stlhub-approval-directory', 'key': 'token', 'optional': True}}}])
+                settings = {entry['name']: entry.get('value') for entry in container['env'][3:]}
+                self.assertEqual(settings['OPENROUTER_MODEL'], 'google/gemini-4-carbon')
+                self.assertEqual(json.loads(settings['DESIGN_MODEL_POLICY']), {
+                    'id': 'gemini-4-chat-v1', 'preferredModelIds': ['google/gemini-4-carbon'],
+                    'maxPrice': {'prompt': 4, 'completion': 20, 'image': 0.000004, 'request': 0}})
+
             elif container['name'] == 'mesh':
                 self.assertEqual(container['env'], [{'name': 'TRELLIS_PROTOCOL', 'value': 'durable-v1'}])
             else:

@@ -20,6 +20,8 @@ export function listBuildTasks(projectId: string): BuildTask[] {
 export function expireBuildTasks(now = Date.now()) {
   db.prepare("UPDATE build_tasks SET body = '', status = 'error', error = ?, updated_at = ? WHERE status = 'running' AND updated_at < ?")
     .run("The server stopped while processing this request. Check existing versions before retrying; no automatic retry was made.", now, now - LEASE_MS);
+  db.prepare("UPDATE reference_candidates SET status='error', error='Image generation was interrupted. No automatic retry was made.' WHERE status='pending' AND set_id IN (SELECT id FROM reference_sets s WHERE status='generating' AND NOT EXISTS (SELECT 1 FROM build_tasks t WHERE t.project_id=s.project_id AND t.status IN ('queued','running')))").run();
+  db.prepare("UPDATE reference_sets SET status='ready' WHERE status='generating' AND NOT EXISTS (SELECT 1 FROM reference_candidates c WHERE c.set_id=reference_sets.id AND c.status='pending')").run();
 }
 
 export function claimBuildTask(): StoredTask | undefined {
@@ -116,7 +118,9 @@ export async function enqueueBuildRequest(request: Request, projectId: string, k
     if (body.model !== undefined && !isModelChoice(body.model)) return privateJson({ error: "model is not a known choice" }, { status: 400 });
     if (body.method !== undefined && !["auto", "parametric", "generated-image"].includes(body.method))
       return privateJson({ error: "Unknown build method; image uploads use the upload control." }, { status: 400 });
-    if (!(typeof body.message === "string" && body.message.trim()) && !project.brief)
+    if (body.candidateId !== undefined && (typeof body.candidateId !== "string" || !db.prepare("SELECT c.id FROM reference_candidates c JOIN reference_sets s ON s.id=c.set_id WHERE c.id=? AND s.project_id=? AND c.status='ready'").get(body.candidateId,projectId)))
+      return privateJson({error:"Reference candidate not found."},{status:404});
+    if (!body.candidateId && !(typeof body.message === "string" && body.message.trim()) && !project.brief)
       return privateJson({ error: "Describe what you want first." }, { status: 400 });
   }
   if (kind === "review") {

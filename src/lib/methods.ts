@@ -18,7 +18,7 @@ export function buildMethods(): MethodInfo[] {
     {
       value: "generated-image",
       label: "Generate an image",
-      tagline: "Describe your model. We generate an image and turn it into 3D.",
+      tagline: "Compare three generated images, then choose one to turn into 3D.",
       output: "A 3D model you can download as an STL",
       bestFor: "Organic, sculptural, lifelike, or freeform shapes",
       usesDesignModel: false,

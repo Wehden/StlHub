@@ -108,10 +108,11 @@ spec:
             - name: MESH_SERVICE_URL
               value: http://stlhub-mesh.stlhub.svc.cluster.local:8000
             - name: OPENROUTER_MODEL
-              value: anthropic/claude-sonnet-5
-            # Default model for new projects. Explicit here so it can be changed
-            # without rebuilding the image. qwen2.5:7b stays the automatic
-            # per-request fallback whenever the key is missing.
+              value: google/gemini-4-carbon
+            - name: DESIGN_MODEL_POLICY
+              value: '{"id":"gemini-4-chat-v1","preferredModelIds":["google/gemini-4-carbon"],"maxPrice":{"prompt":4,"completion":20,"image":0.000004,"request":0}}'
+            # Default for new projects; exact stored selections remain unchanged.
+            # Missing credentials or ineligible models fail without substitution.
             - name: DEFAULT_MODEL_CHOICE
               value: openrouter
             # Draws the reference image for the text -> image -> TRELLIS path.

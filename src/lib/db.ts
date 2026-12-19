@@ -77,6 +77,19 @@ function migrate(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS idx_generations_project ON generations(project_id);
   `);
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS reference_sets (
+      id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      brief TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'generating',
+      selected_id TEXT, job_id TEXT, created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS reference_candidates (
+      id TEXT PRIMARY KEY, set_id TEXT NOT NULL REFERENCES reference_sets(id) ON DELETE CASCADE,
+      model TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+      image BLOB, note TEXT, error TEXT, diagnostics TEXT
+    );
+    CREATE INDEX IF NOT EXISTS reference_sets_project ON reference_sets(project_id, created_at);
+  `);
   addColumn(db, "generations", "operation_report", "TEXT");
   addColumn(db, "generations", "engineering_review", "TEXT");
   addColumn(db, "generations", "parent_generation_id", "TEXT");

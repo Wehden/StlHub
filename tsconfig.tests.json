@@ -14,7 +14,8 @@
     "src/app/api/**/*.ts",
     "src/components/ModelSelector.tsx",
     "src/components/AdminNavLink.tsx",
-    "src/components/EngineeringReview.tsx"
+    "src/components/EngineeringReview.tsx",
+    "src/components/ReferenceChoices.tsx"
   ],
   "exclude": [
     "node_modules"
