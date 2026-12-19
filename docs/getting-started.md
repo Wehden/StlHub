@@ -34,7 +34,7 @@ Compare Before and After before choosing **Save as new version**. The source sta
 
 ## Review before printing
 
-Under **Engineering review · Gemini 4 Argon**, **Review this version** runs an optional paid AI review of the selected STL's rendered views and dimensions against your brief. It leaves the geometry unchanged. The review sends the project brief, measurements, and four rendered views through OpenRouter to Google; private project ownership does not mean that all processing stays on the local cluster.
+Under **Engineering review · Gemini 4 Carbon**, **Review this version** runs an optional paid AI review of the selected STL's rendered views and dimensions against your brief. It leaves the geometry unchanged. The review sends the project brief, measurements, and four rendered views through OpenRouter to Google; private project ownership does not mean that all processing stays on the local cluster.
 
 Treat findings as suggestions to investigate. This is not a physics simulation or certification of strength, watertightness, printability, or mechanical function. Image generation can also use an external provider. Use material you are comfortable submitting for the selected processing method.
 

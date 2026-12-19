@@ -59,10 +59,10 @@ test('review queue checks ownership, binds selected version and snapshots brief;
   assert.equal(done.status,'done'); assert.equal(JSON.parse(done.result).generation,undefined);
 });
 
-test('unavailable or overpriced Argon fails without fallback or changing the model', async () => {
+test('unavailable or overpriced review model fails without fallback or changing the model', async () => {
   const p = q.createProject(owner,'Review','qwen','A cube'), g = q.addGeneration(p.id,'original',true,false,null);
   const get = catalogue.getModelCatalogue;
-  catalogue.getModelCatalogue = async () => ({models:[{id:REVIEW_MODEL,vision:true,parameters:['response_format'],prices:{...REVIEW_PRICE_CAPS,completion:20}}]});
+  catalogue.getModelCatalogue = async () => ({models:[{id:REVIEW_MODEL,vision:true,parameters:['response_format'],prices:{...REVIEW_PRICE_CAPS,completion:REVIEW_PRICE_CAPS.completion+1}}]});
   const original = router.callOpenRouter; router.callOpenRouter = async () => { throw new Error('must not call provider'); };
   await assert.rejects(tasks.executeReview(request({generationId:g.id}),{params:Promise.resolve({id:p.id})}), /price cap/);
   assert.equal(q.getGeneration(g.id).engineering_review,null);
@@ -110,4 +110,31 @@ test('review saves only on selected version, includes four views, preserves byte
   assert.equal(q.getGeneration(g.id),undefined);
   catalogue.getModelCatalogue=get; router.callOpenRouter=call;
   delete process.env.OPENSCAD_BIN;
+});
+
+
+test('Carbon policy matches current catalogue pricing and never falls back to Argon', async () => {
+  assert.equal(REVIEW_MODEL, 'google/gemini-4-carbon');
+  assert.deepEqual(REVIEW_PRICE_CAPS, {prompt:4,completion:20,image:0.000004,request:0});
+  const p=q.createProject(owner,'Unavailable review','qwen','Cube'), g=q.addGeneration(p.id,'source',true,false,null);
+  const get=catalogue.getModelCatalogue, call=router.callOpenRouter;
+  let called=false;
+  try {
+    catalogue.getModelCatalogue=async()=>({models:[{id:'google/gemini-4-argon',vision:true,parameters:['response_format'],prices:REVIEW_PRICE_CAPS}]});
+    router.callOpenRouter=async()=>{called=true;throw new Error('Unexpected call');};
+    await assert.rejects(tasks.executeReview(request({generationId:g.id}),{params:Promise.resolve({id:p.id})}), /Gemini 4 Carbon.*unavailable/);
+    assert.equal(called,false);
+    assert.equal(q.getGeneration(g.id).engineering_review,null);
+  } finally {catalogue.getModelCatalogue=get;router.callOpenRouter=call;}
+});
+
+
+test('saved Argon review keeps its identity under the Carbon review action', () => {
+  const React=require('react');
+  const {renderToStaticMarkup}=require('react-dom/server');
+  const Component=require('../.test-build/components/EngineeringReview').default;
+  const report={...findings,reviewedAt:1,model:'google/gemini-4-argon',generationId:'legacy',brief:'Old brief',views:[],diagnostics:{},facts:{triangles:1,dimensions:[1,2,3],units:'mm',sha256:'old-hash'}};
+  const text=renderToStaticMarkup(React.createElement(Component,{projectId:'project',generation:{id:'legacy',has_stl:1,engineering_review:JSON.stringify(report)},busy:false,onQueued:()=>{}})).replace(/<[^>]*>/g,'');
+  assert.match(text,/Engineering review · Gemini 4 Carbon/);
+  assert.match(text,/Saved review · google\/gemini-4-argon/);
 });

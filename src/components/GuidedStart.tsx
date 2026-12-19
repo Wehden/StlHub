@@ -52,7 +52,7 @@ export default function GuidedStart() {
       <p className="font-medium">{selected.title}</p>
       <p className="whitespace-pre-wrap rounded-lg bg-background p-4 text-sm leading-6">{prompt.trim() || "Attach your image in the workspace; no additional brief yet."}</p>
       <p className="text-sm leading-6 text-neutral-300">Next, review the selected build method and available model. {method === "uploaded-image" && "Attach your image. "}Select <strong>Design it</strong> when you are ready. Opening the workspace does not create a project or start generation.</p>
-      <p className="text-xs leading-5 text-neutral-400">Your projects are private to your account. Some methods send your description or image to external AI providers. The optional Argon engineering review is paid and separate from generation.</p>
+      <p className="text-xs leading-5 text-neutral-400">Your projects are private to your account. Some methods send your description or image to external AI providers. The optional engineering review is paid and separate from generation.</p>
     </div>}
     {error && <p role="alert" className="mt-4 text-sm text-red-300">{error}</p>}
     <div className="mt-6 flex flex-wrap gap-3">

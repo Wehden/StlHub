@@ -1,9 +1,7 @@
 import { createHash } from "node:crypto";
 import type { CompletionDiagnostics } from "./completion";
 
-export const REVIEW_MODEL = "google/gemini-4-argon";
-// Separate from the design model policy; never substitute another model.
-export const REVIEW_PRICE_CAPS = { prompt: 2, completion: 10, image: 0.000002, request: 0 };
+export { REVIEW_MODEL, REVIEW_PRICE_CAPS } from "./reviewModel";
 export type MeshFacts = { triangles: number; dimensions: number[]; units: string; sha256: string };
 export type ReviewFindings = {
   summary: string;
