@@ -335,3 +335,28 @@ test('interactive requests apply the reasoning budget and retain safe completion
   assert.equal(diagnostics.finishReason,'length');
   assert.doesNotMatch(row.provider_diagnostics,/PRIVATE/);
 });
+
+
+test('quick chat choices expose current Gemini models and preserve availability gates', () => {
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const { ModelSelector } = require('../.test-build/components/ModelSelector');
+  const choices = ['carbon','neon','hydrogen','argon'].map(name => ({value:`openrouter:google/gemini-4-${name}`,label:`Gemini 4 ${name}`,available:name!=='argon',description:'Catalogue eligibility'}));
+  choices.push({value:'openrouter:google/gemini-3-pro',label:'Older model',available:true});
+  const html = renderToStaticMarkup(React.createElement(ModelSelector,{models:choices,value:choices[0].value,onChange:()=>{}}));
+  for (const name of ['carbon','neon','hydrogen','argon']) assert.match(html,new RegExp(`Gemini 4 ${name}`));
+  assert.match(html,/disabled=""[^>]*>Gemini 4 argon.*unavailable/);
+  assert.doesNotMatch(html,/Older model/);
+});
+
+test('deployed Gemini policy permits Carbon and rejects price rises without fallback', () => {
+  const manifest = fs.readFileSync(path.resolve(__dirname,'../k8s/app.yaml'),'utf8');
+  const configured = manifest.match(/name: DESIGN_MODEL_POLICY\s+value: '([^']+)'/)[1];
+  const snapshot = snap([raw('google/gemini-4-carbon',{pricing:{prompt:'0.000004',completion:'0.00002',image:'0.000004',request:'0'}})]);
+  const selectedPolicy = catalog.selectionPolicy(snapshot,'google/gemini-4-carbon',configured);
+  assert.deepEqual(selectedPolicy.preferredModelIds,['google/gemini-4-carbon']);
+  assert.equal(catalog.selectPreferred(snapshot,selectedPolicy).model.id,'google/gemini-4-carbon');
+  const expensive = {...snapshot,models:snapshot.models.map(m=>({...m,prices:{...m.prices,completion:21}}))};
+  assert.throws(()=>catalog.selectPreferred(expensive,selectedPolicy));
+  assert.throws(()=>catalog.selectPreferred({...snapshot,models:[]},selectedPolicy));
+});

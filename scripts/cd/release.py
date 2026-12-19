@@ -128,6 +128,10 @@ def promote(sha, directory, receipt_file):
                 raise RuntimeError('Durable mesh storage is not installed; follow the controlled bootstrap procedure')
             containers = pod['containers']
             receipt['previous'][component] = next(c['image'] for c in containers if c['name'] == component)
+            if component == 'app':
+                # Only non-secret model settings are retained for manual rollback.
+                receipt['previousChatConfig'] = [entry for container in containers if container['name'] == component
+                    for entry in container.get('env', []) if entry['name'] in ('OPENROUTER_MODEL', 'DESIGN_MODEL_POLICY')]
         record()
         drain_requested = True
         receipt['drainJob'] = release_control('drain', release_id, images['app'])
@@ -160,7 +164,11 @@ def promote(sha, directory, receipt_file):
                     {'name': 'LAMINARAUTH_DIRECTORY_URL', 'value':
                      'http://laminarauth-stlhub-directory.laminarauth.svc:8083/v1/approved-users'},
                     {'name': 'LAMINARAUTH_DIRECTORY_TOKEN', 'valueFrom': {'secretKeyRef': {
-                        'name': 'stlhub-approval-directory', 'key': 'token', 'optional': True}}}]
+                        'name': 'stlhub-approval-directory', 'key': 'token', 'optional': True}}},
+                    {'name': 'OPENROUTER_MODEL', 'value': 'google/gemini-4-carbon'},
+                    {'name': 'DESIGN_MODEL_POLICY', 'value': json.dumps({
+                        'id': 'gemini-4-chat-v1', 'preferredModelIds': ['google/gemini-4-carbon'],
+                        'maxPrice': {'prompt': 4, 'completion': 20, 'image': 0.000004, 'request': 0}})}]
             promotion_started = True
             kubectl('patch', 'deployment', deployment, '--type=strategic', '-p', json.dumps(patch))
             kubectl('rollout', 'status', 'deployment/' + deployment, '--timeout=300s', timeout=320)

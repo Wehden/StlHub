@@ -21,7 +21,7 @@ export function routerConfig() {
   return {
     baseUrl: (process.env.OPENROUTER_BASE_URL ?? "https://openrouter.ai/api/v1").replace(/\/+$/, ""),
     key: process.env.STL_HUB_KEY ?? process.env.OPENROUTER_API_KEY ?? "",
-    model: process.env.OPENROUTER_MODEL ?? "anthropic/claude-sonnet-5",
+    model: process.env.OPENROUTER_MODEL ?? "google/gemini-4-carbon",
   };
 }
 

@@ -15,7 +15,7 @@ export function ModelSelector({ models, value, onChange, disabled = false }: {
   const selected = models.find(m => m.value === value);
   const choices = models.filter(model => model.value === value || (
     expanded ? (showUnavailable || model.available) && `${model.label} ${model.value}`.toLowerCase().includes(search.toLowerCase())
-      : !model.value.includes(":")
+      : !model.value.includes(":") || /^openrouter:google\/gemini-4-(carbon|neon|hydrogen|argon)$/.test(model.value)
   ));
   return (
     <div className="min-w-0 w-full max-w-2xl">

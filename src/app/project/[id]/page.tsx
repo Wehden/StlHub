@@ -1,4 +1,6 @@
 "use client";
+import ReferenceChoices from "@/components/ReferenceChoices";
+import type { ReferenceSet } from "@/lib/referenceChoices";
 import { handoffMethod } from "@/lib/buildHandoff";
 import { JobTiming, RequestTiming } from "@/components/JobTiming";
 
@@ -80,8 +82,7 @@ function ProjectWorkspace({ id }: { id: string }) {
   const [imageMode, setImageMode] = useState<"auto" | "trellis">("auto");
   // Available image pipelines are advertised by the server.
   const [methods, setMethods] = useState<MethodInfo[]>([]);
-  const [imageModels, setImageModels] = useState<{ value: string; label: string }[]>([]);
-  const [imageModel, setImageModel] = useState("");
+  const [referenceSets, setReferenceSets] = useState<ReferenceSet[]>([]);
   // Which version the viewer is showing. Null follows the newest, so a fresh
   // build takes over; picking one pins it so methods can be compared.
   const [pinnedGenerationId, setPinnedGenerationId] = useState<string | null>(null);
@@ -122,6 +123,7 @@ function ProjectWorkspace({ id }: { id: string }) {
       setGenerations([]);
       setJobs([]);
       setTasks([]);
+      setReferenceSets([]);
       setNotFound(true);
       return;
     }
@@ -133,8 +135,7 @@ function ProjectWorkspace({ id }: { id: string }) {
     setTasks((data.tasks as BuildTask[]) ?? []);
     setModels((data.models as ModelAvailability[]) ?? []);
     setMethods((data.methods as MethodInfo[]) ?? []);
-    setImageModels((data.imageModels as { value: string; label: string }[]) ?? []);
-    setImageModel((prev) => prev || ((data.defaultImageModel as string) ?? ""));
+    setReferenceSets((data.referenceSets as ReferenceSet[]) ?? []);
   }, []);
 
   const load = useCallback(async () => {
@@ -442,10 +443,7 @@ function ProjectWorkspace({ id }: { id: string }) {
   async function runMethod(
     m: BuildChoice,
     promptOverride?: string,
-    // Passed explicitly by the landing-page handover: `setImageModel` only
-    // schedules an update, so a call made in the same tick still closes over the
-    // previous value and the server would fall back to its default.
-    imageModelOverride?: string
+
   ) {
     if (m === "uploaded-image") {
       fileRef.current?.click();
@@ -462,7 +460,6 @@ function ProjectWorkspace({ id }: { id: string }) {
           method: m,
           message: promptOverride ?? undefined,
           model: project?.model,
-          imageModel: m === "generated-image" || m === "auto" ? imageModelOverride || imageModel : undefined,
         }),
       });
       const data = await readApiResponse(res);
@@ -496,15 +493,25 @@ function ProjectWorkspace({ id }: { id: string }) {
     if (!q && !raw) return;
     autoSent.current = true;
     const m = handoffMethod(raw);
-    const chosenImageModel = searchParams.get("imageModel");
     // Drop the query string so a refresh does not re-run the build.
     router.replace(`/project/${id}`);
     Promise.resolve().then(() => {
-      if (chosenImageModel) setImageModel(chosenImageModel);
-      void runMethod(m, q ?? undefined, chosenImageModel ?? undefined);
+      void runMethod(m, q ?? undefined);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, id, router]);
+
+  async function selectReference(candidateId: string) {
+    setSending(true); setError(null);
+    try {
+      const res=await fetch(`/api/projects/${id}/generate`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({method:"generated-image",candidateId})});
+      const data=await readApiResponse(res);
+      if(!res.ok) throw new Error(data.error ?? "Could not select reference.");
+      if(data.task) setTasks(prev=>[data.task,...prev.filter(t=>t.id!==data.task.id)]);
+      await load();
+    } catch(error) {setError(requestFailure(error));}
+    finally {setSending(false);}
+  }
 
   async function uploadImage(file: File, mode: "auto" | "trellis") {
     setError(null);
@@ -606,6 +613,7 @@ function ProjectWorkspace({ id }: { id: string }) {
           )}
         </div>
       </header>
+      <ReferenceChoices projectId={id} sets={referenceSets} busy={busy} onSelect={candidateId=>void selectReference(candidateId)} onGenerate={()=>void runMethod("generated-image")} />
       {project && (
         <div className="mb-4">
           <ModelSelector models={models} value={project.model} onChange={(value) => void changeModel(value)} disabled={busy} />
@@ -985,20 +993,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                   {retrying === m.value ? "Starting…" : m.label}
                 </button>
               ))}
-              {methods.some((m) => m.value === "generated-image" && m.available) && (
-                <select
-                  value={imageModel}
-                  onChange={(e) => setImageModel(e.target.value)}
-                  title="Image model used by the generated-image method"
-                  className="min-w-0 max-w-full rounded-lg border border-border bg-surface-2 px-1.5 py-1 text-[10px] text-neutral-400 outline-none focus:border-accent"
-                >
-                  {imageModels.map((im) => (
-                    <option key={im.value} value={im.value}>
-                      {im.label}
-                    </option>
-                  ))}
-                </select>
-              )}
+
             </div>
           </div>
 

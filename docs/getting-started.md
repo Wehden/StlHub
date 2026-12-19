@@ -46,3 +46,18 @@ Treat findings as suggestions to investigate. This is not a physics simulation o
 - If **Your models** is unexpectedly empty, check your signed-in account first.
 
 The workspace's **What can this do?** control also explains the available build methods.
+
+
+### Compare reference images before building
+
+For generated-image builds, Design it requests three paid reference-image
+proposals from different configured models. Compare the previews and their model
+labels, then select **Build this image**. Only that selected image starts one
+TRELLIS reconstruction. Uploading an image remains a direct single-image path.
+
+The current candidates are Gemini Nano Banana 3, GPT-5.4 Image 2, and Gemini 3 Pro
+Image. This is a configured comparison set, not a verified quality ranking.
+Provider availability can change; a failed candidate displays its error while
+successful images remain available. The prompt, proposals, errors, and selection
+are saved with the project and survive reloads. An interrupted selection is
+held for reconciliation rather than submitting a duplicate GPU job.

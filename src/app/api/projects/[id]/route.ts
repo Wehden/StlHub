@@ -1,3 +1,4 @@
+import { listReferenceSets } from "@/lib/referenceChoices";
 import { recoverMissingPreview } from "@/lib/previewRecovery";
 import { withAuthenticatedAdmission } from "@/lib/releaseControl";
 import { listBuildTasks } from "@/lib/buildTasks";
@@ -33,6 +34,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     generations: getGenerations(id),
     jobs: listJobs(id),
     tasks: listBuildTasks(id),
+    referenceSets: listReferenceSets(id),
     models: await modelAvailability(),
     methods: buildMethods(),
     imageModels: IMAGE_MODELS,

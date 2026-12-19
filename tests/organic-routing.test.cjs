@@ -189,7 +189,7 @@ test('generation carries prior requirements, conversation and version feedback t
       assert.equal(item.context.projectBrief,'A Gothic trap');
       assert.equal(item.context.previousScad,'cube(75);');
     }
-    assert.equal(captured.length,1);
+    assert.equal(captured.length,3);
     assert.equal(q.getLatestGeneration(p.id).id,g.id);
   } finally {design.runDesign=oldDesign;imagegen.generateReferenceImage=oldImage;}
 });
@@ -288,8 +288,8 @@ test('failed legacy versions allow explicit image rebuilds, latest or selected',
       assert.equal((await response.json()).method,'generated-image');
     }
     assert.equal(designs,before.designs);
-    assert.equal(jobs,before.jobs+2);
-    assert.equal(drawings,before.drawings+2);
+    assert.equal(jobs,before.jobs);
+    assert.equal(drawings,before.drawings+6);
     assert.equal(q.getLatestGeneration(p.id).id,failed.id);
   } finally {meshRoute='discussion';}
 });
