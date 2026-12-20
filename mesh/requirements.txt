@@ -5,13 +5,13 @@ python-multipart>=0.0.9
 
 # TRELLIS is a Gradio app; the client handles its session/upload/queue protocol,
 # which is far more fragile to hand-roll than it looks.
-gradio-client>=1.5
+gradio-client>=2.7.2
 
 # Mesh stack. The trimesh pin is EXACT and inherited from CFDPlayground: its
 # handling of the winding flip from a negative-determinant transform is
 # undocumented and was measured, not assumed. Re-measure before moving it.
 trimesh==5.0.0
-numpy>=2.0
+numpy>=2.5.4
 # trimesh's split/fix_normals/repair paths need scipy's connected components;
 # its absence silently disables them.
 scipy>=1.11
@@ -25,7 +25,7 @@ networkx>=3.7
 # REQUIRED for GLB: trimesh imports PIL to handle the textures TRELLIS bakes in.
 # Without it every mend fails with ModuleNotFoundError and nothing is repaired —
 # observed on the live cluster 2026-09-18, 2063 bodies, 2063 failures.
-Pillow>=10.0
+Pillow>=13.0.0
 # Marching cubes for the voxel-remesh rung, via trimesh. BSD-3, so it links in
 # process — no GPL boundary needed. Without it that rung reports "failed" and a
 # fragmented reconstruction stays open.
