@@ -73,17 +73,49 @@ def read_images(directory, sha):
     return result
 
 
+class ControlJobFailed(RuntimeError):
+    """Kubernetes confirmed the control Job reached terminal Failed."""
+
+
+def wait_for_control(name):
+    deadline = time.monotonic() + 2250
+    failure_reason = None
+    while time.monotonic() < deadline:
+        state = json.loads(kubectl('get', 'job', name, '-o', 'json')).get('status', {})
+        conditions = {c['type']: c for c in state.get('conditions', []) if c.get('status') == 'True'}
+        if 'Failed' in conditions:
+            reason = conditions['Failed'].get('reason', 'unknown')
+            raise ControlJobFailed(f'Release control job failed: {name} ({reason})')
+        if 'FailureTarget' in conditions:
+            # Failure is decided but a disconnected kubelet can delay pod termination.
+            # Allow ordinary teardown to finish before requiring manual recovery.
+            failure_reason = conditions['FailureTarget'].get('reason') or 'unknown'
+            deadline = min(deadline, time.monotonic() + 30)
+        elif state.get('succeeded', 0) > 0 and failure_reason is None:
+            return name
+        time.sleep(3)
+    if failure_reason:
+        raise RuntimeError(f'Release control job {name} hit FailureTarget ({failure_reason}), termination unconfirmed')
+    raise RuntimeError('Release control job timed out: ' + name)
+
+
+def control_name(action, release_id):
+    return 'stlhub-control-' + release_id + '-' + action
+
+
 def release_control(action, release_id, image):
     # Runs in-cluster with the release token and optional page credentials.
     # No production pod exec or
     # service-account token is available inside this Job.
-    name = 'stlhub-control-' + release_id + '-' + action
+    name = control_name(action, release_id)
     script = (Path(__file__).parent / 'control.js').read_text()
     manifest = {'apiVersion': 'batch/v1', 'kind': 'Job',
         'metadata': {'name': name, 'namespace': 'stlhub'},
         'spec': {'ttlSecondsAfterFinished': 604800, 'activeDeadlineSeconds': 2200, 'backoffLimit': 0,
             'template': {'metadata': {'labels': {'app.kubernetes.io/name': 'stlhub-release-control'}},
                 'spec': {'restartPolicy': 'Never', 'automountServiceAccountToken': False,
+                    # Keep production control on the general CPU tier, away from intermittent workers.
+                    'nodeSelector': {'kubernetes.io/arch': 'amd64', 'localk8s.io/workload-tier': 'general'},
                     'securityContext': {'runAsNonRoot': True, 'runAsUser': 10001},
                     'containers': [{'name': 'control', 'image': image, 'command': ['node', '-e', script],
                         'env': [{'name': 'RELEASE_ID', 'value': release_id}, {'name': 'RELEASE_ACTION', 'value': action},
@@ -96,15 +128,7 @@ def release_control(action, release_id, image):
             env.append({'name': env_name, 'valueFrom': {'secretKeyRef': {
                 'name': 'stlhub-auth', 'key': key, 'optional': True}}})
     kubectl('create', '-f', '-', data=json.dumps(manifest))
-    deadline = time.monotonic() + 2250
-    while time.monotonic() < deadline:
-        state = json.loads(kubectl('get', 'job', name, '-o', 'json')).get('status', {})
-        if state.get('succeeded', 0) > 0:
-            return name
-        if any(c.get('type') == 'Failed' and c.get('status') == 'True' for c in state.get('conditions', [])):
-            raise RuntimeError('Release control job failed: ' + name)
-        time.sleep(3)
-    raise RuntimeError('Release control job timed out: ' + name)
+    return wait_for_control(name)
 
 
 def promote(sha, directory, receipt_file):
@@ -116,7 +140,7 @@ def promote(sha, directory, receipt_file):
     release_id = os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']
     observer = Observer(receipt_file.parent / 'availability.json')
     observer.start()
-    drain_requested = False
+    drain_finished = False
     promotion_started = False
     try:
         if not current(sha):
@@ -132,10 +156,14 @@ def promote(sha, directory, receipt_file):
                 # Only non-secret model settings are retained for manual rollback.
                 receipt['previousChatConfig'] = [entry for container in containers if container['name'] == component
                     for entry in container.get('env', []) if entry['name'] in ('OPENROUTER_MODEL', 'DESIGN_MODEL_POLICY')]
+        receipt['drainJob'] = control_name('drain', release_id)
         record()
-        drain_requested = True
-        receipt['drainJob'] = release_control('drain', release_id, images['app'])
-        record()
+        try:
+            release_control('drain', release_id, images['app'])
+        except ControlJobFailed:
+            drain_finished = True
+            raise
+        drain_finished = True
         cron = json.loads(kubectl('get', 'cronjob', 'stlhub-backup', '-o', 'json'))
         backup_name = 'stlhub-release-' + os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']
         backup = {'apiVersion': 'batch/v1', 'kind': 'Job', 'metadata': {'name': backup_name, 'namespace': 'stlhub'}, 'spec': cron['spec']['jobTemplate']['spec']}
@@ -186,7 +214,8 @@ def promote(sha, directory, receipt_file):
         receipt['drainRecovery'] = {'releaseId': release_id, 'instruction': 'Inspect jobs and deployed versions; explicitly resume this release after reconciliation.'}
         # If no promotion was attempted, a failed drain/backup need not leave users
         # blocked. Reopen only after proving every deployment is still unchanged.
-        if drain_requested and not promotion_started:
+        # An unresolved drain pod could still POST after a premature resume.
+        if drain_finished and not promotion_started:
             try:
                 for component, deployment in COMPONENTS.items():
                     existing = json.loads(kubectl('get', 'deployment', deployment, '-o', 'json'))

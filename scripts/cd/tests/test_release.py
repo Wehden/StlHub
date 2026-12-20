@@ -66,7 +66,7 @@ class ReleaseTests(unittest.TestCase):
                 return ''
             def control(action, release_id, image):
                 calls.append(('control', action))
-                if action == 'drain' and drain_failure: raise RuntimeError('drain failed')
+                if action == 'drain' and drain_failure: raise drain_failure
                 if action == 'verify' and verify_failure: raise RuntimeError('acceptance failed')
                 return 'control-' + action
             observer = MagicMock()
@@ -75,7 +75,7 @@ class ReleaseTests(unittest.TestCase):
             checks = [True,not stale]
             with patch.object(r,'Observer',return_value=observer), patch.object(r,'current',side_effect=checks), patch.object(r,'kubectl',side_effect=kube), patch.object(r,'release_control',side_effect=control), patch.dict(os.environ,{'GITHUB_RUN_ID':'42','GITHUB_RUN_ATTEMPT':'1'}):
                 if backup_failure or rollout_failure or drain_failure or verify_failure:
-                    with self.assertRaises(RuntimeError): r.promote(SHA,root,root/'receipt.json')
+                    with self.assertRaises(type(drain_failure) if drain_failure else RuntimeError): r.promote(SHA,root,root/'receipt.json')
                 else: r.promote(SHA,root,root/'receipt.json')
             return calls,json.loads((root/'receipt.json').read_text())
 
@@ -110,13 +110,26 @@ class ReleaseTests(unittest.TestCase):
                 self.assertNotIn('env', container)
 
     def test_failed_backup_or_newer_main_prevents_any_patch(self):
-        for args in [{'backup_failure':True},{'stale':True},{'drain_failure':True}]:
+        for args in [{'backup_failure':True},{'stale':True},{'drain_failure':r.ControlJobFailed('drain failed')}]:
             calls,receipt=self.exercise(**args)
             self.assertFalse(any(c[0]=='patch' for c in calls))
             self.assertIn(receipt['status'],['failed','superseded'])
 
     def test_failure_before_promotion_reopens_only_the_unchanged_deployment(self):
         calls, receipt = self.exercise(backup_failure=True)
+        self.assertIn(('control', 'resume'), calls)
+        self.assertIsNone(receipt['drainRecovery'])
+
+    def test_unconfirmed_drain_never_races_a_resume(self):
+        for failure in [RuntimeError('FailureTarget'), RuntimeError('timeout'), OSError('API unavailable')]:
+            calls, receipt = self.exercise(drain_failure=failure)
+            self.assertNotIn(('control', 'resume'), calls)
+            self.assertFalse(any(c[0] in ('create', 'patch') for c in calls))
+            self.assertEqual(receipt['drainJob'], 'stlhub-control-42-1-drain')
+            self.assertEqual(receipt['drainRecovery']['releaseId'], '42-1')
+
+    def test_terminal_drain_failure_can_reopen_unchanged_release(self):
+        calls, receipt = self.exercise(drain_failure=r.ControlJobFailed('terminal'))
         self.assertIn(('control', 'resume'), calls)
         self.assertIsNone(receipt['drainRecovery'])
 
@@ -142,7 +155,34 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(RuntimeError): r.publish(SHA,Path(tmp),Path(tmp)/'images')
             self.assertEqual(run.call_count,1)
 
-if __name__ == '__main__': unittest.main()
+
+class ControlWaitTests(unittest.TestCase):
+    def test_disconnected_worker_does_not_consume_drain_timeout(self):
+        target = {'type':'FailureTarget', 'status':'True', 'reason':'BackoffLimitExceeded'}
+        state = json.dumps({'status':{'conditions':[target], 'terminating':1}})
+        clock = [0]
+        def sleep(seconds):
+            clock[0] += seconds
+        with patch.object(r, 'kubectl', return_value=state), patch.object(r.time, 'monotonic', side_effect=lambda: clock[0]), patch.object(r.time, 'sleep', side_effect=sleep):
+            with self.assertRaisesRegex(RuntimeError, 'FailureTarget.*BackoffLimitExceeded') as error:
+                r.wait_for_control('fixture')
+        self.assertNotIsInstance(error.exception, r.ControlJobFailed)
+        self.assertEqual(clock[0], 30)
+
+    def test_terminal_failure_during_teardown_wins(self):
+        target = {'type':'FailureTarget', 'status':'True', 'reason':'BackoffLimitExceeded'}
+        states = [json.dumps({'status':{'conditions':conditions}}) for conditions in
+                  [[target], [target, dict(target, type='Failed')]]]
+        with patch.object(r, 'kubectl', side_effect=states), patch.object(r.time, 'sleep'):
+            with self.assertRaisesRegex(r.ControlJobFailed, 'BackoffLimitExceeded'):
+                r.wait_for_control('fixture')
+
+    def test_healthy_drain_can_still_wait_for_work(self):
+        waiting = json.dumps({'status':{'active':1, 'conditions':[{'type':'FailureTarget', 'status':'False'}]}})
+        states = [waiting] * 20 + [json.dumps({'status':{'succeeded':1}})]
+        with patch.object(r, 'kubectl', side_effect=states), patch.object(r.time, 'sleep') as sleep:
+            self.assertEqual(r.wait_for_control('fixture'), 'fixture')
+            self.assertEqual(sleep.call_count, 20)
 
 
 class ControlManifestTests(unittest.TestCase):
@@ -157,10 +197,16 @@ class ControlManifestTests(unittest.TestCase):
                 return json.dumps({'status':{'succeeded':1}})
             with patch.object(r,'kubectl',side_effect=kube):
                 self.assertEqual(r.release_control(action,'fixture','fixture-image'), f'stlhub-control-fixture-{action}')
-            env=manifests[0]['spec']['template']['spec']['containers'][0]['env']
+            pod = manifests[0]['spec']['template']['spec']
+            self.assertEqual(pod['nodeSelector'], {'kubernetes.io/arch':'amd64', 'localk8s.io/workload-tier':'general'})
+            self.assertEqual(manifests[0]['spec']['backoffLimit'], 0)
+            env = pod['containers'][0]['env']
             entries={entry['name']:entry for entry in env}
             for name,key in [('STLHUB_AUTH_USER','user'),('STLHUB_AUTH_PASSWORD','password')]:
                 if action=='verify':
                     self.assertEqual(entries[name]['valueFrom']['secretKeyRef'],{'name':'stlhub-auth','key':key,'optional':True})
                 else:
                     self.assertNotIn(name,entries)
+
+
+if __name__ == '__main__': unittest.main()
