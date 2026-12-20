@@ -1,8 +1,9 @@
-# Self-hosted runner for STL.Hub CI, on standpunkt.
+# Self-hosted runner for STL.Hub CD, on Standpunkt.
+# Build the CD image with the Linux amd64 Actions Runner 2.338.2 base.
+# Set RUNNER_BASE to ghcr.io/actions/actions-runner:2.338.2@sha256:4037925f16bd0626196684aff1853dabd242675c82efe08f0a2d376694738d19.
 #
-# Separate namespace from the app so CI has no reach into the workload, and no
-# service account: unlike CFDPlayground's runner this one dispatches nothing into
-# Kubernetes, it just runs npm and pytest.
+# This runner publishes STL.Hub images and dispatches production release jobs.
+# The two CI runners are defined in ci-runners.yaml.
 #
 # The registration token is short-lived and single-use. Mint one with:
 #   gh api -X POST repos/Wehden/STL.Hub/actions/runners/registration-token --jq .token
@@ -61,7 +62,7 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: volume-owner
-          image: laminarflow:30500/stlhub/actions-runner@sha256:284338b35fb3ebca6c0a6acb7ac83995e55df2bdaacec5d42dbb73d7aee7f51a
+          image: laminarflow:30500/stlhub/actions-runner@sha256:d44379d549bd1de9dcf22dbe513d72bf3c75866e065516a8b6008075cac31901
           command: [chown, '1001:1001', /runner]
           securityContext:
             runAsUser: 0
@@ -74,7 +75,7 @@ spec:
               mountPath: /runner
       containers:
         - name: runner
-          image: laminarflow:30500/stlhub/actions-runner@sha256:284338b35fb3ebca6c0a6acb7ac83995e55df2bdaacec5d42dbb73d7aee7f51a
+          image: laminarflow:30500/stlhub/actions-runner@sha256:d44379d549bd1de9dcf22dbe513d72bf3c75866e065516a8b6008075cac31901
           securityContext:
             runAsUser: 1001
             runAsGroup: 1001

@@ -8,7 +8,8 @@
 #
 # The runner has no Docker socket, so GitHub `container:` jobs cannot work here;
 # dispatching is also how CFD works around that.
-FROM ghcr.io/actions/actions-runner:latest
+ARG RUNNER_BASE=ghcr.io/actions/actions-runner:latest
+FROM ${RUNNER_BASE}
 
 USER root
 
