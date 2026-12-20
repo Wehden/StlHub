@@ -90,8 +90,21 @@ written to artifacts. Session expiry fails the authenticated probe when configur
 A fixed monitor User-Agent avoids treating a blocked default Python client as
 application downtime.
 
-Before any promotion attempt, a failure reopens admissions only after verifying
-all deployment images remain unchanged. Partial or uncertain rollouts leave the
+Drain, verify and resume Jobs require general-tier amd64 workers
+(`localk8s.io/workload-tier=general`, `kubernetes.io/arch=amd64`). Check eligible
+capacity with `kubectl get nodes -l localk8s.io/workload-tier=general,kubernetes.io/arch=amd64`.
+This excludes intermittent workstations without pinning a specific host. In run
+50665054847 a drain was assigned to a worker just after its agent stopped. The
+pod stayed Pending and terminal failure arrived only when the worker returned.
+
+A true `FailureTarget` gives the Job 30 seconds to finish terminating. A healthy
+drain still has its full 35 minutes to wait for accepted work. If termination
+remains uncertain, CD stops before backup and records the drain Job and release
+ID. Before retrying, inspect the Job and its pods, confirm no outstanding drain
+can still run, verify the deployed images and reconcile admission ownership.
+Resume only the matching release if needed. For a finished drain, a failure before
+promotion reopens admissions only after verifying all deployment images remain
+unchanged. Partial or uncertain rollouts leave the
 drain closed and record the release identifier. An operator must inspect those
 rollouts and active work before reopening it;
 there is no lease that silently reopens admissions during a long rollout.
