@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { BufferGeometry } from "three";
 import { addedSpans, cutFrame, cutPair, type CutFrame } from "@/lib/compareCut";
 import { filledGaps, type Gap } from "@/lib/filledGaps";
+import { CutWidth, type Probe } from "./CutWidth";
 import type { SectionBuffer } from "@/lib/stlSection";
 
 type Props = { before: BufferGeometry; after: BufferGeometry; original: boolean; locateGaps: boolean; cavities?: number[]; onCompared?: () => void };
@@ -41,6 +42,7 @@ function SpaceCuts({ heights, current, show }: { heights: number[]; current: num
 function Cut({ before, after, original, locateGaps, cavities, onCompared }: Props) {
   const frame = useMemo(() => cutFrame(before, after), [before, after]);
   const [entry, setEntry] = useState(() => frame ? String(clamp(cavities?.[0] ?? mm(frame.initial), frame.min, frame.max)) : "");
+  const [measuring, setMeasuring] = useState(false);
   const [mode, setMode] = useState<Mode>("Both");
   const [view, setView] = useState(fit);
   const [search, setSearch] = useState<"idle" | "running" | "empty" | "failed">("idle");
@@ -83,6 +85,7 @@ function Cut({ before, after, original, locateGaps, cavities, onCompared }: Prop
     revealCut();
   }
   function find(shared: CutFrame) {
+    setMeasuring(false);
     if (search === "running") { stop(); return; }
     if (examples.length) { show(examples, spot ? (selected + 1) % examples.length : selected, shared); return; }
     setSearch("running");
@@ -132,7 +135,7 @@ function Cut({ before, after, original, locateGaps, cavities, onCompared }: Prop
     {original && <p className="mb-1 text-xs text-neutral-300">Before uses the original shape without automatic repairs.</p>}
     <div className="grid items-start gap-2 min-[530px]:grid-cols-[minmax(0,1fr)_17rem]">
       <div className="mx-auto w-full max-w-[min(42dvh,26rem)] min-[530px]:max-w-none">
-        {valid ? <Drawing onCompared={onCompared} spot={marked} key={height} frame={frame} height={height} view={view} mode={mode} focusAt={focusAt} /> :
+        {valid ? <Drawing measuring={measuring} onCompared={onCompared} spot={marked} key={height} frame={frame} height={height} view={view} mode={mode} focusAt={focusAt} /> :
           <p role="alert" className="mb-5 grid aspect-square place-items-center rounded bg-background p-3">Enter a height from {mm(frame.min)} to {mm(frame.max)} mm.</p>}
       </div>
       <div className="min-w-0 space-y-2">
@@ -143,8 +146,14 @@ function Cut({ before, after, original, locateGaps, cavities, onCompared }: Prop
             stop(); setMode("Both"); setView(fit); setEntry(String(h)); revealCut();
           }} />}
         </div>}
-        {locateGaps && !(spot && examples.length === 1) && <div>
-          <div className="flex items-center gap-2">
+        {locateGaps && <div className="flex flex-wrap items-center gap-1">
+          <button type="button" aria-pressed={measuring} className={button + " flex-auto"} onClick={() => {
+            stop();
+            if (!measuring) setMode("Both");
+            setMeasuring(!measuring);
+            revealCut();
+          }}>Measure width</button>
+          {!(spot && examples.length === 1) && <div className="flex flex-auto items-center gap-2">
             <span role="status" className={spot ? "text-xs" : "sr-only"}>
               {spot && `Spot ${selected+1} of ${examples.length}`}
             </span>
@@ -152,8 +161,8 @@ function Cut({ before, after, original, locateGaps, cavities, onCompared }: Prop
               {search === "running" ? "Cancel search" : !examples.length ? "Find filled gaps"
                 : spot ? "Next spot" : examples.length > 1 ? `Show spot ${selected+1}` : "Show filled gap"}
             </button>
-          </div>
-          <p role="status" className="text-xs text-neutral-200">
+          </div>}
+          <p role="status" className="w-full text-xs text-neutral-200 empty:hidden">
             {search === "running" && "Comparing openings…"}
             {search === "empty" && "No example found in these cuts. Check important openings."}
             {search === "failed" && "Couldn’t check these cuts. Compare manually."}
@@ -193,17 +202,19 @@ function Cut({ before, after, original, locateGaps, cavities, onCompared }: Prop
           <button type="button" className={button} aria-label="Pan down" onClick={() => changeView(view.zoom, 0, -0.25)}>↓</button>
           <button type="button" className={button} aria-label="Pan right" onClick={() => changeView(view.zoom, 0.25)}>→</button>
         </div>}
-        <p className="text-xs text-neutral-300">Tap an outline to zoom in. Check printed layers in your slicer.</p>
+        <p className="text-xs text-neutral-300">{!measuring && "Tap an outline to zoom in. "}Check printed layers in your slicer.</p>
       </div>
     </div>
   </>;
 }
 
-type DrawingProps = { onCompared?: () => void; spot?: Gap; frame: CutFrame; height: number; view: View; mode: Mode; focusAt: (x: number, y: number) => void };
+type DrawingProps = { measuring: boolean; onCompared?: () => void; spot?: Gap; frame: CutFrame; height: number; view: View; mode: Mode; focusAt: (x: number, y: number) => void };
 type Pair = { before: SectionBuffer; after: SectionBuffer };
 const pixels = 800;
 
-function Drawing({ onCompared, spot, frame, height, view, mode, focusAt }: DrawingProps) {
+function Drawing({ measuring, onCompared, spot, frame, height, view, mode, focusAt }: DrawingProps) {
+  const [point, setPoint] = useState<Probe>({ x: "", y: "" });
+  if (!measuring && (point.x || point.y)) setPoint({ x: "", y: "" });
   const [result, setResult] = useState<Pair | string | null>(null);
   useEffect(() => {
     const work = cutPair(frame, height);
@@ -223,7 +234,7 @@ function Drawing({ onCompared, spot, frame, height, view, mode, focusAt }: Drawi
   }, [frame, height]);
   return <div className="relative min-h-32 rounded-lg bg-[#101722]">
     {result && typeof result !== "string" ?
-      <Traces onCompared={onCompared} spot={spot} key={[spot?.axis, mode, view.zoom, view.x, view.y].join("/")} frame={frame} height={height} view={view} mode={mode} focusAt={focusAt} pair={result} /> :
+      <Traces measuring={measuring} point={point} place={setPoint} onCompared={onCompared} spot={spot} key={[spot?.axis, mode, view.zoom, view.x, view.y].join("/")} frame={frame} height={height} view={view} mode={mode} focusAt={focusAt} pair={result} /> :
       <div className="pb-5"><p role="status" className="grid aspect-square place-items-center p-3">{result ?? "Comparing…"}</p></div>}
   </div>;
 }
@@ -251,7 +262,7 @@ function visibleFill(ctx: CanvasRenderingContext2D) {
   return false;
 }
 
-function Traces({ onCompared, spot, frame, height, view, mode, pair, focusAt }: DrawingProps & { pair: Pair }) {
+function Traces({ measuring, point, place, onCompared, spot, frame, height, view, mode, pair, focusAt }: DrawingProps & { point: Probe; place: (p: Probe) => void; pair: Pair }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [status, setStatus] = useState("Drawing…");
   const [outside, setOutside] = useState(false);
@@ -383,6 +394,7 @@ function Traces({ onCompared, spot, frame, height, view, mode, pair, focusAt }: 
   return <>
     <canvas ref={canvas} width={pixels} height={pixels} className={status ? "invisible block w-full" : "block w-full cursor-zoom-in"}
       onClick={event => {
+        if (measuring) return;
         const rect = event.currentTarget.getBoundingClientRect();
         focusAt((event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
       }}
@@ -392,20 +404,23 @@ function Traces({ onCompared, spot, frame, height, view, mode, pair, focusAt }: 
         <span className="shrink-0 border-b-2" style={{ width: bar * scale / pixels * 100 + "%" }} />
         {mm(bar)} mm · {view.zoom}×
       </div>
+      {measuring && <CutWidth point={point} place={place} pair={pair} mode={mode} height={height}
+        centerX={frame.x + view.x * frame.span} centerY={frame.y + view.y * frame.span}
+        extent={pixels / scale} />}
       {spot && <p role="status" className="px-2 pb-2 text-sm font-medium">
         {view.zoom === 1 ? "Look inside the ring." : mode === "Both" ? "This gap filled in at the dot." : mode === "Before" ? "Before · Air at the dot." : "After · Material at the dot."}
         <span className="sr-only"> Height {height} mm above the original base.</span>
       </p>}
-      {outside && <p role="status" className="pointer-events-none absolute inset-0 grid place-items-center p-3 text-center text-sm">
+      {outside && !measuring && <p role="status" className="pointer-events-none absolute inset-0 grid place-items-center p-3 text-center text-sm">
         Outlines outside this view. Pan or choose Fit.
       </p>}
       {onCompared && mode === "Both" && !uncertain && !missing && <p role="status" className={shaded ? "sr-only" : "text-xs text-amber-200"}>
         {shaded ? "Added material is shaded at this height." : "No clear fill in this view. Try another height or zoom in."}
       </p>}
-      <p role="status" className={missing || uncertain ? "px-2 pb-1 text-xs text-amber-200" : "sr-only"}>
+      {!measuring && <p role="status" className={missing || uncertain ? "px-2 pb-1 text-xs text-amber-200" : "sr-only"}>
         {missing ? `No outline at this height for ${missing}. ` : "Both shapes cross this height. "}
         {uncertain && "This cut touches an edge. Try a nearby height."}
-      </p>
+      </p>}
     </>}
   </>;
 }
