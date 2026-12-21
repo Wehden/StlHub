@@ -18,6 +18,17 @@ export function hasFramedSource(row: GenerationRow) {
     !!row.original_sha256 && /^[0-9a-f]{64}$/.test(row.original_sha256);
 }
 
+// Legacy readers only understand raw_available, which stays zero on disk.
+// Publish the capability only after recognising the applied convention.
+export function withOriginalAccess(row: GenerationRow) {
+  const legacy = row.stl_frame === null && row.original_sha256 === null;
+  return {
+    ...row,
+    raw_available: legacy ? row.raw_available : Number(hasFramedSource(row)),
+    original_sha256: undefined,
+  };
+}
+
 // Rotate the four XYZ triples (normal and vertices) in each binary facet.
 // (x, y, z) -> (x, -z, y) preserves winding, the origin and every float bit.
 // Work on a copy so retries always start from the untouched service response.
