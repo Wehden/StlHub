@@ -53,6 +53,23 @@ test('candidate image reads and selection are isolated by project and owner',asy
   assert.equal(db.prepare('SELECT count(*) n FROM reference_candidates WHERE set_id=?').get(set.id).n,0);
 });
 
+test('task progress exposes only owned reference metadata',async()=>{
+  const p=project();
+  const set=await choices.generateReferenceChoices(p.id,'brief',{},[]);
+  const route=require('../.test-build/app/api/projects/[id]/tasks/route');
+  const context={params:Promise.resolve({id:p.id})};
+  assert.equal((await route.GET(request('someone@example.com'),context)).status,404);
+  assert.equal((await route.GET(new Request('http://local'),context)).status,401);
+  const response=await route.GET(request(),context);
+  assert.equal(response.headers.get('Cache-Control'),'private, no-store, max-age=0');
+  const data=await response.json();
+  assert.deepEqual(data.referenceSets,[set]);
+  for(const candidate of data.referenceSets[0].candidates) {
+    assert.equal('image' in candidate,false);
+    assert.equal('diagnostics' in candidate,false);
+  }
+});
+
 test('a recorded but interrupted selection never submits another GPU job',async()=>{
   const p=project(),set=await choices.generateReferenceChoices(p.id,'brief',{},[]),c=set.candidates[0],before=jobs;
   db.prepare("UPDATE reference_sets SET selected_id=?, status='starting' WHERE id=?").run(c.id,set.id);

@@ -1,4 +1,3 @@
-import { executeGenerate } from "./generateTask";
 import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
 import { previewMeshOperation } from "@/lib/meshOperations";
 import { routeMeshChat } from "@/lib/llm";
@@ -41,9 +40,12 @@ export async function executeChat(request: Request, { params }: { params: Promis
   try { route = await routeMeshChat(userText, history); }
   catch { /* Router failure keeps the existing conversation available. */ }
   if (route === "generate-mesh") {
-    return executeGenerate(new Request(request.url, { method: "POST", headers: request.headers,
-      body: JSON.stringify({ method: "generated-image", model: project.model,
-        message: withRefinement(project.brief, userText) }) }), { params: Promise.resolve({ id }) });
+    // A classifier can suggest a purchase, but only the explicit image action submits it.
+    const proposedBrief = withRefinement(project.brief, userText);
+    addMessage(id, "user", userText);
+    const assistantMessage = addMessage(id, "assistant", "I prepared a draft for three new images. Review the brief before starting the paid request.");
+    touchProject(id);
+    return privateJson({ proposedBrief, assistantMessage, generation: null });
   }
   if (previousGeneration?.has_stl && (route === "repair" || route.startsWith("smooth-"))) {
     try {

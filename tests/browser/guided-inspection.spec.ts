@@ -2,13 +2,24 @@ import { readFile } from "node:fs/promises";
 import { test, expect, type Page } from "@playwright/test";
 
 const stl = "solid fixture\n" + [[[0,0,0],[0,1,0],[1,0,0]],[[0,0,0],[1,0,0],[0,0,1]],[[0,0,0],[0,0,1],[0,1,0]],[[1,0,0],[0,1,0],[0,0,1]]].map(face => "facet normal 0 0 0\nouter loop\n" + face.map(v => `vertex ${v.join(" ")}`).join("\n") + "\nendloop\nendfacet\n").join("") + "endsolid fixture";
+function binaryTriangle(width: number) {
+  const data = Buffer.alloc(84 + 50);
+  data.writeUInt32LE(1, 80);
+  [-4, 2, -7, width - 4, 2, -7, -4, 7, 3].forEach((v, i) => data.writeFloatLE(v, 96 + i * 4));
+  return data;
+}
 const report = { operation: "orient", rotation: { axis: "x", degrees: 90 }, strength: null, watertight: true, input_watertight: true, faces_in: 4, faces_out: 4, p95_displacement_mm: 0, max_displacement_mm: 0, displacement_measure: "rigid", volume_change_pct: 0, material_change: false, details: [], warnings: [], can_save: true };
 function generation(id: string, source = "imported") {
   return { id, project_id: "qa-guided", created_at: 1000, has_stl: 1, has_thumbnail: 1, scad_code: "", error: null, source, method: source === "imported" ? "imported-stl" : "uploaded-image", caption: null, caption_tags: null, review_matches: null, review_json: null, printability_json: null, vlm_endpoint: null, model_attribution: null, raw_available: 0, operation_report: null as string | null, engineering_review: null, parent_generation_id: null as string | null };
 }
-async function fixture(page: Page, options: { delayed?: boolean; expired?: boolean; empty?: boolean; fail?: boolean; material?: boolean } = {}) {
+async function fixture(page: Page, options: { delayed?: boolean; expired?: boolean; empty?: boolean; fail?: boolean; material?: boolean; colored?: boolean; invalid?: boolean; thin?: boolean } = {}) {
   let owner = "qa@example.invalid";
   const versions = options.empty ? [] : [generation("version-a"), generation("version-b", "trellis")];
+  if (options.thin) versions[1].operation_report = JSON.stringify({
+    ...report, quality: { thin_region_screen: { samples: 256, below_screening_distance: 230, screening_distance_mm: 0.4 } },
+  });
+  if (options.colored) versions[1].scad_code = "cube(1);";
+  let colorLoaded = false;
   let release: (() => void) | undefined;
   let previewRequested = false;
   let saved = false;
@@ -29,13 +40,19 @@ async function fixture(page: Page, options: { delayed?: boolean; expired?: boole
       if (options.delayed) await new Promise<void>(resolve => { release = resolve; });
       return route.fulfill({ json: { preview: { id: "preview-a", parent: body.generationId, original: false, created: Date.now() - (options.expired ? 31 * 60_000 : 0), report: { ...report, material_change: Boolean(options.material) } } } });
     }
+    if (url.pathname === "/api/files/version-b/stl") return route.fulfill({ contentType: "model/stl", body: binaryTriangle(options.invalid ? NaN : 3) });
+    if (url.pathname === "/api/files/version-b/preview") {
+      colorLoaded = true;
+      return route.fulfill({ json: { parts: [{ stl: Buffer.from(stl).toString("base64"), color: [1, 0, 0, 1] }] } });
+    }
+    if (url.pathname === "/api/files/version-c/stl") return route.fulfill({ contentType: "model/stl", body: stl.replaceAll("vertex 0 0 1", "vertex 0 0 2") });
     if (url.pathname.endsWith("/stl") || url.pathname.endsWith("/mesh")) return route.fulfill({ contentType: "application/sla", headers: { "Content-Disposition": "attachment; filename=model.stl" }, body: stl });
     if (url.pathname.endsWith("/thumbnail")) return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="80"><path d="M48 10L82 68H14Z" fill="#6d8dfa"/></svg>' });
     return route.fulfill({ json: {} });
   });
   await page.goto("/project/qa-guided");
   await expect(page.getByRole("heading", { name: "Guided QA" })).toBeVisible();
-  return { owner: (next: string) => { owner = next; }, release: () => release?.(), requested: () => previewRequested, saved: () => saved };
+  return { colorLoaded: () => colorLoaded, owner: (next: string) => { owner = next; }, release: () => release?.(), requested: () => previewRequested, saved: () => saved };
 }
 async function select(page: Page, version: number) {
   await page.getByRole("button", { name: new RegExp(`^Version ${version},`) }).click();
@@ -64,11 +81,36 @@ test("checks follow the selected saved version across modes and reloads", async 
   await page.reload(); await guided(page); await select(page, 1);
   await expect(check).not.toBeChecked();
   await expect(page.getByRole("link", { name: "Download STL · Version 1", exact: true })).toHaveAttribute("href", "/api/files/version-a/stl?private=1");
-  await expect(page.getByText("Dimensions: Not checked.", { exact: false })).toBeVisible();
+  await expect(page.getByText("Saved STL · X × Y × Z · 1 × 1 × 1 mm (assumed) · 4 triangles")).toBeVisible();
+  await expect(page.getByText(/Make solid fills cavities in a closed mesh/)).toBeVisible();
   const downloading = page.waitForEvent("download");
   await page.getByRole("link", { name: "Download STL · Version 1", exact: true }).click();
   const downloaded = await downloading;
   expect(await readFile((await downloaded.path())!, "utf8")).toBe(stl);
+});
+
+test("saved measurements follow printable vertices across colors and modes", async ({ page }) => {
+  const state = await fixture(page, { colored: true });
+  await expect.poll(state.colorLoaded).toBe(true);
+  await expect(page.getByText("Loading colors…")).toHaveCount(0);
+  const size = page.getByText("Saved STL · X × Y × Z · 3 × 5 × 10 mm (assumed) · 1 triangle", { exact: true });
+  await expect(size).toBeVisible();
+  await expect(page.getByText(/an opening reaches the intended chamber/)).toBeVisible();
+  await guided(page);
+  await expect(size).toBeVisible();
+  await select(page, 1);
+  await expect(size).toHaveCount(0);
+  await expect(page.getByText(/1 × 1 × 1 mm/)).toBeVisible();
+});
+
+test("invalid printable coordinates do not inherit measurements or block download", async ({ page }) => {
+  await fixture(page, { invalid: true });
+  await select(page, 1);
+  await expect(page.getByText(/1 × 1 × 1 mm/)).toBeVisible();
+  await select(page, 2);
+  await expect(page.getByText("Saved STL · Size unavailable")).toBeVisible();
+  await expect(page.getByText(/1 × 1 × 1 mm/)).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Download STL", exact: true })).toHaveAttribute("href", /version-b/);
 });
 
 test("late previews keep their source and saving selects a fresh child", async ({ page }) => {
@@ -86,8 +128,11 @@ test("late previews keep their source and saving selects a fresh child", async (
   await dialog.getByRole("button", { name: "Switch to Guided inspection", exact: true }).click();
   await dialog.getByRole("button", { name: "Return to source version" }).click();
   await expect(dialog.getByRole("button", { name: "Save as new version" })).toBeEnabled();
+  await expect(dialog.getByText(/Saved STL ·/)).toHaveCount(0);
+  await expect(page.getByText(/1 × 1 × 1 mm/)).toBeVisible();
   await dialog.getByRole("button", { name: "Save as new version" }).click();
   await expect.poll(state.saved).toBe(true);
+  await expect(page.getByText(/1 × 1 × 2 mm/)).toBeVisible();
   await expect(page.getByRole("link", { name: "Download STL · Version 3", exact: true })).toHaveAttribute("href", "/api/files/version-c/stl?private=1");
   await expect(page.getByRole("checkbox", { name: "I inspected the shape", exact: true })).not.toBeChecked();
 });
@@ -125,6 +170,8 @@ test("material change needs acknowledgement and failures preserve selection", as
   await expect(dialog.getByRole("button", { name: "Save as new version" })).toBeDisabled();
   await dialog.getByRole("checkbox").check();
   await expect(dialog.getByRole("button", { name: "Save as new version" })).toBeEnabled();
+  await expect(dialog.getByText(/Saved STL ·/)).toHaveCount(0);
+  await expect(page.getByText(/1 × 1 × 1 mm/)).toBeVisible();
   await dialog.getByRole("button", { name: "Discard preview" }).click();
   await page.unrouteAll({ behavior: "wait" });
   await fixture(page, { fail: true }); await guided(page); await select(page, 1);
@@ -146,4 +193,54 @@ test("narrow-screen keyboard flow and missing STL remain usable", async ({ page 
   await expect(page.getByText("No STL is available to inspect.", { exact: false })).toBeVisible();
   await expect(page.getByRole("button", { name: "Preview orientation", exact: true })).toHaveCount(0);
   await expect(page.getByRole("link", { name: /Download STL/ })).toHaveCount(0);
+});
+
+test("resize previews explicit dimensions and requires accepting the new size", async ({ page }) => {
+  const state = await fixture(page);
+  await guided(page);
+  await select(page, 1);
+  const target = page.getByRole("spinbutton", { name: "Longest side (mm)" });
+  const resize = page.getByRole("button", { name: "Preview resize" });
+  await expect(resize).toBeDisabled();
+  await target.fill("2001");
+  await expect(resize).toBeDisabled();
+  await target.fill("12.5");
+  expect(state.requested()).toBe(false);
+  let accepted = false;
+  await page.route("**/api/projects/qa-guided/mesh", async route => {
+    const body = route.request().postDataJSON();
+    if (body.previewId) {
+      expect(body).toEqual({ previewId: "size-change", acceptMaterialChange: true });
+      accepted = true;
+      return route.fallback();
+    }
+    expect(body).toEqual({ generationId: "version-a", operation: "resize", targetLongestMm: 12.5 });
+    return route.fulfill({ json: { preview: {
+      id: "size-change", parent: body.generationId, original: false, created: Date.now(),
+      report: { ...report, operation: "resize", rotation: null, material_change: true,
+        resize: { before_mm: [1, 1, 1], after_mm: [12.5, 12.5, 12.5], factor: 12.5, target_longest_mm: 12.5 } },
+    } } });
+  });
+  await resize.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText(/Before .*1 × 1 × 1 mm/)).toBeVisible();
+  await expect(dialog.getByText(/After .*12.5 × 12.5 × 12.5 mm/)).toBeVisible();
+  await expect(dialog.getByText("Uniform scale · 12.5×")).toBeVisible();
+  await expect(dialog.getByText(/fits its model independently/)).toBeVisible();
+  const save = dialog.getByRole("button", { name: "Save as new version" });
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("checkbox", { name: /accept the new size.*scaled holes/ }).check();
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  expect(accepted).toBe(true);
+  await expect(page.getByRole("link", { name: /Download STL · Version 3/ })).toBeVisible();
+});
+
+test("a watertight thin shell shows the risk only on the affected version", async ({page}) => {
+  await fixture(page, {thin:true});
+  const warning = page.getByText("Thin walls may disappear in the slicer");
+  await expect(warning).toBeVisible();
+  await expect(page.getByText(/230 of 256 samples/)).toBeVisible();
+  await select(page,1);
+  await expect(warning).toHaveCount(0);
 });

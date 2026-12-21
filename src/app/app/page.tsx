@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { StlImport } from "@/components/StlImport";
 import { GUIDED_DRAFT_KEY, parseGuidedDraft } from "@/lib/guidedStart";
-import { ModelSelector } from "@/components/ModelSelector";
+import { BriefExamples } from "@/components/GuidedStart";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type {
@@ -55,13 +55,13 @@ export default function HomePage() {
 
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [events, setEvents] = useState<ActivityEvent[]>([]);
-  const [models, setModels] = useState<ModelAvailability[]>([]);
   const [methods, setMethods] = useState<MethodInfo[]>([]);
 
   const [method, setMethod] = useState<BuildChoice>("generated-image");
   const [model, setModel] = useState<ModelChoice | null>(null);
   const [prompt, setPrompt] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [uncertainProject, setUncertainProject] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [guidedDraftLoaded, setGuidedDraftLoaded] = useState(false);
@@ -89,7 +89,6 @@ export default function HomePage() {
     (data: { p: Record<string, unknown>; a: { events?: ActivityEvent[] } }) => {
       setProjects((data.p.projects as ProjectSummary[]) ?? []);
       const available = (data.p.models as ModelAvailability[]) ?? [];
-      setModels(available);
       setMethods((data.p.methods as MethodInfo[]) ?? []);
       setModel((prev) => {
         if (prev) return prev;
@@ -107,18 +106,18 @@ export default function HomePage() {
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;
-          if (new URLSearchParams(window.location.search).get("guided") === "1") {
-            try {
-              const draft = parseGuidedDraft(sessionStorage.getItem(GUIDED_DRAFT_KEY));
-              if (draft) {
-                setMethod(draft.method === "auto" ? "generated-image" : draft.method);
-                setPrompt(draft.prompt);
-                setGuidedDraftLoaded(true);
-              }
-              sessionStorage.removeItem(GUIDED_DRAFT_KEY);
-              window.history.replaceState(window.history.state, "", "/app");
-            } catch { /* Storage restrictions do not prevent using the workspace. */ }
+      if (new URLSearchParams(window.location.search).get("guided") === "1") {
+        try {
+          const draft = parseGuidedDraft(sessionStorage.getItem(GUIDED_DRAFT_KEY));
+          if (draft) {
+            setMethod(draft.method === "auto" ? "generated-image" : draft.method);
+            setPrompt(draft.prompt);
+            setGuidedDraftLoaded(true);
           }
+          sessionStorage.removeItem(GUIDED_DRAFT_KEY);
+          window.history.replaceState(window.history.state, "", "/app");
+        } catch { /* Storage restrictions do not prevent using the workspace. */ }
+      }
     });
     return () => { cancelled = true; };
   }, []);
@@ -204,7 +203,7 @@ export default function HomePage() {
 
   async function start() {
     const text = prompt.trim();
-    if (starting || !model) return;
+    if (starting || uncertainProject || !model || !active?.available) return;
     if (!ready) {
       setError(active?.needsUpload ? "Choose an image for this method." : "Describe the part first.");
       return;
@@ -231,35 +230,37 @@ export default function HomePage() {
       }
       const { project } = created;
 
-      if (active?.needsUpload && file) {
-        // Uploads must be sent from here — the file cannot survive navigation.
-        const form = new FormData();
+      // Opening a project never buys images. Only a deliberate submission starts work.
+      const form = active.needsUpload && file ? new FormData() : null;
+      if (form && file) {
         form.append("image", file);
         form.append("mode", "auto");
         if (text) form.append("message", text);
-        const upload = await fetch(`/api/projects/${project.id}/image`, {
+      }
+      try {
+        const queued = await fetch(`/api/projects/${project.id}/${form ? "image" : "generate"}`, {
           method: "POST",
-          body: form,
+          redirect: "error",
+          signal: AbortSignal.timeout(60_000),
+          headers: form ? undefined : { "Content-Type": "application/json" },
+          body: form ?? JSON.stringify({ method: "generated-image", message: text, model }),
         });
-        if (!upload.ok) {
-          // Rejected (too large, unreadable, TRELLIS refused it): nothing was
-          // built, so do not navigate into an empty model that explains nothing.
-          // Remove the shell we just made and say why, here, where the file
-          // can still be changed.
-          const failure = await upload.json().catch(() => ({}));
-          await fetch(`/api/projects/${project.id}`, { method: "DELETE" }).catch(() => {});
-          setError(failure.error ?? `The image was rejected (HTTP ${upload.status}).`);
-          setStarting(false);
-          return;
+        if (queued.status !== 202) {
+          const failure = await queued.json().catch(() => null);
+          if (queued.status >= 400 && queued.status < 500 && failure?.error) {
+            setError(failure.error);
+            setStarting(false);
+            return;
+          }
+          throw new Error("Unconfirmed submission");
         }
-        router.push(`/project/${project.id}`);
+      } catch {
+        // Even a gateway failure may follow a successful enqueue. Never delete or replay.
+        setUncertainProject(project.id);
+        setStarting(false);
         return;
       }
-
-      // Navigate first, build there: a parametric run takes seconds and a
-      // reconstruction takes minutes, and neither belongs behind a spinner here.
-      const params = new URLSearchParams({ q: text, method });
-      router.push(`/project/${project.id}?${params.toString()}`);
+      router.push(`/project/${project.id}`);
     } catch {
       setError("Could not start that build.");
       setStarting(false);
@@ -288,18 +289,13 @@ export default function HomePage() {
             <h1 className="text-center text-3xl font-semibold tracking-tight">
               What do you want to print?
             </h1>
-            <p className="mt-2 text-center text-sm text-neutral-400">
-              Pick how it should be built, describe the part, and it becomes an STL.
-            </p>
-
-            <div className="mt-5 rounded-xl border border-border bg-surface p-4 text-sm">
-              {guidedDraftLoaded ? <p role="status">Your guided draft is ready. Review the method{method === "uploaded-image" ? ", attach your image," : " and model"} below, then select <strong>Design it</strong>. Nothing has been generated yet.</p> : <p>New here? <Link href="/getting-started" className="text-accent underline">Start with guidance</Link> to choose an approach and prepare your first brief.</p>}
+            <div className="mt-3 text-center text-sm text-neutral-300">
+              {guidedDraftLoaded ? <p role="status">Your guided draft is ready to edit. Nothing has started.</p> : <Link href="/getting-started" className="text-accent underline">Help me get started</Link>}
             </div>
-
 
             {/* ── Step 1: method (primary choice) ──────────────────────────── */}
             <div className="mt-6">
-              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
+              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-300">
                 1 · How to build it
               </p>
               <div className="grid gap-2 sm:grid-cols-2">
@@ -317,7 +313,8 @@ export default function HomePage() {
                         // that never sends it.
                         if (!m.needsUpload) chooseFile(null);
                       }}
-                      disabled={!m.available}
+                      aria-pressed={selected}
+                      disabled={starting || !m.available}
                       title={m.unavailableReason ?? m.tagline}
                       className={`rounded-xl border p-3 text-left transition disabled:opacity-40 ${
                         selected
@@ -326,9 +323,9 @@ export default function HomePage() {
                       }`}
                     >
                       <p className="text-sm font-medium">{m.label}</p>
-                      <p className="mt-1 text-[11px] leading-snug text-neutral-400">{m.tagline}</p>
+                      <p className="mt-1 text-sm leading-snug text-neutral-300">{m.tagline}</p>
                       {!m.available && (
-                        <p className="mt-1 text-[10px] text-amber-500">{m.unavailableReason}</p>
+                        <p className="mt-1 text-xs text-amber-300">{m.unavailableReason}</p>
                       )}
                       {m.available && m.note && (
                         <p className="mt-1 text-[10px] leading-snug text-neutral-500">{m.note}</p>
@@ -337,51 +334,42 @@ export default function HomePage() {
                   );
                 })}
               </div>
-              {active && (
-                <p className="mt-2 text-[11px] text-neutral-500">
-                  <span className="text-neutral-400">You get:</span> {active.output}.{" "}
-                  <span className="text-neutral-400">Best for:</span> {active.bestFor}.
-                </p>
-              )}
             </div>
 
             {/* ── Step 2: describe it ──────────────────────────────────────── */}
             <div className="mt-5">
-              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
-                2 · Describe the part
+              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-300">
+                2 · {active?.needsUpload ? "Choose your image" : "Describe your model"}
               </p>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   void start();
                 }}
-                className="rounded-2xl border border-border bg-surface p-3 shadow-lg focus-within:border-accent"
+                className="rounded-2xl border border-border bg-surface p-4 shadow-lg focus-within:border-accent"
               >
                 <textarea
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void start();
-                    }
-                  }}
-                  rows={3}
-                  aria-label="Describe your model"
+                  disabled={starting}
+                  rows={4}
+                  aria-label={active?.needsUpload ? "Image notes (optional)" : "Describe your model"}
                   placeholder={
                     active?.needsUpload
                       ? "Optional: anything to add about the image…"
-                      : "A 40mm cable clip for a 6mm cable, with a screw hole…"
+                      : "Describe the shape, base and details you want to keep…"
                   }
-                  className="w-full resize-none bg-transparent px-2 py-1 text-sm outline-none placeholder:text-neutral-600"
+                  className="w-full resize-y bg-transparent px-2 py-1 text-base outline-none placeholder:text-neutral-400"
                 />
 
+                {active?.usesImageModel && !starting && <BriefExamples onChoose={setPrompt} />}
                 {active?.needsUpload && (
                   <div className="mb-2 px-2">
                     <input
                       ref={fileRef}
                       type="file"
                       accept="image/*"
+                      disabled={starting}
                       className="hidden"
                       onChange={(e) => chooseFile(e.target.files?.[0] ?? null)}
                     />
@@ -408,6 +396,7 @@ export default function HomePage() {
                         </div>
                         <button
                           type="button"
+                          disabled={starting}
                           onClick={() => fileRef.current?.click()}
                           className="shrink-0 rounded-lg border border-border px-2.5 py-1 text-xs text-neutral-300 hover:border-accent"
                         >
@@ -415,6 +404,7 @@ export default function HomePage() {
                         </button>
                         <button
                           type="button"
+                          disabled={starting}
                           onClick={() => chooseFile(null)}
                           className="shrink-0 text-xs text-neutral-500 hover:text-neutral-300"
                         >
@@ -425,51 +415,49 @@ export default function HomePage() {
                       <button
                         type="button"
                         onClick={() => fileRef.current?.click()}
-                        className="w-full rounded-lg border border-dashed border-border px-3 py-3 text-xs text-neutral-400 hover:border-accent hover:text-neutral-200"
+                        className="w-full rounded-lg border border-accent bg-surface-2 px-3 py-3 text-sm text-neutral-200 hover:border-accent hover:text-neutral-200"
                       >
-                        Choose an image — a photo, sketch or dimensioned drawing
+                        Choose a photo or sketch
                       </button>
                     )}
                   </div>
                 )}
 
-                {/* ── Step 3: model (secondary) ─────────────────────────────── */}
-                <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-border pt-2">
-                  {active?.usesDesignModel && (
-                    <ModelSelector models={models} value={model} onChange={setModel} disabled={starting} />
-                  )}
-                  {active?.usesImageModel && <p className="text-xs text-neutral-400">Generate three paid image proposals from different AI models, then choose one to build in 3D.</p>}
-                  {!active?.usesDesignModel && !active?.usesImageModel && (
-                    <span className="text-[11px] text-neutral-600">
-                      No model choice — the shape comes from your image.
+                <div className="mt-4 space-y-3 border-t border-border pt-3">
+                  <p className="text-xs font-medium uppercase tracking-wide text-neutral-300">3 · Review and start</p>
+                  <p className="text-sm leading-6 text-neutral-300">
+                    The longest side defaults to 60 mm. Check size and fit in your slicer. Image-based models can miss exact dimensions.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span id="start-cost" className="min-w-40 flex-1 text-sm text-neutral-300">
+                      {active?.needsUpload ? "Skips paid image generation." : "Paid • Sends your brief to three AI models."}
                     </span>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={
-                      starting ||
-                      model === null ||
-                      !ready ||
-                      (active ? !active.available : false)
-                    }
-                    className="ml-auto rounded-lg bg-accent px-4 py-1.5 text-sm font-medium text-white disabled:opacity-40"
-                  >
-                    {starting ? "Starting…" : "Design it"}
-                  </button>
+                    <button type="submit" aria-describedby="start-cost" disabled={starting || !!uncertainProject || !model || !ready || !active?.available}
+                      className="rounded-lg bg-accent px-5 py-3 text-sm font-medium text-white disabled:opacity-40">
+                      {starting ? "Starting…" : active?.needsUpload ? "Build from image" : "Generate 3 images"}
+                    </button>
+                  </div>
                 </div>
               </form>
-              {error && <p className="mt-2 text-xs text-red-400">{error}</p>}
+              {uncertainProject && (
+                <p role="alert" className="mt-2 text-sm text-amber-200">
+                  The build may have started.{" "}
+                  <Link className="underline" href={`/project/${uncertainProject}`}>Check the saved project</Link>
+                  {" "}before submitting again.
+                </p>
+              )}
+              {error && <p className="mt-2 text-sm text-red-400" role="alert">{error}</p>}
             </div>
 
             <div id="stl-import" className="mt-6"><StlImport /></div>
 
             <button
               onClick={() => setShowHelp((v) => !v)}
-              className="mt-4 w-full text-center text-[11px] text-neutral-500 hover:text-neutral-300"
+              className="mt-4 w-full text-center text-sm text-neutral-400 hover:text-neutral-300"
             >
               {showHelp ? "Hide" : "What can this do?"}
             </button>
-            {showHelp && <Help methods={methods} />}
+            {showHelp && <Help />}
           </div>
 
 
@@ -616,72 +604,12 @@ export default function HomePage() {
   );
 }
 
-function Help({ methods }: { methods: MethodInfo[] }) {
+function Help() {
   return (
-    <div className="mt-3 space-y-4 rounded-xl border border-border bg-surface p-4 text-xs leading-relaxed text-neutral-400">
-      <div>
-        <h3 className="text-sm font-medium text-neutral-200">Choose a build method</h3>
-        <p className="mt-1">
-          A <strong className="text-neutral-300">model</strong> here is a group: one brief, and as
-          many versions as you like. You can build the same brief by every method and compare the
-          results side by side.
-        </p>
-        <ul className="mt-2 space-y-2">
-          {methods.map((m) => (
-            <li key={m.value}>
-              <span className="text-neutral-200">{m.label}</span> — {m.tagline}
-              <br />
-              <span className="text-neutral-500">
-                {m.output}. Best for {m.bestFor.toLowerCase()}.
-                {m.note ? ` ${m.note}` : ""}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </div>
-
-      <div>
-        <h3 className="text-sm font-medium text-neutral-200">What happens to every version</h3>
-        <ul className="mt-1 list-inside list-disc space-y-1">
-          <li>
-            <span className="text-neutral-300">Generated and rendered</span> — you get an STL and a
-            preview. New builds reconstruct a generated or uploaded reference image.
-          </li>
-          <li>
-            <span className="text-neutral-300">Visually checked</span> — a vision model describes
-            the render without being told what you asked for, then a second model compares that
-            description to your brief. A mismatch is fed back like a compile error.
-          </li>
-          <li>
-            <span className="text-neutral-300">Captioned and tagged</span> — which is what makes the
-            model zoo searchable.
-          </li>
-          <li>
-            <span className="text-neutral-300">Critiqued for printing</span> — visible overhangs,
-            thin walls, footprint, and a suggested bed orientation.
-          </li>
-          <li>
-            <span className="text-neutral-300">Reconstructions are also conditioned</span> — split
-            into bodies, re-oriented, hole-repaired and checked watertight, with a report of what
-            changed.
-          </li>
-        </ul>
-      </div>
-
-      <div>
-        <h3 className="text-sm font-medium text-neutral-200">Tips</h3>
-        <ul className="mt-1 list-inside list-disc space-y-1">
-          <li>Check dimensions before printing — image-based generation does not guarantee exact sizes.</li>
-          <li>
-            Keep refining in the chat on a model&apos;s page; each reply becomes a new version.
-          </li>
-          <li>
-            Stuck on a shape scripted CAD handles badly? Open the model and use{" "}
-            <span className="text-neutral-300">Try another method</span> on the same brief.
-          </li>
-          <li>Enter sends, Shift+Enter starts a new line.</li>
-        </ul>
-      </div>
+    <div className="mt-3 space-y-3 rounded-xl border border-border bg-surface p-4 text-sm leading-6 text-neutral-300">
+      <p>Start with one object and a stable base. For an upload, use a clear view against a plain background. An image of a hinge or moving part may produce a solid shape.</p>
+      <p>You can leave while the model builds. Open it from Your models to inspect the result, preview repairs and download an STL.</p>
+      <Link className="text-accent underline" href="/getting-started#journey-heading">Learn how to check a model before printing</Link>
     </div>
   );
 }
