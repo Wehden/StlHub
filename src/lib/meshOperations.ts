@@ -1,3 +1,4 @@
+import { contactRefusal } from "./pointContacts";
 import { db } from "./db";
 import fs from "node:fs";
 import path from "node:path";
@@ -120,6 +121,10 @@ export async function previewMeshOperation(
   }
   if (operation === "repair" && (!result.report.can_save || result.report.material_change))
     throw new Error(`Repair rejected: ${result.report.faces_in.toLocaleString()} → ${result.report.faces_out.toLocaleString()} triangles; sampled surface change ${result.report.p95_displacement_mm.toFixed(2)} mm at 95%, ${result.report.max_displacement_mm.toFixed(2)} mm maximum. The result failed topology or detail-preservation checks. Source version retained; no preview published.`);
+  if (result.report.operation !== operation)
+    throw new Error("The preview returned a different edit. This version is unchanged.");
+  const refusal = contactRefusal(result.report);
+  if (refusal) throw new Error(refusal);
   // No asynchronous gap between this check and publication: deletion wins.
   if (!getOwnedProject(projectId, identity) || !getGeneration(parentId))
     throw new Error("Project or version was deleted");
@@ -160,6 +165,8 @@ export async function saveMeshPreview(
   if (preview.savedId) return getGeneration(preview.savedId);
   if (!preview.report.can_save || (preview.report.operation === "repair" && preview.report.material_change))
     throw new Error("Repair is incomplete; the original has been retained");
+  const refusal = contactRefusal(preview.report);
+  if (refusal) throw new Error(refusal);
   if (preview.report.operation === "resize" && !acceptMaterialChange)
     throw new Error("Acknowledge the new size and scaled features before saving");
   if ((preview.report.material_change || preview.report.operation === "solidify" || preview.report.operation === "thicken") && !acceptMaterialChange)

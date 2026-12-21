@@ -115,6 +115,7 @@ export type MeshQuality = {
   warnings: string[];
   unchecked: string[];
   surface_components: number;
+  singular_vertices?: number | null;
   boundary_edges: number;
   nonmanifold_edges: number;
   thin_region_screen?: {

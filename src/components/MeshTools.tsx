@@ -1,5 +1,6 @@
 "use client";
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { contactRefusal } from "@/lib/pointContacts";
 import { previewSaveBlocked } from "@/lib/guidedInspection";
 import { readApiResponse, requestFailure } from "@/lib/clientResponse";
 import { PrintCheck } from "./PrintCheck";
@@ -33,6 +34,7 @@ function EditControls({generation, busy, request, quality, clearError}: {
   const canUseOriginal = Boolean(generation.raw_available) && (edit === "repair" || edit === "smooth");
   const mm = Number(target);
   const valid = Number.isFinite(mm) && mm >= 1 && mm <= 2000;
+  const pinched = (quality?.singular_vertices ?? 0) > 0;
   const incompatible = quality && (quality.surface_components > 1 || quality.boundary_edges > 0 || quality.nonmanifold_edges > 0);
   function preview() {
     if (!edit || busy || (edit === "resize" && !valid)) return;
@@ -77,7 +79,10 @@ function EditControls({generation, busy, request, quality, clearError}: {
         </label>
         {target && !valid && <p role="alert" className="text-amber-300">Choose a length from 1 to 2000 mm.</p>}
       </>}
-      {edit === "thicken" && incompatible
+      {edit === "solidify" && pinched && <p className="text-amber-200">Filling may fuse parts that only touch at a point.</p>}
+      {edit === "thicken" && pinched
+        ? <p className="text-amber-200">Separate or join the touching surfaces before thickening.</p>
+        : edit === "thicken" && incompatible
         ? <p className="text-amber-200">This version needs a single closed surface. Inspect the gaps first.</p>
         : <button type="button" disabled={busy || (edit === "resize" && !valid)} onClick={preview} className={primary}>Preview change</button>}
     </div>}
@@ -188,7 +193,7 @@ export function useMeshEditor(projectId: string, generation: Generation | null, 
   const error = failure?.source === generation?.id ? failure?.message : null;
   async function request(body: object, quick = false) {
     if (lock.current || !generation || (!("previewId" in body) && preview)) return;
-    if ("previewId" in body && (!preview || preview.id !== body.previewId ||
+    if ("previewId" in body && (!preview || preview.id !== body.previewId || contactRefusal(preview.report) ||
         previewSaveBlocked(preview.parent, generation.id, preview.created, Date.now()))) return;
     const access = accessVersion.current;
     lock.current = true;
@@ -271,7 +276,7 @@ export function MeshTools({
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const blocked = preview ? previewSaveBlocked(preview.parent, generation?.id ?? null, preview.created, now) : null;
+  const blocked = preview ? previewSaveBlocked(preview.parent, generation?.id ?? null, preview.created, now) ?? contactRefusal(preview.report) : null;
   const { busy, request, clearError, error } = editor;
   if (!generation?.has_stl) return null;
   return (
@@ -368,7 +373,7 @@ function PreviewComparison({ projectId, preview, busy, blocked, error, discard, 
   }, []);
   const ready = state.Before.status === "ready" && state.After.status === "ready";
   const failed = state.Before.status === "failed" || state.After.status === "failed";
-  const needsAcceptance = preview.report.material_change || preview.report.operation === "resize";
+  const needsAcceptance = preview.report.material_change || ["resize", "thicken", "solidify"].includes(preview.report.operation);
   const url = `/api/projects/${projectId}/mesh?preview=${preview.id}`;
   return <>
     {ready && !blocked && state.Before.geometry && state.After.geometry &&
@@ -389,7 +394,7 @@ function PreviewComparison({ projectId, preview, busy, blocked, error, discard, 
       </p>
     )}
     <MeshReport report={preview.report} />
-    {needsAcceptance && preview.report.can_save && (
+    {!blocked && needsAcceptance && preview.report.can_save && (
       <label className="flex min-h-11 items-center gap-2 text-sm text-amber-200">
         <input
           type="checkbox" className="size-5 shrink-0"
