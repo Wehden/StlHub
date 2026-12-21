@@ -331,7 +331,7 @@ for (const [pollStatus, retry] of [[404, false], [503, false], [503, true], [200
         return new Response('', {status:404});
       };
       const result = trellis.startTrellisJob(project.id, Buffer.from('ref'), 'ref.png');
-      runTick();
+      const completed = runTick();
       await started.promise;
       admission.resolve(Response.json({detail:{code:'export_unavailable_before_admission', request_id:id}}, {status:503}));
       const rejected = await result;
@@ -339,7 +339,7 @@ for (const [pollStatus, retry] of [[404, false], [503, false], [503, true], [200
       if (retry) await trellis.retryPendingSubmission(rejected);
       const before = q.getJob(id);
       poll.resolve(Response.json({job_id:id, status:'running', progress:0.4}, {status:pollStatus}));
-      await new Promise(resolve => setImmediate(resolve));
+      await completed;
       assert.deepEqual(q.getJob(id), before);
       await collectTerminalMeshJobs();
       await collectTerminalMeshJobs();

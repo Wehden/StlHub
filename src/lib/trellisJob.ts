@@ -175,9 +175,9 @@ function sweepOrphanReferences(): void {
 export function ensureWatcher(): void {
   if (globalThis.__stlhubJobWatcher) return;
   sweepOrphanReferences();
-  const timer = setInterval(() => {
-    void tick();
-  }, POLL_INTERVAL_MS);
+  const timer = setInterval(() => tick().catch(error => {
+    console.warn(`[trellis] watcher failed: ${String(error)}`);
+  }), POLL_INTERVAL_MS);
   // Never hold the process open for the watcher alone.
   timer.unref?.();
   globalThis.__stlhubJobWatcher = timer;
