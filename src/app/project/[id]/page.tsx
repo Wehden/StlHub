@@ -641,7 +641,7 @@ function ProjectWorkspace({ id }: { id: string }) {
 
   return (
     <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-3 py-3 sm:px-6 sm:py-5">
-      <header className="mb-3 flex flex-wrap items-center gap-2">
+      <header className="mb-3 flex flex-wrap items-center gap-2 max-sm:[&>[role=group]]:order-last max-sm:[&>[role=group]]:w-full">
         <Link
           href="/app"
           className="text-sm text-neutral-400 hover:text-neutral-200"
@@ -655,7 +655,7 @@ function ProjectWorkspace({ id }: { id: string }) {
           </span>
         )}
 
-        <div role="group" aria-label="Project view" className="order-last flex w-full flex-wrap gap-2 sm:order-none sm:w-auto">
+        <div role="group" aria-label="Project view" className="flex flex-wrap gap-2">
           <button aria-pressed={!guided} onClick={() => setGuided(false)} className="rounded border border-border px-3 py-2 text-xs aria-pressed:border-accent aria-pressed:text-accent">Expert</button>
           <button aria-pressed={guided} onClick={() => setGuided(true)} className="rounded border border-border px-3 py-2 text-xs aria-pressed:border-accent aria-pressed:text-accent">Guided inspection</button>
         </div>
