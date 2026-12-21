@@ -84,7 +84,8 @@ function ProjectWorkspace({ id }: { id: string }) {
   }
   const [showCode, setShowCode] = useState(false);
   const [viewEpoch, setViewEpoch] = useState(0);
-  const [access, setAccess] = useState<"ready" | "checking" | "retry" | "denied">("ready");
+  const [notFound, setNotFound] = useState(false);
+  const [access, setAccess] = useState<"ready" | "checking" | "retry">("ready");
   const verifiedOwner = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Hold the upload until the user explicitly submits reconstruction.
@@ -132,18 +133,17 @@ function ProjectWorkspace({ id }: { id: string }) {
     }
   }, [id]);
 
-  const forgetOwner = useCallback(() => {
-    verifiedOwner.current = null;
-    setMeshPreview(null);
-    setPinnedGenerationId(null);
-    setReviewWatch(null);
-    setConfirmDelete(false);
-    setInput("");
-    setPendingImage(null);
-    setError(null);
-  }, []);
-
   const apply = useCallback((data: ProjectSnapshot | null | undefined, checking = false) => {
+    function forgetOwner() {
+      verifiedOwner.current = null;
+      setMeshPreview(null);
+      setPinnedGenerationId(null);
+      setReviewWatch(null);
+      setConfirmDelete(false);
+      setInput("");
+      setPendingImage(null);
+      setError(null);
+    }
     if (data === undefined) return;
     if (data === null) {
       setViewEpoch(++accessVersion.current);
@@ -157,13 +157,15 @@ function ProjectWorkspace({ id }: { id: string }) {
       // Returning to the tab unmounts private views while we check access.
       // A confirmed denial also forgets the pending edit.
       if (!checking) forgetOwner();
-      setAccess(checking ? "checking" : "denied");
+      setNotFound(!checking);
+      setAccess(checking ? "checking" : "ready");
       return;
     }
     try {
       const dismissed = sessionStorage.getItem(dismissalKey);
       if (dismissed) setDismissedDraft(dismissed);
     } catch { /* Storage may be disabled. */ }
+    setNotFound(false);
     setLayers(data.layerPreview === true);
     const snapshot = data.project as Project;
     if (verifiedOwner.current && verifiedOwner.current !== snapshot.owner_identity) {
@@ -187,7 +189,7 @@ function ProjectWorkspace({ id }: { id: string }) {
     }
     setModels((data.models as ModelAvailability[]) ?? []);
     setMethods((data.methods as MethodInfo[]) ?? []);
-  }, [dismissalKey, forgetOwner]);
+  }, [dismissalKey]);
 
   const load = useCallback(async () => {
     try { apply(await fetchProject()); } catch (error) { setError(requestFailure(error)); }
@@ -670,7 +672,7 @@ function ProjectWorkspace({ id }: { id: string }) {
     </main>;
   }
 
-  if (access === "denied") {
+  if (notFound) {
     return (
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col items-center justify-center px-6 py-10 text-center">
         <p className="text-neutral-300">This model is unavailable.</p>
@@ -828,10 +830,10 @@ function ProjectWorkspace({ id }: { id: string }) {
           </div>
         </section>
         )}
-        <div className="min-w-0 space-y-3">
+        <div key={viewEpoch} className="min-w-0 space-y-3">
         {showViewer && <section className="overflow-hidden rounded-xl border border-border bg-surface">
           <GuidedInspection active={guided} project={project} generation={latestGeneration} version={version} sourceReport={sourceReport} preview={meshPreview}>
-          <MeshTools key={viewEpoch} version={version} quality={selectedReport?.quality} alternateView={guided ? "Expert" : "Guided inspection"} onToggleView={() => setGuided(value => !value)} onSelectSource={setPinnedGenerationId} projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} editor={editor} />
+          <MeshTools version={version} quality={selectedReport?.quality} alternateView={guided ? "Expert" : "Guided inspection"} onToggleView={() => setGuided(value => !value)} onSelectSource={setPinnedGenerationId} projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} editor={editor} />
           {editReport && <div className="px-4 pb-2"><OperationReportView key={latestGeneration?.id} report={editReport} saved/></div>}
           <EngineeringReview key={latestGeneration?.id} projectId={id} generation={latestGeneration} busy={busy} onQueued={task => {
             if (viewEpoch !== accessVersion.current) return;
@@ -1031,7 +1033,9 @@ function ProjectWorkspace({ id }: { id: string }) {
                         if (version !== accessVersion.current) return;
                         if (!response.ok) throw new Error(result.error || "Retry unavailable");
                         await load();
-                      } catch (error) { if (version === accessVersion.current) setError(requestFailure(error)); }
+                      } catch (error) {
+                        if (version === accessVersion.current) setError(requestFailure(error));
+                      }
                     }}>Retry saved reference</button>}
                     {job.error && <p className="mt-1 text-red-400">{job.error}</p>}
                     {report?.refused && (
