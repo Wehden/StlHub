@@ -3,9 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BufferGeometry } from "three";
 import { cutFrame, cutPair, type CutFrame } from "@/lib/compareCut";
+import { filledGaps, type Gap } from "@/lib/filledGaps";
 import type { SectionBuffer } from "@/lib/stlSection";
 
-type Props = { before: BufferGeometry; after: BufferGeometry; original: boolean };
+type Props = { before: BufferGeometry; after: BufferGeometry; original: boolean; locateGaps: boolean };
 type View = { zoom: number; x: number; y: number };
 type Mode = "Both" | "Before" | "After";
 const fit = { zoom: 1, x: 0, y: 0 };
@@ -13,7 +14,7 @@ const button = "min-h-11 rounded-lg border border-border bg-surface-2 px-2 text-
 const mm = (value: number) => Number(value.toPrecision(7));
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
 
-export function CompareCut({ before, after, original }: Props) {
+export function CompareCut({ before, after, original, locateGaps }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   return <>
@@ -25,27 +26,95 @@ export function CompareCut({ before, after, original }: Props) {
         <h2 className="font-medium">Compare a cut</h2>
         <button type="button" className={button} onClick={() => dialog.current?.close()}>Back to preview</button>
       </header>
-      {open && <Cut key={before.uuid + after.uuid} before={before} after={after} original={original} />}
+      {open && <Cut key={before.uuid + after.uuid} before={before} after={after} original={original} locateGaps={locateGaps} />}
     </dialog>
   </>;
 }
 
-function Cut({ before, after, original }: Props) {
+function Cut({ before, after, original, locateGaps }: Props) {
   const frame = useMemo(() => cutFrame(before, after), [before, after]);
   const [entry, setEntry] = useState(() => frame ? String(clamp(mm(frame.initial), frame.min, frame.max)) : "");
   const [mode, setMode] = useState<Mode>("Both");
   const [view, setView] = useState(fit);
+  const [search, setSearch] = useState<"idle" | "running" | "empty" | "failed">("idle");
+  const [examples, setExamples] = useState<Gap[]>([]);
+  const [selected, setSelected] = useState(0);
+  const [focused, setFocused] = useState(false);
+  const handle = useRef<number | null>(null);
+  const both = useRef<HTMLButtonElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => () => {
+    if (handle.current !== null) cancelAnimationFrame(handle.current);
+  }, []);
   if (!frame) return <p role="alert">These shapes can’t be compared at a shared height. Return to the 3D preview.</p>;
   const height = Number(entry);
   const valid = entry !== "" && Number.isFinite(height) && height >= frame.min && height <= frame.max;
   const range = frame.max - frame.min;
   const step = Math.min(0.1, range / 100);
-  const select = (value: number) => setEntry(String(clamp(mm(value), frame.min, frame.max)));
-  function changeView(zoom: number, dx = 0, dy = 0) {
+  const marked = focused ? examples[selected] : undefined;
+  const spot = view.zoom > 1 ? marked : undefined;
+  function stop() {
+    if (handle.current !== null) cancelAnimationFrame(handle.current);
+    handle.current = null;
+    setSearch("idle");
+    setFocused(false);
+  }
+  // Reaching Fit can scroll a phone dialog below its sticky header.
+  // Keep the whole section visible, including markers near the top.
+  function revealCut() {
+    both.current?.closest("dialog")?.scrollTo(0, 0);
+  }
+  function show(points: Gap[], index: number, shared: CutFrame) {
+    const point = points[index];
+    const zoom = clamp(Math.round(shared.span / 6), 2, 32);
+    setView({ zoom, x: (point.x - shared.x) / shared.span, y: (point.y - shared.y) / shared.span });
+    setEntry(String(point.height));
+    setSelected(index);
+    setFocused(true);
+    if (points.length === 1 && document.activeElement === searchButton.current) both.current?.focus();
+    setMode("Both");
+    revealCut();
+  }
+  function find(shared: CutFrame) {
+    if (search === "running") { stop(); return; }
+    if (examples.length) { show(examples, spot ? (selected + 1) % examples.length : selected, shared); return; }
+    setSearch("running");
+    const work = filledGaps(shared);
+    const deadline = performance.now() + 10_000;
+    function scan() {
+      const end = performance.now() + 4;
+      try {
+        if (end > deadline) throw new Error("Search timed out");
+        do {
+          const next = work.next();
+          if (next.done) {
+            handle.current = null;
+            setSearch(next.value.length ? "idle" : "empty");
+            setExamples(next.value);
+            if (next.value.length) show(next.value, 0, shared);
+            return;
+          }
+        } while (performance.now() < end);
+        handle.current = requestAnimationFrame(scan);
+      } catch {
+        handle.current = null;
+        setSearch("failed");
+      }
+    }
+    handle.current = requestAnimationFrame(scan);
+  }
+  const select = (value: number) => {
+    stop();
+    setEntry(String(clamp(mm(value), frame.min, frame.max)));
+  };
+  function changeView(requested: number, dx = 0, dy = 0) {
+    stop();
+    const zoom = clamp(requested, 1, 32);
     const limit = zoom === 1 ? 0 : 0.5;
     setView({ zoom, x: clamp(view.x + dx / zoom, -limit, limit), y: clamp(view.y + dy / zoom, -limit, limit) });
   }
   function focusAt(x: number, y: number) {
+    stop();
     setView({
       zoom: Math.min(view.zoom * 2, 32),
       x: clamp(view.x + (x - 0.5) / (0.9 * view.zoom), -0.5, 0.5),
@@ -56,13 +125,30 @@ function Cut({ before, after, original }: Props) {
     {original && <p className="mb-1 text-xs text-neutral-300">Before uses the original shape without automatic repairs.</p>}
     <div className="grid items-start gap-2 min-[530px]:grid-cols-[minmax(0,1fr)_17rem]">
       <div className="mx-auto w-full max-w-[min(42dvh,26rem)] min-[530px]:max-w-none">
-        {valid ? <Drawing key={height} frame={frame} height={height} view={view} mode={mode} focusAt={focusAt} /> :
+        {valid ? <Drawing spot={marked} key={height} frame={frame} height={height} view={view} mode={mode} focusAt={focusAt} /> :
           <p role="alert" className="mb-5 grid aspect-square place-items-center rounded bg-background p-3">Enter a height from {mm(frame.min)} to {mm(frame.max)} mm.</p>}
       </div>
       <div className="min-w-0 space-y-2">
+        {locateGaps && !(spot && examples.length === 1) && <div>
+          <div className="flex items-center gap-2">
+            <span role="status" className={spot ? "text-xs" : "sr-only"}>
+              {spot && `Spot ${selected+1} of ${examples.length}`}
+            </span>
+            <button type="button" ref={searchButton} className={button + " flex-1 border-accent"} onClick={() => find(frame)}>
+              {search === "running" ? "Cancel search" : !examples.length ? "Find filled gaps"
+                : spot ? "Next spot" : examples.length > 1 ? `Show spot ${selected+1}` : "Show filled gap"}
+            </button>
+          </div>
+          <p role="status" className="text-xs text-neutral-200">
+            {search === "running" && "Comparing openings…"}
+            {search === "empty" && "No example found in these cuts. Check important openings."}
+            {search === "failed" && "Couldn’t check these cuts. Compare manually."}
+          </p>
+        </div>}
         <div role="group" aria-label="Show outlines" className="grid grid-cols-3 gap-1">
           {(["Both", "Before", "After"] as const).map(label =>
-            <button key={label} type="button" className={button} aria-pressed={mode === label} onClick={() => setMode(label)}>
+            <button key={label} type="button" ref={label === "Both" ? both : undefined}
+              className={button} aria-pressed={mode === label} onClick={() => { if (search === "running") stop(); setMode(label); }}>
               {label}
               {label !== "Both" && <span aria-hidden className={`mx-auto mt-1 block w-10 border-b-2 ${label === "Before" ? (mode === "Before" ? "border-sky-200" : "border-dashed border-sky-200") : "border-amber-400"}`} />}
             </button>)}
@@ -70,7 +156,7 @@ function Cut({ before, after, original }: Props) {
         <label className="flex items-center gap-2 text-xs">
           Height above original base (mm)
           <input type="number" step="any" value={entry} min={frame.min} max={frame.max} aria-invalid={!valid}
-            onChange={e => setEntry(e.target.value)} className="min-h-10 w-24 shrink-0 rounded border border-border bg-background px-2 text-base" />
+            onChange={e => { stop(); setEntry(e.target.value); }} className="min-h-10 w-24 shrink-0 rounded border border-border bg-background px-2 text-base" />
         </label>
         <div className="flex items-center gap-2">
           <button type="button" className={button + " min-w-11"} aria-label="Lower cut" disabled={!valid || height <= frame.min}
@@ -85,7 +171,7 @@ function Cut({ before, after, original }: Props) {
         <div className="grid grid-cols-3 gap-1">
           <button type="button" className={button} disabled={view.zoom >= 32} onClick={() => changeView(view.zoom * 2)}>Zoom in</button>
           <button type="button" className={button} disabled={view.zoom === 1} onClick={() => changeView(view.zoom / 2)}>Zoom out</button>
-          <button type="button" className={button} onClick={() => setView(fit)}>Fit</button>
+          <button type="button" className={button} onClick={() => { if (!marked) stop(); setView(fit); revealCut(); }}>Fit</button>
         </div>
         {view.zoom > 1 && <div className="grid grid-cols-4 gap-1">
           <button type="button" className={button} aria-label="Pan left" onClick={() => changeView(view.zoom, -0.25)}>←</button>
@@ -99,11 +185,11 @@ function Cut({ before, after, original }: Props) {
   </>;
 }
 
-type DrawingProps = { frame: CutFrame; height: number; view: View; mode: Mode; focusAt: (x: number, y: number) => void };
+type DrawingProps = { spot?: Gap; frame: CutFrame; height: number; view: View; mode: Mode; focusAt: (x: number, y: number) => void };
 type Pair = { before: SectionBuffer; after: SectionBuffer };
 const pixels = 800;
 
-function Drawing({ frame, height, view, mode, focusAt }: DrawingProps) {
+function Drawing({ spot, frame, height, view, mode, focusAt }: DrawingProps) {
   const [result, setResult] = useState<Pair | string | null>(null);
   useEffect(() => {
     const work = cutPair(frame, height);
@@ -123,12 +209,12 @@ function Drawing({ frame, height, view, mode, focusAt }: DrawingProps) {
   }, [frame, height]);
   return <div className="relative min-h-32 rounded-lg bg-[#101722]">
     {result && typeof result !== "string" ?
-      <Traces key={[mode, view.zoom, view.x, view.y].join("/")} frame={frame} height={height} view={view} mode={mode} focusAt={focusAt} pair={result} /> :
+      <Traces spot={spot} key={[spot?.axis, mode, view.zoom, view.x, view.y].join("/")} frame={frame} height={height} view={view} mode={mode} focusAt={focusAt} pair={result} /> :
       <div className="pb-5"><p role="status" className="grid aspect-square place-items-center p-3">{result ?? "Comparing…"}</p></div>}
   </div>;
 }
 
-function Traces({ frame, height, view, mode, pair, focusAt }: DrawingProps & { pair: Pair }) {
+function Traces({ spot, frame, height, view, mode, pair, focusAt }: DrawingProps & { pair: Pair }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [status, setStatus] = useState("Drawing…");
   const [outside, setOutside] = useState(false);
@@ -190,13 +276,45 @@ function Traces({ frame, height, view, mode, pair, focusAt }: DrawingProps & { p
           layer++;
           line = 0;
         }
-        setOutside(!inView && layers.some(({ cut }) => cut.count > 0));
+        if (spot && view.zoom === 1) {
+          // A locator in the full cut, not an estimate of the opening size.
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.arc(x(spot.x), y(spot.y), 24, 0, Math.PI * 2);
+          ctx.strokeStyle = "#101722";
+          ctx.lineWidth = 10;
+          ctx.stroke();
+          ctx.strokeStyle = "#fff";
+          ctx.lineWidth = 5;
+          ctx.stroke();
+        } else if (spot) {
+          // Only highlight the measured interval. Other outlines in the same
+          // cut may belong to different cavities or separate openings.
+          ctx.save();
+          ctx.translate(x(spot.x), y(spot.y));
+          if (spot.axis === 1) ctx.rotate(Math.PI / 2);
+          const half = (spot.right - spot.left) * scale / 2;
+          ctx.fillStyle = "rgba(255,255,255,0.22)";
+          ctx.fillRect(-half,-10,2*half,20);
+          ctx.fillStyle = "#fff";
+          for (const end of [-half,half]) ctx.fillRect(end - 1.5,-13,3,26);
+          ctx.restore();
+          ctx.setLineDash([]);
+          ctx.fillStyle = "#fff";
+          ctx.strokeStyle = "#101722";
+          ctx.lineWidth = 5;
+          ctx.beginPath();
+          ctx.arc(x(spot.x), y(spot.y), 8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+        setOutside(!spot && !inView && layers.some(({ cut }) => cut.count > 0));
         setStatus("");
       } catch { setStatus("Drawing unavailable."); }
     }
     handle = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(handle);
-  }, [frame, pair, view, mode, scale]);
+  }, [frame, pair, view, mode, scale, spot]);
   const missing = [!pair.before.count && "Before", !pair.after.count && "After"].filter(Boolean).join(" and ");
   const uncertain = pair.before.contacts > 0 || pair.after.contacts > 0;
   return <>
@@ -211,6 +329,10 @@ function Traces({ frame, height, view, mode, pair, focusAt }: DrawingProps & { p
         <span className="shrink-0 border-b-2" style={{ width: bar * scale / pixels * 100 + "%" }} />
         {mm(bar)} mm · {view.zoom}×
       </div>
+      {spot && <p role="status" className="px-2 pb-2 text-sm font-medium">
+        {view.zoom === 1 ? "Look inside the ring." : mode === "Both" ? "This gap filled in at the dot." : mode === "Before" ? "Before · Air at the dot." : "After · Material at the dot."}
+        <span className="sr-only"> Height {height} mm above the original base.</span>
+      </p>}
       {outside && <p role="status" className="pointer-events-none absolute inset-0 grid place-items-center p-3 text-center text-sm">
         Outlines outside this view. Pan or choose Fit.
       </p>}

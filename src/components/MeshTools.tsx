@@ -113,7 +113,7 @@ function EditOutcome({ report }: { report: OperationReport }) {
     {report.thicken && <>
       <EditSize values={report.thicken} />
       {report.thicken.genus_before !== report.thicken.genus_after &&
-        <p className="text-amber-200">Some openings may have closed. Compare a cut through them.</p>}
+        <p className="text-amber-200">Some openings may have closed. Check the ones you need.</p>}
     </>}
     {smooth && report.can_save && <p>{movement === 0 ? "Smoothing left the shape unchanged."
       : `Smoothing moved the surface up to ${movement < 0.01 ? movement.toPrecision(2) : movement.toFixed(2)} mm.`}</p>}
@@ -378,7 +378,10 @@ function PreviewComparison({ projectId, preview, busy, blocked, error, discard, 
   return <>
     {ready && !blocked && state.Before.geometry && state.After.geometry &&
       ["repair", "smooth", "thicken", "solidify"].includes(preview.report.operation) &&
-      <CompareCut before={state.Before.geometry} after={state.After.geometry} original={preview.original} />}
+      <CompareCut before={state.Before.geometry} after={state.After.geometry} original={preview.original}
+        locateGaps={preview.report.operation === "thicken" && !preview.original &&
+          preview.report.can_save && preview.report.watertight && preview.report.input_watertight &&
+          preview.report.quality?.singular_vertices === 0 && !!preview.report.thicken} />}
     <div className="grid gap-2 md:grid-cols-2">
       {(["Before", "After"] as const).map(side => (
         <PreviewPane key={side} pane={state[side]} side={side} update={update}

@@ -26,6 +26,7 @@ export function cutFrame(before: BufferGeometry, after: BufferGeometry) {
   const high = Math.min(a.box.max.z, b.box.max.z);
   return {
     before: a.vertices, after: b.vertices,
+    source: a.box, target: b.box, commonLow: low, commonHigh: high,
     x: (min.x + max.x) / 2, y: (min.y + max.y) / 2, span, base,
     min: min.z - base, max: max.z - base,
     initial: (low < high ? (low + high) / 2 : (min.z + max.z) / 2) - base,
@@ -35,7 +36,7 @@ export type CutFrame = NonNullable<ReturnType<typeof cutFrame>>;
 
 // Yield small work units so a new slider position or closing the dialog can
 // cancel both scans. No partial pair is returned.
-export function* cutPair(frame: CutFrame, height: number) {
+export function* cutPair(frame: CutFrame, height: number, oriented = false) {
   if (!Number.isFinite(height) || height < frame.min || height > frame.max)
     throw new Error("Choose a height within the model.");
   const plane = frame.base + height;
@@ -43,7 +44,7 @@ export function* cutPair(frame: CutFrame, height: number) {
     const faces = vertices.length / 9;
     const result = sectionBuffer(faces);
     for (let start = 0; start < faces; start += 1024) {
-      scanTriangles(vertices, 2, plane, start, Math.min(start + 1024, faces), result);
+      scanTriangles(vertices, 2, plane, start, Math.min(start + 1024, faces), result, oriented);
       yield;
     }
     return result;

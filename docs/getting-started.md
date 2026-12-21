@@ -43,6 +43,8 @@ Choose **Preview change**. For a surface warning, **Preview fixing holes** runs 
 
 For a repair, smoothing, thicker walls or a filled interior, open **Compare a cut**. Set a height above the original base. Dashed lines show the old shape and solid lines show the proposed edit. Switch between **Before** and **After** to check small features. For example, follow the entrance of a birdhouse at several heights. If the opening disappears, discard the edit. These lines show geometry. Your slicer determines where the printer lays material.
 
+When thickening walls, use **Find filled gaps** inside **Compare a cut**. The dot marks a spot where material replaced air. Switch between **Before** and **After** to see what changed there. Choose **Fit** to find that spot on the whole cut. The search samples a few heights and can miss changes. Check any opening that needs to fit another part.
+
 After both views load, choose **Save as new version** or **Discard preview**. Saving selects the new version and keeps the original. Some changes need your confirmation. If a view fails to load, retry it without repeating the edit.
 
 ## Check a thin wall
