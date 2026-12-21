@@ -67,7 +67,7 @@ test('saved-reference retry rejects another owner and an unconfirmed provider se
     const before=db.prepare('SELECT total_changes() AS n').get().n;
     assert.equal((await retry.POST(req('other@example.com'),context)).status,404);
     assert.equal(db.prepare('SELECT total_changes() AS n').get().n,before);
-    global.fetch=async()=>Response.json({status:'running',retry_safe:false});
+    global.fetch=async()=>Response.json({job_id:'remote-fixture',status:'running',retry_safe:false});
     assert.equal((await retry.POST(req(owner),context)).status,409);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM build_tasks WHERE project_id=?').get(p.id).n,0);
   } finally {global.fetch=originalFetch;}
@@ -83,7 +83,7 @@ test('release collection acknowledges recorded safe errors and persists retry pr
     global.fetch=async(url)=>{
       if(String(url).endsWith('/activity')) return Response.json({active:0,uncollected:0,recovery_held:false});
       if(String(url).endsWith('/ack')) { acknowledgements.push(String(url)); return Response.json({ok:true}); }
-      return Response.json({status:'error',retry_safe:true});
+      return Response.json({job_id:String(url).split('/').pop(),status:'error',retry_safe:true});
     };
     const response=await route.GET(new Request('http://local',{headers:{authorization:'Bearer '+'a'.repeat(40)}}));
     assert.equal(response.status,200);
@@ -104,7 +104,7 @@ test('failed acknowledgements retry after reload and preserve proof before clean
         if(++attempts===1) throw Error('lost acknowledgement');
         return Response.json({ok:true});
       }
-      return Response.json({status:'error',retry_safe:true});
+      return Response.json({job_id:String(url).split('/').pop(),status:'error',retry_safe:true});
     };
     const modulePath=require.resolve('../.test-build/lib/meshCollection');
     await assert.rejects(require(modulePath).collectTerminalMeshJobs());
@@ -124,7 +124,7 @@ test('collection waits for remote termination and reconciliation',async()=>{
   try {
     global.fetch=async(url)=>{
       if(String(url).endsWith('/ack')) {acks++;return Response.json({ok:true});}
-      return Response.json(remote);
+      return Response.json({...remote,job_id:j.id});
     };
     const collect=require('../.test-build/lib/meshCollection').collectTerminalMeshJobs;
     await collect();
@@ -161,7 +161,7 @@ test('idle watcher collects failed jobs without waiting for a deployment',async(
   q.updateJob(j.id,{status:'error',remote_job_id:j.id});
   const originalFetch=global.fetch;
   try {
-    global.fetch=async()=>Response.json({status:'error',retry_safe:true,ok:true});
+    global.fetch=async url=>Response.json({job_id:String(url).split('/').pop(),status:'error',retry_safe:true,ok:true});
     require('../.test-build/lib/trellisJob').ensureWatcher();
     const deadline=Date.now()+7000;
     while(!db.prepare('SELECT mesh_acked FROM jobs WHERE id=?').get(j.id).mesh_acked && Date.now()<deadline)
@@ -196,7 +196,7 @@ for (const [reason, downloadStatus] of [['Lost contact with the mesh service', 5
           return new Response(stl);
         }
         if(location.endsWith('/original')) return new Response('',{status:404});
-        return Response.json({status:'done',report:null});
+        return Response.json({job_id:j.id,status:'done',report:null});
       };
       const collect=require('../.test-build/lib/meshCollection').collectTerminalMeshJobs;
       await assert.rejects(collect());
@@ -338,7 +338,7 @@ for (const [pollStatus, retry] of [[404, false], [503, false], [503, true], [200
       assert.equal(rejected.stage, NOT_ADMITTED_STAGE);
       if (retry) await trellis.retryPendingSubmission(rejected);
       const before = q.getJob(id);
-      poll.resolve(Response.json({status:'running', progress:0.4}, {status:pollStatus}));
+      poll.resolve(Response.json({job_id:id, status:'running', progress:0.4}, {status:pollStatus}));
       await new Promise(resolve => setImmediate(resolve));
       assert.deepEqual(q.getJob(id), before);
       await collectTerminalMeshJobs();
@@ -353,3 +353,99 @@ for (const [pollStatus, retry] of [[404, false], [503, false], [503, true], [200
     }
   });
 }
+
+for (const kind of ['accepted', 'lost', 'refused']) {
+  test('late POST ' + kind + ' cannot reopen a completed deterministic job', async () => {
+    const app = require('../.test-build/lib/trellisJob');
+    const storage = require('../.test-build/lib/storage');
+    const renderer = require('../.test-build/lib/openscad'), enrich = require('../.test-build/lib/enrich');
+    const render = renderer.renderStlThumbnail, background = enrich.enrichInBackground;
+    const p = q.createProject('owner@example.invalid', 'Delayed admission');
+    const response = Promise.withResolvers(), original = global.fetch;
+    let id, downloads=0, acknowledgements=0;
+    const bytes = Buffer.alloc(134);
+    bytes.writeUInt32LE(1,80);
+    bytes.writeFloatLE(60,112);
+    try {
+      renderer.renderStlThumbnail = async () => false;
+      enrich.enrichInBackground = () => {};
+      global.fetch = async (url, init) => {
+        if (String(url).endsWith('/jobs')) {
+          id = init.body.get('request_id');
+          return response.promise;
+        }
+        if (String(url).endsWith('/stl')) { downloads++; return new Response(bytes); }
+        if (String(url).endsWith('/original')) return new Response('',{status:404});
+        if (String(url).endsWith('/ack')) { acknowledgements++; return Response.json({ok:true}); }
+        throw Error('unexpected request');
+      };
+      const admission = app.startTrellisJob(p.id,Buffer.from('ref'),'ref.png');
+      const job = q.getJob(id);
+      const remote = {job_id:id,status:'done',report:null};
+      await app.completeRemoteJob(job,remote);
+      const saved = q.getJob(id);
+      assert.equal(saved.status,'done');
+      const download = fs.readFileSync(storage.stlPath(id));
+      if (kind === 'lost') response.reject(Error('Lost POST response'));
+      else if (kind === 'refused') response.resolve(Response.json({
+        detail:{request_id:id,code:'export_unavailable_before_admission'},
+      },{status:503}));
+      else response.resolve(Response.json({job_id:id}));
+      assert.deepEqual(await admission,saved);
+      assert.deepEqual(q.getJob(id),saved);
+      assert.deepEqual(fs.readFileSync(storage.stlPath(id)),download);
+      assert.equal(acknowledgements,1);
+      assert.equal(downloads,1);
+    } finally {
+      renderer.renderStlThumbnail = render;
+      enrich.enrichInBackground = background;
+      global.fetch = original;
+      clearInterval(global.__stlhubJobWatcher); global.__stlhubJobWatcher=undefined;
+      q.deleteProject(p.id);
+    }
+  });
+}
+
+test('only matching mesh receipts can confirm admission, completion or stopped execution', async () => {
+  const app = require('../.test-build/lib/trellisJob');
+  const retry = require('../.test-build/app/api/jobs/[id]/retry/route');
+  const mesh = require('../.test-build/lib/mesh');
+  const collect = require('../.test-build/lib/meshCollection').collectTerminalMeshJobs;
+  const owner='test@example.invalid', p=q.createProject(owner,'wrong response');
+  const original = global.fetch;
+  let posts=0;
+  try {
+    global.fetch = async (_url,init) => {
+      if(init?.method==='POST') posts++;
+      return Response.json({job_id:'other', status:'error', retry_safe:true});
+    };
+    const job=await app.startTrellisJob(p.id,Buffer.from('ref'),'ref.png');
+    assert.equal(job.stage,'confirming reconstruction submission');
+    assert.equal(job.remote_job_id,job.id);
+    const retained=q.getJob(job.id).mesh_submission_json;
+    assert.ok(retained);
+    q.failJob(job.id,'unconfirmed');
+    await assert.rejects(collect(),/confirm/);
+    assert.equal(q.getJob(job.id).mesh_retry_safe,0);
+    assert.equal(q.getJob(job.id).mesh_acked,0);
+    const req = new Request('http://local/retry',{method:'POST',headers:{
+      'X-Laminarauth-Identity':owner,'X-Laminarauth-Identity-Kind':'email','X-Laminarauth-Route':'stlhub-main'
+    }});
+    const answer=await retry.POST(req,{params:Promise.resolve({id:job.id})});
+    assert.equal(answer.status,409);
+    assert.equal(posts,1);
+    await app.retryPendingSubmission(q.getJob(job.id));
+    assert.equal(posts,2);
+    assert.equal(q.getJob(job.id).mesh_submission_json,retained);
+    for (const status of ['queued','done','running','error']) {
+      global.fetch = async () => Response.json({job_id:'other',status});
+      await assert.rejects(mesh.getRemoteJob(job.id),/confirm/);
+      global.fetch = async () => Response.json({status});
+      await assert.rejects(mesh.getRemoteJob(job.id),/confirm/);
+    }
+  } finally {
+    global.fetch=original;
+    clearInterval(global.__stlhubJobWatcher);global.__stlhubJobWatcher=undefined;
+    q.deleteProject(p.id);
+  }
+});
