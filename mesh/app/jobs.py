@@ -159,6 +159,10 @@ def recover() -> None:
                 _persist(job)
             if job.status == "done" and not job.stl_path.is_file():
                 raise ValueError("Missing completed job output: " + str(journal))
+            # A crash can separate committing the marker from the journal.
+            # Resolve it before this process can enqueue work.
+            if _withdrawn(job.job_id) and not job.abandoned:
+                _abandon(job)
             recovered[job.job_id] = job
         _jobs.clear()
         _jobs.update(recovered)
@@ -202,19 +206,68 @@ def abandon(job_id: str) -> None:
     # A concurrent deletion must observe the published job or a refusal.
     with _admission_lock, _lock:
         job = get(job_id)
-        if job is None:
-            return
-        job.abandoned = True
-        # Restart also queues reconnects. Keep observing any possible remote
-        # execution, even after deletion, until its own receipt proves stop.
-        state = job.provider_state
-        if job.status == "queued" and (state is None or (isinstance(state, dict) and state.get("submitted") is False)):
-            job.status, job.stage = "error", "cancelled"
-            job.error = "Project deleted before reconstruction started."
-            job.finished_at = time.time()
-        if job.status in {"done", "error"}:
-            job.collected = True
-        _persist(job)
+        if job is not None:
+            _abandon(job)
+
+
+def _abandon(job: Job) -> None:
+    job.abandoned = True
+    # Restart also queues reconnects. Keep observing any possible remote
+    # execution, even after deletion, until its own receipt proves stop.
+    state = job.provider_state
+    if job.status == "queued" and (state is None or (isinstance(state, dict) and state.get("submitted") is False)):
+        job.status, job.stage = "error", "cancelled"
+        job.error = "Project deleted before reconstruction started."
+        job.finished_at = time.time()
+    if job.status in {"done", "error"}:
+        job.collected = True
+    _persist(job)
+
+
+def _marker(key: uuid.UUID) -> Path:
+    # Keep only the canonical ID outside all reaped artifact directories.
+    return WORK_ROOT / (".withdrawn-" + key.hex)
+
+
+def _withdrawn(job_id: str) -> bool:
+    try:
+        _marker(uuid.UUID(job_id)).lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def withdraw(job_id: str) -> None:
+    """Close new admission permanently after the app has committed deletion."""
+    global _storage_error
+    key = uuid.UUID(job_id)
+    if job_id not in {key.hex, str(key)}:
+        raise ValueError("Expected a canonical or legacy job ID")
+    with _admission_lock, _lock:
+        recover()
+        if _storage_error:
+            raise RuntimeError(_storage_error)
+        # Server-assigned legacy IDs use hex, client-assigned IDs use hyphens.
+        matches = [j for alias in (key.hex, str(key)) if (j := _jobs.get(alias))]
+        if len(matches) > 1:
+            raise RuntimeError("Ambiguous reconstruction ID")
+        try:
+            # Repeat both syncs even when retrying an uncertain response.
+            fd = os.open(_marker(key), os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            fd = os.open(WORK_ROOT, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            _storage_error = "Withdrawal persistence failed; operator recovery required"
+            raise
+        for job in matches:
+            _abandon(job)
 
 
 def activity() -> dict:
@@ -259,6 +312,8 @@ def _admit(image_bytes, filename, seed, resolution, ss_sampling_steps,
                 (seed, resolution, ss_sampling_steps, decimation_target, target_max_mm, allow_voxel_remesh)):
                 raise ValueError("Request identifier already belongs to different input")
             return existing
+        if _withdrawn(job_id):
+            raise ValueError("Reconstruction request withdrawn")
     if recovery_held():
         raise RuntimeError("GPU recovery pending; no new reconstruction was accepted.")
     provider_state = durable_trellis.admission_state(job_id, trellis.TRELLIS_URL)
@@ -338,12 +393,13 @@ def _run_forever() -> None:
             _process(job)
         except Exception as exc:  # one bad job must not kill the worker
             log.exception("job %s failed", job_id)
-            job.status = "error"
-            job.stage = "interrupted" if job.remote_started is not False and not job.remote_finished else "failed"
-            job.error = str(exc)
-            job.finished_at = time.time()
-            job.collected = job.abandoned
-            _persist(job)
+            with _lock:
+                job.status = "error"
+                job.stage = "interrupted" if job.remote_started is not False and not job.remote_finished else "failed"
+                job.error = str(exc)
+                job.finished_at = time.time()
+                job.collected = job.abandoned
+                _persist(job)
         finally:
             _pending.task_done()
 

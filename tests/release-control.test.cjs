@@ -81,7 +81,7 @@ test('release collection acknowledges recorded safe errors and persists retry pr
   const originalFetch=global.fetch, acknowledgements=[];
   try {
     global.fetch=async(url)=>{
-      if(String(url).endsWith('/activity')) return Response.json({active:0,uncollected:0,recovery_held:false});
+      if(String(url).endsWith('/activity')) return Response.json({active:0,uncollected:0,recovery_held:false,withdrawal_version:1});
       if(String(url).endsWith('/ack')) { acknowledgements.push(String(url)); return Response.json({ok:true}); }
       return Response.json({job_id:String(url).split('/').pop(),status:'error',retry_safe:true});
     };

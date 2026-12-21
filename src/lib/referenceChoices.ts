@@ -55,6 +55,7 @@ export async function selectReferenceCandidate(projectId: string, candidateId: s
   const job=await startTrellisJob(projectId,selection.image,"selected-reference.png",{
     prompt:selection.brief,referenceSource:"generated",referenceModel:selection.model,
   });
+  if (!job) return privateJson({error:"Project not found."},{status:404});
   db.prepare("UPDATE reference_sets SET job_id=?, status='selected' WHERE id=?").run(job.id,selection.set_id);
   return privateJson({selectedCandidateId:candidateId,job},{status:job.status==="error"?502:202});
 }

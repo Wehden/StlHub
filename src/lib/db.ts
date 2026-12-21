@@ -25,6 +25,8 @@ function createDb() {
   try {
     enableWal(db);
     db.pragma("foreign_keys = ON");
+    // A delivered withdrawal must never outlive its deletion commit.
+    db.pragma("synchronous = FULL");
 
     // The schema work below runs as ONE immediate transaction. `next build` and a
     // rolling deploy both evaluate this module in several processes at once, and
@@ -43,6 +45,9 @@ function createDb() {
 
 function migrate(db: Database.Database) {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS mesh_withdrawals (
+      remote_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0
+    );
     CREATE TABLE IF NOT EXISTS release_control (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), release_id TEXT NOT NULL, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS release_admissions (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
   `);

@@ -130,6 +130,7 @@ export async function executeImage(request: Request, { params }: { params: Promi
       prompt: reviewIntent,
       referenceSource: "upload",
     });
+    if (!job) return privateJson({ error: "Project not found." }, { status: 404 });
     touchProject(id);
     if (job.status === "error") {
       return privateJson({ error: job.error, job, brief: reading }, { status: 502 });

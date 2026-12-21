@@ -282,3 +282,36 @@ missing inventory, scanner failures, or reported vulnerabilities block image
 publication. The `mesh-package-audit` artifact retains the inventory and report.
 This checks Python packages, not operating-system packages or model quality.
 The image upgrades its base installer to pip 26.3 before installing requirements.
+
+## Reconstruction withdrawal and rollback
+
+Keep the existing drained, single-writer rollout order. Deploy mesh before app,
+on the existing work PVC. The new app requires `withdrawal_version: 1` from
+mesh `GET /activity` before deleting projects with remote work. Release
+verification also requires this version, explicit idle values, no reconciliation
+hold and zero `withdrawals` in the app's release status. Never use an empty
+queue as proof that a GPU execution stopped.
+
+The app commits one `mesh_withdrawals` row per remote ID in the same transaction
+that removes the project. The watcher retries pending rows, including during a
+drain, eight at a time. A missed acknowledgement or outage leaves deletion
+pending. Inspect the count and oldest creation time with
+`SELECT COUNT(*), MIN(created_at) FROM mesh_withdrawals;`. Check mesh readiness,
+PVC health, free inodes, worker logs and connectivity before retrying a release.
+Allow the watcher to finish. Do not clear rows manually. A failed file sweep
+can leave partially removed files or an already abandoned job on a retained
+project. Retry deletion after the underlying error is resolved.
+
+The worker syncs a permanent empty `/work/.withdrawn-<uuid hex>` marker for
+each withdrawn ID. Reaping the job never removes this marker. Preserve dotfiles
+and the worker journal together. The app backup CronJob backs up /data only.
+It cannot restore lost worker markers. After worker storage loss or a restore
+from unequal points in time, keep admissions closed and reconcile withdrawal
+history, saved job identities and any running provider executions before
+resuming. A restored app may contain jobs that have already been withdrawn.
+
+For rollback keep a compatible worker that enforces existing markers even after
+the app outbox is empty. Never replace the app with a writer that ignores
+withdrawals or permits new unprotected deletions. Use a compatible forward fix
+if no such previous images exist. Preserve the [frame recovery requirements](trellis-frame.md)
+and the recorded export protocol for all outstanding work.
