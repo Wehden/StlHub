@@ -360,7 +360,6 @@ export function describeOutcome(report: import("./mesh").MeshReport | null): str
     `- Bodies: ${report.bodies_in} in, ${report.bodies_out} out`,
     `- Faces: ${report.faces_in.toLocaleString()} in, ${report.faces_out.toLocaleString()} out`,
   ];
-  if (report.export_mode === "surface-v1") lines.push("- TRELLIS export mode: surface-v1");
   if (report.volume_drift_pct !== null) {
     lines.push(`- Volume drift: ${report.volume_drift_pct.toFixed(4)}%`);
   }

@@ -296,12 +296,12 @@ test('only a matching first-call export rejection is definitive, no stopped proo
   }
 });
 
-test('only a confirmed surface report labels the saved reconstruction', () => {
+test('export mode stays out of chat for both legacy and surface exports', () => {
   const { describeOutcome } = require('../.test-build/lib/trellisJob');
   const report = { watertight: true, bodies_in: 1, bodies_out: 1, faces_in: 12, faces_out: 12,
     volume_drift_pct: null, rungs: [], refused: null };
   assert.doesNotMatch(describeOutcome(report), /surface-v1/);
-  assert.match(describeOutcome({...report, export_mode: 'surface-v1'}), /TRELLIS export mode: surface-v1/);
+  assert.equal(describeOutcome({...report, export_mode: 'surface-v1'}), describeOutcome(report));
 });
 
 for (const [pollStatus, retry] of [[404, false], [503, false], [503, true], [200, true]]) {
