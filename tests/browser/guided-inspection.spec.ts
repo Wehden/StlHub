@@ -13,7 +13,7 @@ const report = { operation: "orient", rotation: { axis: "x", degrees: 90 }, stre
 function generation(id: string, source = "imported") {
   return { id, project_id: "qa-guided", created_at: 1000, has_stl: 1, has_thumbnail: 1, scad_code: "", error: null, source, method: source === "imported" ? "imported-stl" : "uploaded-image", caption: null, caption_tags: null, review_matches: null, review_json: null, printability_json: null, vlm_endpoint: null, model_attribution: null, raw_available: 0, operation_report: null as string | null, engineering_review: null, parent_generation_id: null as string | null };
 }
-async function fixture(page: Page, options: { delayed?: boolean; expired?: boolean; empty?: boolean; fail?: boolean; material?: boolean; colored?: boolean; invalid?: boolean; thin?: boolean; pinched?: boolean; broken?: boolean; stalePreview?: boolean; proposals?: boolean } = {}) {
+async function fixture(page: Page, options: { savedFill?: boolean; delayed?: boolean; expired?: boolean; empty?: boolean; fail?: boolean; material?: boolean; colored?: boolean; invalid?: boolean; thin?: boolean; pinched?: boolean; broken?: boolean; stalePreview?: boolean; proposals?: boolean } = {}) {
   let owner = "qa@example.invalid";
   const versions = options.empty ? [] : [generation("version-a"), generation("version-b", "trellis")];
   if (options.thin || options.pinched) versions[1].operation_report = JSON.stringify({
@@ -22,6 +22,10 @@ async function fixture(page: Page, options: { delayed?: boolean; expired?: boole
   if (options.broken) versions[1].operation_report = JSON.stringify({
     ...report, watertight: false, quality: { boundary_edges: 182, nonmanifold_edges: 116,
       surface_components: 130, warnings: [], unchecked: [], thin_region_screen: null },
+  });
+  if (options.savedFill) versions[1].operation_report = JSON.stringify({
+    ...report, operation: "cavities", rotation: null,
+    cavities: { before_mm3: 10, after_mm3: 15, voids_mm3: [2, 3], heights_mm: [1, 2] },
   });
   if (options.colored) versions[1].scad_code = "cube(1);";
   const created = Date.now() - 10000;
@@ -1379,4 +1383,18 @@ test("sealed fill needs a visible change and fresh consent for this preview", as
   const pending = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/mesh"));
   await save.click();
   expect((await pending).postDataJSON()).toEqual({ previewId: "fill-2", generationId: "version-b", acceptMaterialChange: true });
+});
+
+test("identify the filled version when the outside looks the same", async ({ page }) => {
+  await page.setViewportSize({width: 320, height: 640});
+  await fixture(page, {savedFill: true});
+  const selected = page.getByText("Version 2 · Filled 2 sealed spaces", {exact: true});
+  const thumb = page.getByRole("button", {name: "Version 2, Filled 2 sealed spaces"});
+  await expect(selected).toBeVisible();
+  await expect(thumb).toHaveAttribute("title", /^Filled 2 sealed spaces/);
+  await select(page, 1);
+  await expect(selected).toHaveCount(0);
+  await thumb.click();
+  await expect(selected).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
 });

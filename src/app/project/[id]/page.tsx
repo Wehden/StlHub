@@ -51,6 +51,28 @@ function parseJson<T>(raw: string | null): T | null {
   }
 }
 
+// A closed interior can look identical to its hollow parent in a thumbnail.
+function editCaption(report: OperationReport | null) {
+  switch (report?.operation) {
+    case "cavities": {
+      const volumes = report.cavities?.voids_mm3;
+      if (!Array.isArray(volumes) || !volumes.length || volumes.length > 7 ||
+          !volumes.every(v => Number.isFinite(v) && v > 0)) return null;
+      return volumes.length === 1 ? "Filled 1 sealed space" : `Filled ${volumes.length} sealed spaces`;
+    }
+    case "solidify": return "Rebuilt and filled";
+    case "orient": return "Rotated";
+    case "repair": return "Repaired";
+    case "smooth": return "Smoothed";
+    case "thicken": return "Thickened walls";
+    case "resize": {
+      const mm = report.resize?.target_longest_mm;
+      return mm && Number.isFinite(mm) && mm > 0 ? `Resized to ${mm} mm` : "Resized";
+    }
+    default: return null;
+  }
+}
+
 const SEVERITY_COLOR: Record<string, string> = {
   high: "text-red-400",
   medium: "text-amber-400",
@@ -506,6 +528,7 @@ function ProjectWorkspace({ id }: { id: string }) {
     ? (jobs.find((j) => j.generation_id === latestGeneration.id) ?? null)
     : null;
   const editReport = parseJson<OperationReport>(latestGeneration?.operation_report ?? null);
+  const selectedEdit = editCaption(editReport);
   const sourceReport = parseJson<MeshReport>(sourceJob?.report_json ?? null);
 
   // Results only live for one uninterrupted view of these saved bytes.
@@ -962,17 +985,22 @@ function ProjectWorkspace({ id }: { id: string }) {
             <div className="border-t border-border px-4 py-2">
               <p className="mb-1.5 text-[10px] uppercase tracking-wide text-neutral-500">
                 Versions · {versions.length}
+                {selectedEdit && <span className="ml-3 text-xs normal-case tracking-normal text-neutral-300">
+                  Version {version} · {selectedEdit}
+                </span>}
               </p>
               <div className="flex gap-2 overflow-x-auto pb-1">
                 {versions.map((v) => {
                   const selected = v.id === latestGeneration?.id;
+                  const label = editCaption(parseJson<OperationReport>(v.operation_report)) ??
+                    (v.operation_report ? "Mesh edit" : METHOD_BADGE[v.method] ?? v.method);
                   return (
                     <button
                       key={v.id}
                       onClick={() => setPinnedGenerationId(v.id)}
                       aria-pressed={selected}
-                      aria-label={`Version ${generations.indexOf(v) + 1}, ${METHOD_BADGE[v.method] ?? v.method}`}
-                      title={`${v.operation_report ? "Mesh edit" : (METHOD_BADGE[v.method] ?? v.method)} · ${new Date(
+                      aria-label={`Version ${generations.indexOf(v) + 1}, ${label}`}
+                      title={`${label} · ${new Date(
                         v.created_at
                       ).toLocaleString()}`}
                       className={`shrink-0 overflow-hidden rounded-lg border transition ${
