@@ -1,8 +1,8 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { previewSaveBlocked } from "@/lib/guidedInspection";
 import { PrintCheck } from "./PrintCheck";
-import { ModelViewer } from "./ModelViewer";
+import { ModelViewer, type PreviewStatus } from "./ModelViewer";
 import type { Generation, MeshQuality } from "@/lib/types";
 import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
 
@@ -177,11 +177,9 @@ export function MeshTools({
     return () => clearInterval(timer);
   }, []);
   const blocked = preview ? previewSaveBlocked(preview.parent, generation?.id ?? null, preview.created, now) : null;
-  const needsAcceptance = preview?.report.material_change || preview?.report.operation === "resize";
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<{source: string; message: string} | null>(null);
   const error = failure?.source === generation?.id ? failure?.message : null;
-  const [acceptedId, setAcceptedId] = useState<string | null>(null);
   async function request(body: object) {
     if ("previewId" in body && preview && previewSaveBlocked(preview.parent, generation?.id ?? null, preview.created, Date.now())) return;
     setBusy(true);
@@ -244,74 +242,124 @@ export function MeshTools({
               <p className="text-sm text-amber-300">Each view fits its model independently, so the two may look identical. Compare the dimensions above.</p>
             </div>
           )}
-          <div className="grid gap-2 md:grid-cols-2">
-            <div>
-              <p className="mb-1 text-xs">Before</p>
-              <div className="h-80">
-                <ModelViewer
-                  previewSide={preview.report.operation === "thicken" ? "Before" : undefined}
-                  url={`/api/projects/${projectId}/mesh?preview=${preview.id}&original=1`}
-                />
-              </div>
-            </div>
-            <div>
-              <p className="mb-1 text-xs">After</p>
-              <div className="h-80">
-                <ModelViewer
-                  previewSide={preview.report.operation === "thicken" ? "After" : undefined}
-                  url={`/api/projects/${projectId}/mesh?preview=${preview.id}`}
-                />
-              </div>
-            </div>
-          </div>
-          {error && (
-            <p role="alert" className="text-sm text-red-400">
-              {error}
-            </p>
-          )}
-          {preview.report.operation !== "resize" && <MeshReport report={preview.report} />}
-          {needsAcceptance && (
-            <label className="flex gap-2 text-xs text-amber-300">
-              <input
-                type="checkbox"
-                checked={acceptedId === preview.id}
-                onChange={(e) =>
-                  setAcceptedId(e.target.checked ? preview.id : null)
-                }
-              />
-              {preview.report.operation === "resize" ? "I accept the new size, including the scaled holes, clearances and wall thickness." :
-                preview.report.operation === "thicken" ? "I accept changed dimensions, narrower openings or full closures, and fused details." :
-                preview.report.operation === "solidify" ? "I inspected the preview and accept filling cavities and the reported surface changes." : "I inspected and accept the reported surface change."}
-            </label>
-          )}
-          <div className="flex flex-wrap gap-3">
-            <button
-              disabled={
-                busy ||
-                Boolean(blocked) ||
-                !preview.report.can_save ||
-                (needsAcceptance && acceptedId !== preview.id)
-              }
-              onClick={() =>
-                void request({
-                  previewId: preview.id,
-                  acceptMaterialChange: acceptedId === preview.id,
-                })
-              }
-              className="rounded bg-accent px-3 py-2 text-xs disabled:opacity-40"
-            >
-              Save as new version
-            </button>
-            <button
-              disabled={busy}
-              onClick={() => {setFailure(null); onPreview(null);}}
-              className="text-xs text-neutral-400"
-            >
-              Discard preview
-            </button>
-          </div>
+          <PreviewComparison
+            key={JSON.stringify([projectId, generation.id, preview.parent, preview.id, preview.created])}
+            projectId={projectId} preview={preview} busy={busy} blocked={!!blocked} error={error ?? null}
+            discard={() => { setFailure(null); onPreview(null); }}
+            save={acceptMaterialChange => void request({ previewId: preview.id, acceptMaterialChange })}
+          />
         </dialog>
       )}
     </section>
   );
+}
+
+// A renderer error belongs to one pane. Keep the dialog and discard action usable.
+class PreviewBoundary extends Component<{ children: ReactNode; onFailure: () => void }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch() { this.props.onFailure(); }
+  render() { return this.state.failed ? null : this.props.children; }
+}
+
+type Side = "Before" | "After";
+type Pane = { attempt: number; status: PreviewStatus };
+const initialPane: Pane = { attempt: 0, status: "loading" };
+
+function PreviewPane({ side, url, sections, pane, update }: {
+  side: Side; url: string; sections: boolean; pane: Pane;
+  update: (side: Side, attempt: number, status: PreviewStatus) => void;
+}) {
+  const { attempt, status } = pane;
+  const report = useCallback((next: PreviewStatus) => update(side, attempt, next), [update, side, attempt]);
+  useEffect(() => {
+    if (status !== "loading") return;
+    const timeout = setTimeout(() => report("failed"), 30_000);
+    return () => clearTimeout(timeout);
+  }, [report, status]);
+  return <div className="min-w-0">
+    <p className="mb-1 text-xs">{side}</p>
+    <div className="h-80">
+      {status === "failed" ? (
+        <div className="flex h-full flex-col items-center justify-center gap-3 bg-background p-3 text-center">
+          <p role="alert">Couldn’t show the {side.toLowerCase()} view.</p>
+          <button type="button" className={field} onClick={() => report("loading")}>Retry {side.toLowerCase()} view</button>
+        </div>
+      ) : (
+        <PreviewBoundary key={attempt} onFailure={() => report("failed")}>
+          <ModelViewer url={url} previewSide={sections ? side : undefined} onPreviewStatus={report} />
+        </PreviewBoundary>
+      )}
+    </div>
+  </div>;
+}
+
+// Remount for each preview and source. A late draw from an older attempt
+// cannot unlock the current comparison or restore a previous acknowledgement.
+function PreviewComparison({ projectId, preview, busy, blocked, error, discard, save }: {
+  projectId: string; preview: MeshPreview; busy: boolean; blocked: boolean; error: string | null;
+  discard: () => void; save: (accepted: boolean) => void;
+}) {
+  const [state, setState] = useState({ Before: initialPane, After: initialPane, accepted: false });
+  const update = useCallback((side: Side, attempt: number, status: PreviewStatus) => {
+    setState(previous => {
+      const pane = previous[side];
+      if (pane.attempt !== attempt || (pane.status === "failed" && status !== "loading")) return previous;
+      return { ...previous, [side]: { status, attempt: pane.status === "failed" ? attempt + 1 : attempt }, accepted: false };
+    });
+  }, []);
+  const ready = state.Before.status === "ready" && state.After.status === "ready";
+  const failed = state.Before.status === "failed" || state.After.status === "failed";
+  const needsAcceptance = preview.report.material_change || preview.report.operation === "resize";
+  const url = `/api/projects/${projectId}/mesh?preview=${preview.id}`;
+  return <>
+    <div className="grid gap-2 md:grid-cols-2">
+      {(["Before", "After"] as const).map(side => (
+        <PreviewPane key={side} pane={state[side]} side={side} update={update}
+          sections={preview.report.operation === "thicken"} url={side === "Before" ? url + "&original=1" : url} />
+      ))}
+    </div>
+    {!ready && <p role="status" className="text-sm text-neutral-200">
+      {failed ? "Retry the missing view or discard this preview." : "Loading both views before you can save…"}
+    </p>}
+    {error && (
+      <p role="alert" className="text-sm text-red-400">
+        {error}
+      </p>
+    )}
+    {preview.report.operation !== "resize" && <MeshReport report={preview.report} />}
+    {needsAcceptance && (
+      <label className="flex gap-2 text-xs text-amber-300">
+        <input
+          type="checkbox"
+          disabled={!ready || blocked || busy}
+          checked={state.accepted}
+          onChange={e => {
+            const accepted = e.target.checked;
+            setState(previous => previous.Before.status === "ready" && previous.After.status === "ready"
+              ? { ...previous, accepted } : previous);
+          }}
+        />
+        {preview.report.operation === "resize" ? "I accept the new size, including the scaled holes, clearances and wall thickness." :
+          preview.report.operation === "thicken" ? "I accept changed dimensions, narrower openings or full closures, and fused details." :
+          preview.report.operation === "solidify" ? "I inspected the preview and accept filling cavities and the reported surface changes." : "I inspected and accept the reported surface change."}
+      </label>
+    )}
+    <div className="flex flex-wrap gap-3">
+      <button
+        disabled={busy || blocked || !ready || !preview.report.can_save || (needsAcceptance && !state.accepted)}
+        onClick={() => save(state.accepted)}
+        className="min-h-11 rounded bg-accent px-3 py-2 text-sm text-background disabled:opacity-40"
+      >
+        Save as new version
+      </button>
+      <button
+        disabled={busy}
+        onClick={discard}
+        className="min-h-11 text-sm text-neutral-300"
+      >
+        Discard preview
+      </button>
+    </div>
+  </>;
 }

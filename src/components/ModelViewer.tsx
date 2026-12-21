@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LayerPreview } from "./LayerPreview";
 import { PrintCheck, printCheck } from "./PrintCheck";
 import { wallSpots } from "@/lib/wallSpots";
@@ -9,13 +9,14 @@ import type { OperationReport } from "@/lib/meshOperations";
 import { Canvas } from "@react-three/fiber";
 import { Bounds, OrbitControls } from "@react-three/drei";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
-import { Color, SRGBColorSpace, type BufferGeometry } from "three";
+import { Color, SRGBColorSpace, Vector3, type BufferGeometry } from "three";
 import { SectionInspector, SpotInspector } from "./SectionInspector";
 import type { ColorPreview } from "@/lib/preview";
 
 type Part = { geometry: BufferGeometry; color: Color; opacity: number };
 
-type ViewerProps = { layerVersion?: { id: string; version: number }; report?: MeshReport | OperationReport; url: string; colorUrl?: string; showMeasurements?: boolean; previewSide?: "Before" | "After" };
+export type PreviewStatus = "loading" | "ready" | "failed";
+type ViewerProps = { onPreviewStatus?: (status: PreviewStatus) => void; layerVersion?: { id: string; version: number }; report?: MeshReport | OperationReport; url: string; colorUrl?: string; showMeasurements?: boolean; previewSide?: "Before" | "After" };
 
 function savedMeasurements(geometry: BufferGeometry) {
   const vertices = geometry.getAttribute("position")?.count;
@@ -30,7 +31,37 @@ function savedMeasurements(geometry: BufferGeometry) {
   return `X × Y × Z · ${size} mm (assumed) · ${triangles.toLocaleString()} ${triangles === 1 ? "triangle" : "triangles"}`;
 }
 
-function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report, layerVersion }: ViewerProps) {
+// STLLoader can return an empty geometry or triangles that collapse to a line.
+// A bad preview must never count as a visual comparison.
+function checkPreview(geometry: BufferGeometry) {
+  const positions = geometry.getAttribute("position");
+  const normals = geometry.getAttribute("normal");
+  if (!positions?.count || positions.count % 3 || normals?.count !== positions.count ||
+      !positions.array.every(Number.isFinite) || !normals.array.every(Number.isFinite))
+    throw new Error("Incomplete preview");
+  const a = new Vector3(), b = new Vector3(), c = new Vector3();
+  for (let i = 0; i < positions.count; i += 3) {
+    a.fromBufferAttribute(positions, i);
+    b.fromBufferAttribute(positions, i + 1).sub(a);
+    c.fromBufferAttribute(positions, i + 2).sub(a);
+    if (b.cross(c).lengthSq() > 0) return;
+  }
+  throw new Error("Empty preview");
+}
+
+function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report, layerVersion, onPreviewStatus }: ViewerProps) {
+  const rendered = useRef(false);
+  const activeCanvas = useRef<HTMLCanvasElement | null>(null);
+  const observeCanvas = useCallback((canvas: HTMLCanvasElement | null) => {
+    if (!onPreviewStatus || !canvas) return;
+    activeCanvas.current = canvas;
+    const lost = () => onPreviewStatus("failed");
+    canvas.addEventListener("webglcontextlost", lost);
+    return () => {
+      activeCanvas.current = null;
+      canvas.removeEventListener("webglcontextlost", lost);
+    };
+  }, [onPreviewStatus]);
   const [measurements, setMeasurements] = useState("Measuring…");
   const [saved, setSaved] = useState<BufferGeometry | null>(null);
   const [source, setSource] = useState<ArrayBuffer | null>(null);
@@ -63,11 +94,18 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report, la
     }
     async function load() {
       try {
-        const response = await fetch(url, { signal: controller.signal });
+        const response = await fetch(url, { signal: controller.signal, redirect: onPreviewStatus ? "error" : "follow" });
         if (!response.ok) throw new Error('STL unavailable');
         const data = await response.arrayBuffer();
         if (controller.signal.aborted) return;
+        if (onPreviewStatus) {
+          // Avoid handing an invalid binary face count to the loader.
+          const ascii = new TextDecoder().decode(data.slice(0, 9)).trimStart().startsWith("solid");
+          if (!ascii && (data.byteLength < 134 || 84 + 50 * new DataView(data).getUint32(80, true) !== data.byteLength))
+            throw new Error("Invalid preview");
+        }
         const geometry = parse(data);
+        if (onPreviewStatus) checkPreview(geometry);
         // Color parts can differ from the printable STL. Measure only the download.
         if (showMeasurements || previewSide) {
           setMeasurements(savedMeasurements(geometry));
@@ -81,6 +119,7 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report, la
           setSaved(null);
           setMeasurements("Size unavailable");
           setStatus("Unable to load this model.");
+          onPreviewStatus?.("failed");
         }
         return;
       }
@@ -105,13 +144,13 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report, la
       controller.abort();
       for (const geometry of geometries) geometry.dispose();
     };
-  }, [url, colorUrl, showMeasurements, previewSide, layerVersion?.id]);
+  }, [url, colorUrl, showMeasurements, previewSide, layerVersion?.id, onPreviewStatus]);
 
   const visible = active && saved ? [{ geometry: saved, color: new Color("#80afe0"), opacity: 1 }] : parts;
   return (
     <div className="flex h-full w-full flex-col">
       <div className={showMeasurements ? "relative h-[clamp(230px,46dvh,560px)] lg:h-[clamp(300px,calc(100dvh-390px),700px)]" : "relative min-h-0 flex-1"}>
-        <Canvas key={reset} frameloop="demand" shadows camera={{ position: [120, 100, 120], up: [0, 0, 1], fov: 40 }}>
+        <Canvas ref={observeCanvas} key={reset} frameloop="demand" shadows camera={{ position: [120, 100, 120], up: [0, 0, 1], fov: 40 }}>
           <color attach="background" args={["#111318"]} />
           <ambientLight intensity={1.15} />
           <directionalLight position={[80, 120, 60]} intensity={1.9} castShadow />
@@ -119,7 +158,13 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report, la
           {visible.length > 0 && (
             <Bounds key={visible.map(p => p.geometry.uuid).join(',')} fit clip observe margin={1.28}>
               {visible.map(part => (
-                <mesh key={part.geometry.uuid} geometry={part.geometry} castShadow receiveShadow>
+                <mesh key={part.geometry.uuid} geometry={part.geometry} castShadow receiveShadow
+                  onAfterRender={renderer => {
+                    if (!onPreviewStatus || rendered.current || renderer.domElement !== activeCanvas.current ||
+                        renderer.getContext().isContextLost()) return;
+                    rendered.current = true;
+                    onPreviewStatus("ready");
+                  }}>
                   <meshStandardMaterial color={part.color} opacity={part.opacity} transparent={part.opacity < 1} roughness={0.65} metalness={0} />
                 </mesh>
               ))}
@@ -152,7 +197,12 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report, la
           )}
           <OrbitControls makeDefault enableDamping dampingFactor={0.1} />
         </Canvas>
-        {saved && <button type="button" className="absolute right-2 top-2 rounded-md bg-black/60 px-3 py-2 text-xs text-neutral-200 hover:text-white" onClick={() => setReset(n => n + 1)}>Reset view</button>}
+        {saved && <button type="button" className="absolute right-2 top-2 rounded-md bg-black/60 px-3 py-2 text-xs text-neutral-200 hover:text-white" onClick={() => {
+          activeCanvas.current = null;
+          rendered.current = false;
+          onPreviewStatus?.("loading");
+          setReset(n => n + 1);
+        }}>Reset view</button>}
         {status && <p role="status" className="pointer-events-none absolute bottom-3 left-3 right-3 text-center text-xs text-neutral-400">{status}</p>}
       </div>
       {(showMeasurements || previewSide) && (
@@ -179,7 +229,7 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report, la
   );
 }
 
-export function ModelViewer({ url, colorUrl, showMeasurements, previewSide, report, layerVersion }: Omit<ViewerProps, "url"> & { url: string | null }) {
+export function ModelViewer({ url, colorUrl, showMeasurements, previewSide, report, layerVersion, onPreviewStatus }: Omit<ViewerProps, "url"> & { url: string | null }) {
   if (!url) {
     return (
       <div className="flex min-h-56 items-center justify-center text-sm text-neutral-500">
@@ -187,5 +237,5 @@ export function ModelViewer({ url, colorUrl, showMeasurements, previewSide, repo
       </div>
     );
   }
-  return <LoadedViewer key={url + (layerVersion?.id ?? "")} layerVersion={layerVersion} report={report} url={url} colorUrl={colorUrl} showMeasurements={showMeasurements} previewSide={previewSide} />;
+  return <LoadedViewer onPreviewStatus={onPreviewStatus} key={url + (layerVersion?.id ?? "")} layerVersion={layerVersion} report={report} url={url} colorUrl={colorUrl} showMeasurements={showMeasurements} previewSide={previewSide} />;
 }
