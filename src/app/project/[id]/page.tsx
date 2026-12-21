@@ -838,7 +838,7 @@ function ProjectWorkspace({ id }: { id: string }) {
             <span className="text-xs text-neutral-500">
               {latestGeneration
                 ? `Version ${version}`
-                : lastGeneration?.error ? "Last generation failed to compile" : "No successful render yet"}
+                : selectionMissing ? "Choose a saved version" : lastGeneration?.error ? "Last generation failed to compile" : "No successful render yet"}
             </span>
             <div className="flex gap-3">
               {latestGeneration?.scad_code && <button

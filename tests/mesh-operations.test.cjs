@@ -25,6 +25,7 @@ const report = {
   operation: "smooth",
   strength: "medium",
   watertight: true,
+  quality: { singular_vertices: 0 },
   can_save: true,
   material_change: false,
   warnings: [],
@@ -498,7 +499,7 @@ test("thickening validates the measured result and requires a separate acknowled
       source_stl: Buffer.from("original").toString("base64"),
       report: { ...report, operation:"thicken", material_change:true,
         thicken:{before_mm:[3,4,5],after_mm:[4,5,6],pitch_mm:0.15,offset_mm:0.45,genus_before:1,genus_after:genusAfter},
-        quality:{surface_components:1,thin_region_screen:screen} },
+        quality:{singular_vertices:0,surface_components:1,thin_region_screen:screen} },
     });
     assert.equal((await send(edit)).status,422);
     screen.hits=256;
@@ -512,4 +513,55 @@ test("thickening validates the measured result and requires a separate acknowled
     assert.equal(fs.readFileSync(storage.stlPath(g.id),"utf8"),"original");
     assert.equal(fs.readFileSync(storage.stlPath(generation.id),"utf8"),"offset");
   } finally {mesh.operateMesh=previous;}
+});
+
+test("closed edits require explicit zero point contacts at preview and save, even through chat", async () => {
+  const { p, g, owner } = seed();
+  const previous = mesh.operateMesh;
+  const llm = require("../.test-build/lib/llm");
+  const route = llm.routeMeshChat;
+  const send = body => api.POST(req(owner, body), ctx(p.id));
+  const request = { generationId: g.id, operation: "repair" };
+  try {
+    let result;
+    mesh.operateMesh = async () => ({ ...(await previous()), report: result });
+    for (const operation of ["repair", "solidify"]) {
+      for (const change of [{operation:"smooth"}, {watertight:false}, {quality:undefined},
+        ...[null, undefined, "0", false, 1, -1].map(singular_vertices => ({quality:{singular_vertices}}))]) {
+        result = { ...report, operation, ...change };
+        assert.equal((await send({ ...request, operation })).status, 422);
+      }
+    }
+    llm.routeMeshChat = async () => "repair";
+    result = { ...report, operation: "repair", quality:{singular_vertices:2} };
+    const chat = await require("../.test-build/lib/chatTask").executeChat(
+      req(owner,{message:"fix holes", generationId:g.id}), ctx(p.id));
+    const body = await chat.json();
+    assert.match(body.assistantMessage.content, /touch at a point/);
+    assert.equal(body.preview, undefined);
+    assert.equal(fs.existsSync(storage.editDirectory(p.id)), false);
+
+    result = { ...report, operation: "repair" };
+    const { preview } = await (await send(request)).json();
+    const file = path.join(storage.editDirectory(p.id), preview.id + ".json");
+    const save = () => send({ previewId:preview.id, acceptMaterialChange:true });
+    for (const operation of ["repair", "solidify", "thicken"]) {
+      for (const quality of [undefined, {}, {singular_vertices:2}]) {
+        fs.writeFileSync(file, JSON.stringify({...preview, report:{...result, operation, quality}}));
+        const rejected = await save();
+        assert.equal(rejected.status,422);
+        assert.match((await rejected.json()).error, /point/);
+      }
+    }
+    assert.equal(q.getGenerations(p.id).length, 1);
+    fs.writeFileSync(file, JSON.stringify(preview));
+    const first = await (await save()).json();
+    assert.equal(first.generation.parent_generation_id, g.id);
+    fs.writeFileSync(file, JSON.stringify({...preview, savedId:first.generation.id, report:{...result,quality:undefined}}));
+    assert.equal((await (await save()).json()).generation.id, first.generation.id);
+    assert.equal(q.getGenerations(p.id).length, 2);
+  } finally {
+    mesh.operateMesh = previous;
+    llm.routeMeshChat = route;
+  }
 });

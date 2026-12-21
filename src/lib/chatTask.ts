@@ -27,6 +27,7 @@ function reconstructionChecks(projectId: string, generationId: string) {
     return {
       closed: typeof report.watertight === "boolean" ? report.watertight : undefined,
       surfaceCount: numeric(q?.surface_components),
+      pointContacts: numeric(q?.singular_vertices),
       openEdges: numeric(q?.boundary_edges),
       nonmanifoldEdges: numeric(q?.nonmanifold_edges),
       repairRefused: Boolean(report.refused),

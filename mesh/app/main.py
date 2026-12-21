@@ -277,17 +277,27 @@ async def mesh_operation(
                     pass
                 process.wait()
             if process.returncode or not report.exists():
+                refusal = report.with_suffix(".refusal")
+                if operation in {"thicken", "solidify"} and refusal.is_file():
+                    raise HTTPException(422, f"{refusal.read_text()}. Original retained.")
                 if operation == "thicken":
-                    refusal = report.with_suffix(".refusal")
-                    reason = refusal.read_text() if refusal.is_file() else "Could not verify the thicker shell"
-                    raise HTTPException(422, f"{reason}. Original retained.")
+                    raise HTTPException(422, "Could not verify the thicker shell. Original retained.")
                 raise HTTPException(422, "Mesh operation failed; original retained")
+            result = json.loads(report.read_text())
+            if operation in {"repair", "solidify", "thicken"} and result["watertight"]:
+                if result["quality"]["degenerate_faces"]:
+                    raise HTTPException(422, "Collapsed triangles remain. Original retained.")
+                contacts = result["quality"].get("singular_vertices")
+                if type(contacts) is not int or contacts != 0:
+                    reason = ("Some surfaces touch only at a point" if contacts
+                              else "Could not check point contacts")
+                    raise HTTPException(422, f"{reason}. Original retained.")
             return {
                 "source_stl": base64.b64encode(
                     (root / "baseline.stl").read_bytes()
                 ).decode(),
                 "stl": base64.b64encode(output.read_bytes()).decode(),
-                "report": json.loads(report.read_text()),
+                "report": result,
             }
 
     def locked_run():

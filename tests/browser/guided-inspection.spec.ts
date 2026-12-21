@@ -12,11 +12,11 @@ const report = { operation: "orient", rotation: { axis: "x", degrees: 90 }, stre
 function generation(id: string, source = "imported") {
   return { id, project_id: "qa-guided", created_at: 1000, has_stl: 1, has_thumbnail: 1, scad_code: "", error: null, source, method: source === "imported" ? "imported-stl" : "uploaded-image", caption: null, caption_tags: null, review_matches: null, review_json: null, printability_json: null, vlm_endpoint: null, model_attribution: null, raw_available: 0, operation_report: null as string | null, engineering_review: null, parent_generation_id: null as string | null };
 }
-async function fixture(page: Page, options: { delayed?: boolean; expired?: boolean; empty?: boolean; fail?: boolean; material?: boolean; colored?: boolean; invalid?: boolean; thin?: boolean; broken?: boolean; stalePreview?: boolean; proposals?: boolean } = {}) {
+async function fixture(page: Page, options: { delayed?: boolean; expired?: boolean; empty?: boolean; fail?: boolean; material?: boolean; colored?: boolean; invalid?: boolean; thin?: boolean; pinched?: boolean; broken?: boolean; stalePreview?: boolean; proposals?: boolean } = {}) {
   let owner = "qa@example.invalid";
   const versions = options.empty ? [] : [generation("version-a"), generation("version-b", "trellis")];
-  if (options.thin) versions[1].operation_report = JSON.stringify({
-    ...report, quality: { thin_region_screen: { samples: 256, below_screening_distance: 230, screening_distance_mm: 0.4 } },
+  if (options.thin || options.pinched) versions[1].operation_report = JSON.stringify({
+    ...report, quality: { singular_vertices: options.pinched ? 2 : undefined, thin_region_screen: { samples: 256, below_screening_distance: 230, screening_distance_mm: 0.4 } },
   });
   if (options.broken) versions[1].operation_report = JSON.stringify({
     ...report, watertight: false, quality: { boundary_edges: 182, nonmanifold_edges: 116,
@@ -317,7 +317,7 @@ test("shell preview explains changes and requires explicit acceptance", async ({
     const body=route.request().postDataJSON();
     expect(body).toEqual({generationId:"version-b",operation:"thicken"});
     return route.fulfill({json:{preview:{id:"wall-change",parent:"version-b",created:Date.now(),original:false,
-      report:{...report,operation:"thicken",material_change:true,max_displacement_mm:0.59,thicken:{
+      report:{...report,operation:"thicken",quality:{singular_vertices:0},material_change:true,max_displacement_mm:0.59,thicken:{
         before_mm:[3,5,10],after_mm:[4,6,11],pitch_mm:0.15,offset_mm:0.45,genus_before:1,genus_after:0}}}}});
   });
   await page.getByRole("button",{name:"Thicken walls"}).click();
@@ -426,7 +426,7 @@ test("open surfaces have no wall reading and repair is explicit, local and versi
     attempts++;
     if (attempts === 1) return route.fulfill({status:422,json:{error:"Repair rejected: failed shape check"}});
     return route.fulfill({json:{preview:{id:"repaired",parent:"version-b",original:false,created:Date.now(),
-      report:{...report,operation:"repair",input_watertight:false}}}});
+      report:{...report,operation:"repair",quality:{singular_vertices:0},input_watertight:false}}}});
   });
   await expect(warning.getByText(/Wall thickness is unknown/)).toBeVisible();
   await expect(page.getByText("Show thin spots")).toHaveCount(0);
@@ -601,10 +601,29 @@ test("an absent pinned version offers refresh without substituting another downl
   await page.evaluate(()=>window.dispatchEvent(new Event("pageshow")));
   const refresh=page.getByRole("button",{name:"Refresh versions"});
   await expect(refresh).toBeVisible();
+  await expect(page.getByText("No successful render yet")).toHaveCount(0);
   const link=page.getByRole("link",{name:"Download STL",exact:true});
   await expect(link).toHaveCount(0);
   await expect(page.getByRole("button",{name:"Fix holes"})).toHaveCount(0);
   await expect(page.getByRole("button",{name:/^Version 1,/})).toHaveAttribute("aria-pressed","false");
   await refresh.click();
   await expect(link).toHaveAttribute("href",/version-a/);
+});
+
+test("point contacts preserve wall warnings and constrain only the affected edit", async ({ page }) => {
+  await fixture(page, {pinched:true});
+  const warning = page.getByText("Surfaces touch at a point");
+  await expect(warning).toBeVisible();
+  await expect(page.getByText("Thin walls may also disappear.")).toBeVisible();
+  await expect(page.getByRole("button", {name:"Show thin spots"})).toBeVisible();
+  await page.getByRole("button", {name:"Thicken walls"}).click();
+  await expect(page.getByText(/Separate or join/)).toBeVisible();
+  await expect(page.getByRole("button", {name:"Preview change"})).toHaveCount(0);
+  await page.getByRole("button", {name:"Fill interior"}).click();
+  await expect(page.getByText(/Filling may fuse/)).toBeVisible();
+  await expect(page.getByRole("button", {name:"Preview change"})).toBeEnabled();
+  await select(page, 1);
+  await expect(warning).toHaveCount(0);
+  await page.getByRole("button", {name:"Thicken walls"}).click();
+  await expect(page.getByRole("button", {name:"Preview change"})).toBeEnabled();
 });
