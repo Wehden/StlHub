@@ -15,6 +15,7 @@ const choices = (name: string) => ({ id:name, brief, status:"ready", candidates:
 async function fixture(page: Page, home = false) {
   const state = {
     attempts: [] as {key:string; previous:string; body:string}[],
+    receiptIds: [] as (string|null)[],
     creates:0, reads:0, mode:"absent", changed:false, reject:false, failFull:false,
     pause: null as Promise<void> | null,
   };
@@ -23,11 +24,14 @@ async function fixture(page: Page, home = false) {
     const url=new URL(request.url());
     const path=url.pathname;
     const accepted=state.mode==="accepted" || state.mode==="error";
-    const receipt=state.mode==="error" ? {...result,status:"error",error:"Interrupted during generation."} : result;
-    const prior=home ? [] : [previous];
+    const key = path.endsWith("/generate") ? request.headers()["idempotency-key"] : state.attempts.at(-1)?.key;
+    const next = state.attempts.length > 0 && key !== state.attempts[0].key;
+    const latest = next ? {...result, id:"second"} : result;
+    const receipt=state.mode==="error" ? {...latest,status:"error",error:"Interrupted during generation."} : latest;
+    const prior=next ? [result,previous] : home ? [] : [previous];
     const progress={
       brief, tasks: accepted ? [receipt,...prior] : prior,
-      referenceSets: accepted ? [choices("latest")] : home ? [] : [choices("old")],
+      referenceSets: accepted ? [choices(latest.id)] : home ? [] : [choices("old")],
     };
     if(path==="/api/projects"){
       if(request.method()==="POST"){
@@ -50,7 +54,8 @@ async function fixture(page: Page, home = false) {
     }
     if(path.endsWith("/tasks")){
       state.reads++;
-      expect(url.searchParams.get("requestId")).toBe(state.attempts[0].key);
+      state.receiptIds.push(url.searchParams.get("requestId"));
+      expect(url.searchParams.get("requestId")).toBe(state.attempts.at(-1)!.key);
       if(state.mode==="broken") return route.fulfill({status:503});
       return route.fulfill({json:{ ...progress,receipt:accepted?receipt:null }});
     }
@@ -117,7 +122,12 @@ test("lost response recovered after completion uses a read only and allows a del
   await expect(page.getByText("latest unavailable")).toBeVisible();
   expect(state.attempts).toHaveLength(1);
   await buy.click();
-  await expect.poll(()=>state.attempts.length).toBe(2);
+  // A terminal 202 is followed by another status read. Ending at POST
+  // allowed the assertion inside the route to race page teardown in CI.
+  await expect(page.getByText("second unavailable")).toBeVisible();
+  expect(state.attempts).toHaveLength(2);
+  const [first, second] = state.attempts;
+  expect(state.receiptIds).toEqual([first.key, first.key, first.key, second.key]);
   expect(state.attempts[0].key).toMatch(/^[a-f0-9-]{36}$/);
   expect(state.attempts[1].key).not.toBe(state.attempts[0].key);
   expect(state.attempts.map(a=>a.previous)).toEqual(["initial","latest"]);
