@@ -13,7 +13,7 @@ import { ModelSelector, ModelProvenance } from "@/components/ModelSelector";
 import { MessageContent } from "@/components/MessageContent";
 import EngineeringReview from "@/components/EngineeringReview";
 import GuidedInspection from "@/components/GuidedInspection";
-import { MeshTools, ThinRegionWarning, MeshReport as OperationReportView } from "@/components/MeshTools";
+import { MeshTools, MeshReport as OperationReportView } from "@/components/MeshTools";
 import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
 import { ModelViewer } from "@/components/ModelViewer";
 import type {
@@ -388,6 +388,8 @@ function ProjectWorkspace({ id }: { id: string }) {
   const editReport = parseJson<OperationReport>(latestGeneration?.operation_report ?? null);
   const sourceReport = parseJson<MeshReport>(sourceJob?.report_json ?? null);
 
+  const selectedReport = editReport ?? sourceReport;
+  const version = latestGeneration ? generations.indexOf(latestGeneration) + 1 : 0;
   const review = parseJson<RenderReview>(latestGeneration?.review_json ?? null);
   const printability = parseJson<PrintabilityCritique>(
     latestGeneration?.printability_json ?? null
@@ -618,17 +620,17 @@ function ProjectWorkspace({ id }: { id: string }) {
   }
 
   return (
-    <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col px-6 py-6">
-      <header className="mb-4 flex flex-wrap items-center gap-3">
+    <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-3 py-3 sm:px-6 sm:py-5">
+      <header className="mb-3 flex flex-wrap items-center gap-2">
         <Link
           href="/app"
           className="text-sm text-neutral-400 hover:text-neutral-200"
         >
           ← Gallery
         </Link>
-        <h1 className="truncate text-lg font-medium">{project?.name ?? "Loading…"}</h1>
+        <h1 className="min-w-0 max-w-full truncate text-lg font-medium">{project?.name ?? "Loading…"}</h1>
         {(latestGeneration?.source === "trellis" || latestGeneration?.source === "imported") && (
-          <span className="max-w-full break-words rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-neutral-400">
+          <span className="hidden sm:inline max-w-full break-words rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-neutral-400">
             {latestGeneration?.source === "imported" ? "Imported STL" : "reconstructed"}
           </span>
         )}
@@ -637,7 +639,9 @@ function ProjectWorkspace({ id }: { id: string }) {
           <button aria-pressed={!guided} onClick={() => setGuided(false)} className="rounded border border-border px-3 py-2 text-xs aria-pressed:border-accent aria-pressed:text-accent">Expert</button>
           <button aria-pressed={guided} onClick={() => setGuided(true)} className="rounded border border-border px-3 py-2 text-xs aria-pressed:border-accent aria-pressed:text-accent">Guided inspection</button>
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <details className="relative ml-auto text-sm">
+          <summary className="cursor-pointer px-2 py-2 text-neutral-400">More</summary>
+          <div className="absolute right-0 z-20 flex w-60 flex-wrap items-center gap-2 rounded-lg border border-border bg-surface p-3 shadow-xl">
           {confirmDelete ? (
             <>
               <span className="text-xs text-neutral-400">
@@ -665,21 +669,24 @@ function ProjectWorkspace({ id }: { id: string }) {
               Delete model
             </button>
           )}
-        </div>
+          </div>
+        </details>
       </header>
+      {showViewer && showDraft && <a href="#image-brief" className="mb-3 self-start rounded-md border border-border px-3 py-2 text-sm text-accent">Review image draft ↓</a>}
       <ReferenceChoices projectId={id} brief={project?.brief} task={activeTask} submittingId={submittingId} activeJobId={activeJobs[0]?.id} sets={referenceSets} busy={busy || activeJobs.length > 0} canGenerate={canGenerate && !showDraft} onSelect={candidateId=>void selectReference(candidateId)} onGenerate={brief=>void generateImages(brief)} />
 
-      <div className={showViewer ? "grid flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]" : "mx-auto w-full max-w-3xl"}>
+      <div className={showViewer ? "grid flex-1 grid-cols-1 content-start gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]" : "mx-auto w-full max-w-3xl"}>
         {showViewer && (
-        <section className="flex min-w-0 min-h-[420px] flex-col self-start rounded-xl border border-border bg-surface lg:sticky lg:top-6 lg:h-[calc(100dvh-3rem)] lg:min-h-0">
-          <div className="h-[clamp(280px,55dvh,560px)] shrink-0 overflow-hidden rounded-t-xl lg:h-auto lg:min-h-0 lg:flex-1">
+        <section className="flex min-w-0 flex-col self-start rounded-xl border border-border bg-surface lg:sticky lg:top-4">
+          <div className="shrink-0 overflow-hidden rounded-t-xl">
             <ModelViewer
+              report={selectedReport ?? undefined}
               showMeasurements
               url={latestGeneration ? `/api/files/${latestGeneration.id}/stl?private=1` : null}
               colorUrl={latestGeneration?.scad_code ? `/api/files/${latestGeneration.id}/preview` : undefined}
             />
           </div>
-          <div className="min-h-0 overflow-y-auto lg:max-h-[40%] lg:shrink-0">
+          <div className="min-w-0">
           {versions.length > 1 && (
             <div className="border-t border-border px-4 py-2">
               <p className="mb-1.5 text-[10px] uppercase tracking-wide text-neutral-500">
@@ -725,49 +732,41 @@ function ProjectWorkspace({ id }: { id: string }) {
           <div className="flex items-center justify-between border-t border-border px-4 py-3">
             <span className="text-xs text-neutral-500">
               {latestGeneration
-                ? `Version ${generations.indexOf(latestGeneration) + 1} · ${latestGeneration.id.slice(0, 8)}`
+                ? `Version ${version}`
                 : lastGeneration?.error ? "Last generation failed to compile" : "No successful render yet"}
             </span>
             <div className="flex gap-3">
-              <button
+              {latestGeneration?.scad_code && <button
                 onClick={() => setShowCode((v) => !v)}
                 disabled={!latestGeneration?.scad_code}
                 className="text-xs text-neutral-400 hover:text-neutral-200 disabled:opacity-40"
               >
                 {showCode ? "Hide code" : "View code"}
-              </button>
+              </button>}
               {latestGeneration?.has_stl && (
                 <a
                   href={`/api/files/${latestGeneration.id}/stl?private=1`}
-                  className="text-xs font-medium text-accent hover:underline"
+                  className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white"
                 >
                   Download STL
                 </a>
               )}
             </div>
           </div>
-          <ThinRegionWarning quality={editReport?.quality ?? sourceReport?.quality} />
-          {sourceReport && (
-            <div className="border-t border-border px-4 py-3 text-xs text-amber-400">
-              <p>Watertightness alone does not establish printability. Check wall thickness, intersections, supports, and the sliced result before printing.</p>
-              {sourceReport.quality?.warnings.map((warning, index) => <p key={index}>{warning}</p>)}
-            </div>
-          )}
-          {sourceReport && !sourceReport.watertight && (
-            <p className="border-t border-border px-4 py-3 text-xs text-amber-400">
-              This mesh is not watertight. Surface detail was retained; further repair is needed before printing.
-            </p>
-          )}
-          {sourceReport?.rungs.some((rung) => rung.name === "voxel remesh" && rung.result === "applied") && (
-            <p className="border-t border-border px-4 py-3 text-xs text-amber-400">
-              This surface was rebuilt on a voxel grid. Fine detail may have been lost and gaps bridged, even though the result is watertight.
-            </p>
-          )}
-          <GuidedInspection active={guided} project={project} generation={latestGeneration} version={latestGeneration ? generations.indexOf(latestGeneration) + 1 : 0} sourceReport={sourceReport} preview={meshPreview}>
-          <MeshTools alternateView={guided ? "Expert" : "Guided inspection"} onToggleView={() => setGuided(value => !value)} onSelectSource={setPinnedGenerationId} projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} onSaved={async (generationId) => { await load(); setPinnedGenerationId(generationId); }} />
+          </div>
+        </section>
+        )}
+        <div className="min-w-0 space-y-3">
+        {showViewer && <section className="overflow-hidden rounded-xl border border-border bg-surface">
+          <GuidedInspection active={guided} project={project} generation={latestGeneration} version={version} sourceReport={sourceReport} preview={meshPreview}>
+          <MeshTools version={version} quality={selectedReport?.quality} alternateView={guided ? "Expert" : "Guided inspection"} onToggleView={() => setGuided(value => !value)} onSelectSource={setPinnedGenerationId} projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} onSaved={async (generationId) => { await load(); setPinnedGenerationId(generationId); }} />
+          {editReport && <div className="px-4 pb-2"><OperationReportView key={latestGeneration?.id} report={editReport}/></div>}
           <EngineeringReview projectId={id} generation={latestGeneration} busy={busy} onQueued={task => setTasks(previous => [task, ...previous.filter(t => t.id !== task.id)])} />
-          {editReport && <div className="border-t border-border p-4"><OperationReportView report={editReport}/></div>}
           </GuidedInspection>
+          {latestGeneration && <details key={latestGeneration.id} className="border-t border-border px-4 py-3 text-xs text-neutral-300">
+            <summary className="cursor-pointer text-sm">Version details</summary>
+            <p className="mt-2 break-all">Version {version} · {new Date(latestGeneration.created_at).toLocaleString()} · {latestGeneration.id}</p>
+            {latestGeneration.raw_available === 1 && <p>Original TRELLIS model available for repair and smoothing.</p>}
           {/* The SELECTED version's source, like the viewer and the download
               beside it — not the newest generation's, which may be a mesh with
               no source at all while an older scripted version is on screen. */}
@@ -775,6 +774,7 @@ function ProjectWorkspace({ id }: { id: string }) {
           {latestGeneration && !latestGeneration.has_thumbnail && <p role="status" className="border-t border-border px-4 py-3 text-xs text-amber-300">
             STL ready. Preview unavailable; visual checks have not run. The server will retry the preview automatically.
           </p>}
+          </details>}
           {showCode && latestGeneration?.scad_code && (
             <pre className="max-h-64 overflow-auto border-t border-border bg-black/30 p-4 text-xs text-neutral-300">
               {latestGeneration.scad_code}
@@ -782,7 +782,7 @@ function ProjectWorkspace({ id }: { id: string }) {
           )}
 
           {sourceJob && (
-            <details className="border-t border-border px-4 py-3 text-xs">
+            <details key={sourceJob.id} className="border-t border-border px-4 py-3 text-xs">
               <summary className="cursor-pointer font-medium text-neutral-300">
                 Reconstruction details
               </summary>
@@ -811,6 +811,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                     {sourceReport.volume_drift_pct !== null &&
                       ` · volume ${sourceReport.volume_drift_pct >= 0 ? "+" : ""}${sourceReport.volume_drift_pct.toFixed(1)}%`}
                   </p>
+                  {sourceReport.export_mode && <p>Export · {sourceReport.export_mode}</p>}
                   <ul className="space-y-0.5">
                     {sourceReport.rungs.map((rung, i) => (
                       <li key={`${rung.name}-${i}`}>
@@ -820,7 +821,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                     ))}
                   </ul>
                   {sourceReport.refused && (
-                    <p className="text-amber-400">Ladder refused: {sourceReport.refused}</p>
+                    <p className="text-amber-400">Repair note · {sourceReport.refused}</p>
                   )}
                 </div>
               ) : (
@@ -885,13 +886,10 @@ function ProjectWorkspace({ id }: { id: string }) {
               )}
             </div>
           )}
-          </div>
-        </section>
-        )}
-
-        <section className="flex min-w-0 h-[min(700px,85dvh)] min-h-[440px] lg:h-[calc(100dvh-220px)] flex-col rounded-xl border border-border bg-surface lg:sticky lg:top-4">
-          <div ref={scrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-4">
-            {messages.length === 0 && !referenceSets.length && (
+        </section>}
+        <section aria-label="Conversation" className="flex min-w-0 flex-col rounded-xl border border-border bg-surface">
+          <div ref={scrollRef} className="max-h-[55dvh] space-y-3 overflow-y-auto overscroll-contain empty:hidden p-4">
+            {!latestGeneration && messages.length === 0 && !referenceSets.length && (
               <p className="text-sm text-neutral-400">Describe your idea or attach a photo.</p>
             )}
             {messages.map((m) => (
@@ -903,7 +901,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                     : "bg-surface-2 text-neutral-200"
                 }`}
               >
-                <MessageContent content={m.content} />
+                <MessageContent content={m.content} role={m.role} />
                 <ModelProvenance value={m.model_attribution} />
               </div>
             ))}
@@ -979,7 +977,7 @@ function ProjectWorkspace({ id }: { id: string }) {
           </div>
 
           {showDraft && draft && (
-            <section aria-label="Review image brief" className="space-y-2 border-t border-border p-3 text-sm">
+            <section id="image-brief" tabIndex={-1} aria-label="Review image brief" className="space-y-2 border-t border-border p-3 text-sm">
               <p className="max-h-32 overflow-auto whitespace-pre-wrap break-words text-neutral-300">{draft}</p>
               <div className="flex flex-wrap items-center gap-3">
                 <button type="button" disabled={busy || !canGenerate || activeJobs.length > 0}
@@ -1086,6 +1084,7 @@ function ProjectWorkspace({ id }: { id: string }) {
             </button>
           </form>
         </section>
+        </div>
       </div>
     </main>
   );

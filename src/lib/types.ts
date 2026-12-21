@@ -127,6 +127,7 @@ export type MeshQuality = {
 };
 
 export type MeshReport = {
+  export_mode?: "surface-v1";
   quality?: MeshQuality;
   watertight: boolean;
   bodies_in: number;

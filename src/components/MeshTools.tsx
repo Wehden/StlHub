@@ -1,52 +1,108 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { previewSaveBlocked } from "@/lib/guidedInspection";
+import { PrintCheck } from "./PrintCheck";
 import { ModelViewer } from "./ModelViewer";
 import type { Generation, MeshQuality } from "@/lib/types";
 import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
 
-function ResizeControls({ busy, onPreview }: { busy: boolean; onPreview: (mm: number) => void }) {
-  const [target, setTarget] = useState("");
+const edits = {
+  repair: ["Fix holes", "Close small holes and fix broken edges. Large gaps may need a new model."],
+  smooth: ["Smooth surface", "Soften rough patches. Stronger smoothing can blur fine details."],
+  resize: ["Resize", "All dimensions change together, including holes and clearances."],
+  orient: ["Rotate", "Turn the model for printing and rest its lowest point on the bed."],
+  thicken: ["Thicken walls", "For one closed, thin shell. Adds about 0.45 mm per side. Small holes may close."],
+  solidify: ["Fill interior", "Fills hollow spaces in a closed model. This can block openings and erase detail."],
+} as const;
+type Edit = keyof typeof edits;
+const field = "min-h-11 rounded-md border border-border bg-surface-2 px-3 text-sm";
+const primary = "min-h-11 rounded-md bg-accent px-4 text-sm font-medium text-white disabled:opacity-40";
+
+function EditControls({generation, busy, request, quality, clearError}: {
+  clearError: () => void; generation: Generation; busy: boolean; request: (body: object) => Promise<void>; quality?: MeshQuality;
+}) {
+  const [edit,setEdit] = useState<Edit | null>(null);
+  const [axis,setAxis] = useState("x");
+  const [degrees,setDegrees] = useState(90);
+  const [strength,setStrength] = useState("medium");
+  const [original,setOriginal] = useState(false);
+  const [target,setTarget] = useState("");
+  const canUseOriginal = Boolean(generation.raw_available) && (edit === "repair" || edit === "smooth");
   const mm = Number(target);
   const valid = Number.isFinite(mm) && mm >= 1 && mm <= 2000;
-  return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-end gap-2 text-sm">
-        <label className="flex flex-col gap-1">
-          Longest side (mm)
-          <input type="number" min={1} max={2000} step="any" value={target} placeholder="1–2000"
-            disabled={busy} aria-invalid={!!target && !valid} onChange={e => setTarget(e.target.value)}
-            className="w-36 rounded border border-border bg-surface-2 px-3 py-2" />
-        </label>
-        <button type="button" disabled={busy || !valid} onClick={() => onPreview(mm)}
-          className="rounded border border-border px-3 py-2 disabled:opacity-40">Preview resize</button>
-      </div>
-      {target && !valid && <p role="alert" className="text-xs text-amber-300">Choose a length from 1 to 2000 mm.</p>}
-      <p className="text-xs text-neutral-300">Uniformly scales the selected saved STL, including holes, clearances and wall thickness. Check fit in your slicer.</p>
+  const incompatible = quality && (quality.surface_components > 1 || quality.boundary_edges > 0 || quality.nonmanifold_edges > 0);
+  function preview() {
+    if (!edit || busy || (edit === "resize" && !valid)) return;
+    const params = edit === "resize" ? {targetLongestMm:mm}
+      : edit === "orient" ? {rotation:{axis,degrees}}
+      : edit === "smooth" ? {strength,original:canUseOriginal && original}
+      : edit === "repair" ? {original:canUseOriginal && original} : {};
+    void request({generationId:generation.id,operation:edit,...params});
+  }
+  return <>
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" role="group" aria-label="Choose an edit">
+      {(Object.keys(edits) as Edit[]).map(key =>
+        <button key={key} type="button" aria-pressed={edit === key} disabled={busy}
+          onClick={() => {clearError();setOriginal(false);setEdit(edit === key ? null : key);}}
+          className="min-h-11 rounded-lg border border-border bg-surface-2 px-2 py-2 text-sm hover:border-accent aria-pressed:border-accent aria-pressed:bg-accent/10 aria-pressed:text-accent disabled:opacity-50">
+          {edits[key][0]}
+        </button>)}
     </div>
-  );
+    {edit && <div className="space-y-3 rounded-lg bg-background/60 p-3 text-sm">
+      <p className="text-neutral-300">{edits[edit][1]}</p>
+      {edit === "smooth" && <label className="flex items-center gap-3">Strength
+        <select className={field} disabled={busy} value={strength} onChange={e=>setStrength(e.target.value)}>
+          <option value="light">Light</option><option value="medium">Medium</option><option value="strong">Strong</option>
+        </select></label>}
+      {canUseOriginal && <label className="flex items-center gap-2">
+        <input type="checkbox" checked={original} disabled={busy} onChange={e=>setOriginal(e.target.checked)}/>
+        Start from the original 3D model before automatic repairs
+      </label>}
+      {edit === "orient" && <div className="flex flex-wrap gap-2">
+        <select aria-label="Rotation axis" disabled={busy} className={field} value={axis} onChange={e=>setAxis(e.target.value)}>
+          <option value="x">X axis</option><option value="y">Y axis</option><option value="z">Z axis</option>
+        </select>
+        <select aria-label="Rotation angle" disabled={busy} className={field} value={degrees} onChange={e=>setDegrees(Number(e.target.value))}>
+          <option value={90}>+90°</option><option value={-90}>−90°</option><option value={180}>180°</option>
+        </select>
+      </div>}
+      {edit === "resize" && <>
+        <label className="flex flex-wrap items-center gap-2">Longest side (mm)
+          <input type="number" min={1} max={2000} step="any" value={target} placeholder="1–2000"
+            disabled={busy} aria-invalid={!!target && !valid} onChange={e=>setTarget(e.target.value)}
+            className={field + " w-32"}/>
+        </label>
+        {target && !valid && <p role="alert" className="text-amber-300">Choose a length from 1 to 2000 mm.</p>}
+      </>}
+      {edit === "thicken" && incompatible
+        ? <p className="text-amber-200">This version needs a single closed surface. Inspect the gaps first.</p>
+        : <button type="button" disabled={busy || (edit === "resize" && !valid)} onClick={preview} className={primary}>Preview change</button>}
+    </div>}
+  </>;
 }
 
 function dimensions(values: number[]) {
   return values.map(value => Number(value.toPrecision(6))).join(" × ");
 }
 
-export function ThinRegionWarning({ quality }: { quality?: MeshQuality }) {
-  const screen = quality?.thin_region_screen;
-  if (!screen || !screen.samples || screen.below_screening_distance <= screen.samples / 4) return null;
-  return (
-    <div role="alert" className="space-y-1 rounded-lg border border-amber-400/40 bg-amber-400/5 p-3 text-sm text-amber-200">
-      <p className="font-medium">Thin walls may disappear in the slicer</p>
-      <p>{screen.below_screening_distance} of {screen.samples} samples fell below {screen.screening_distance_mm} mm. Check for missing walls in layer preview before printing.</p>
-      {quality?.surface_components === 1 && screen.hits === screen.samples && screen.below_screening_distance >= screen.samples * 0.75 &&
-        <p>Try Thicken shell and inspect the openings.</p>}
-    </div>
-  );
-}
-
 export function MeshReport({ report }: { report: OperationReport }) {
   return (
     <div className="space-y-1 text-xs text-neutral-300">
+      {report.resize && (
+        <div className="space-y-1 text-sm">
+          <p>Before (X × Y × Z) · {dimensions(report.resize.before_mm)} mm</p>
+          <p>After (X × Y × Z) · {dimensions(report.resize.after_mm)} mm</p>
+          <p>Uniform scale · {Number(report.resize.factor.toPrecision(6))}×</p>
+        </div>
+      )}
+      {!report.can_save && <p role="alert" className="text-amber-200">This edit failed the shape checks. The original is unchanged.</p>}
+      {report.material_change && report.can_save && report.operation !== "resize" &&
+        <p className="text-amber-200">{report.operation === "smooth" ? "Largest vertex movement" : "Largest sampled change"} · {report.max_displacement_mm.toFixed(2)} mm</p>}
+      {report.thicken && report.thicken.genus_before !== report.thicken.genus_after && (
+        <p className="text-sm text-amber-200">Some openings may have closed. Compare both cross-sections.</p>
+      )}
+      <details>
+      <summary className="cursor-pointer py-2">Edit details</summary>
       <p>
         {report.watertight ? "Watertight" : "Not watertight"} ·{" "}
         {report.faces_in.toLocaleString()} → {report.faces_out.toLocaleString()}{" "}
@@ -63,13 +119,7 @@ export function MeshReport({ report }: { report: OperationReport }) {
           <p>After (X × Y × Z) · {dimensions(report.thicken.after_mm)} mm</p>
         </div>
       )}
-      {report.resize ? (
-        <div className="space-y-1 text-sm">
-          <p>Before (X × Y × Z) · {dimensions(report.resize.before_mm)} mm</p>
-          <p>After (X × Y × Z) · {dimensions(report.resize.after_mm)} mm</p>
-          <p>Uniform scale · {Number(report.resize.factor.toPrecision(6))}×</p>
-        </div>
-      ) : (
+      {!report.resize && (
         <p>
           {(report.operation === "repair" || report.operation === "solidify" || report.operation === "thicken")
             ? "Sampled surface change"
@@ -90,11 +140,14 @@ export function MeshReport({ report }: { report: OperationReport }) {
           {text}
         </p>
       ))}
+      </details>
     </div>
   );
 }
 export function MeshTools({
   projectId,
+  version,
+  quality,
   generation,
   preview,
   onPreview,
@@ -104,6 +157,8 @@ export function MeshTools({
   onToggleView,
 }: {
   projectId: string;
+  version: number;
+  quality?: MeshQuality;
   generation: Generation | null;
   preview: MeshPreview | null;
   onPreview: (preview: MeshPreview | null) => void;
@@ -123,17 +178,14 @@ export function MeshTools({
   }, []);
   const blocked = preview ? previewSaveBlocked(preview.parent, generation?.id ?? null, preview.created, now) : null;
   const needsAcceptance = preview?.report.material_change || preview?.report.operation === "resize";
-  const [axis, setAxis] = useState("x");
-  const [degrees, setDegrees] = useState(90);
-  const [strength, setStrength] = useState("medium");
-  const [original, setOriginal] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [failure, setFailure] = useState<{source: string; message: string} | null>(null);
+  const error = failure?.source === generation?.id ? failure?.message : null;
   const [acceptedId, setAcceptedId] = useState<string | null>(null);
   async function request(body: object) {
     if ("previewId" in body && preview && previewSaveBlocked(preview.parent, generation?.id ?? null, preview.created, Date.now())) return;
     setBusy(true);
-    setError("");
+    setFailure(null);
     try {
       const response = await fetch(`/api/projects/${projectId}/mesh`, {
         method: "POST",
@@ -148,9 +200,10 @@ export function MeshTools({
         await onSaved(data.generation.id);
       }
     } catch (error) {
-      setError(
-        error instanceof Error ? error.message : "Mesh operation failed",
-      );
+      if (generation) setFailure({
+        source: generation.id,
+        message: error instanceof Error ? error.message : "Mesh operation failed",
+      });
     } finally {
       setBusy(false);
     }
@@ -158,84 +211,14 @@ export function MeshTools({
   if (!generation?.has_stl) return null;
   return (
     <section className="space-y-3 border-t border-border p-4">
-      <p className="text-sm font-medium">Mesh tools</p>
-      <p className="text-xs text-neutral-400">
-        Preview a change, then save a new version. The original stays available.
-      </p>
-      <ResizeControls key={generation.id} busy={busy} onPreview={targetLongestMm =>
-        void request({ generationId: generation.id, operation: "resize", targetLongestMm })} />
-      {Boolean(generation.raw_available) && (
-        <label className="flex gap-2 text-xs">
-          <input
-            type="checkbox"
-            checked={original}
-            onChange={(e) => setOriginal(e.target.checked)}
-          />
-          Use original TRELLIS surface for repair or smoothing
-        </label>
-      )}
-      <div className="flex flex-wrap gap-2">
-        <button
-          disabled={busy}
-          onClick={() =>
-            void request({
-              generationId: generation.id,
-              operation: "repair",
-              original: original && Boolean(generation.raw_available),
-            })
-          }
-          className="rounded border border-border px-3 py-2 text-xs disabled:opacity-40"
-        >
-          Preview repair
-        </button>
-        <select
-          aria-label="Smoothing strength"
-          value={strength}
-          onChange={(e) => setStrength(e.target.value)}
-          className="rounded bg-surface-2 px-2 text-xs"
-        >
-          <option value="light">Light</option>
-          <option value="medium">Medium</option>
-          <option value="strong">Strong</option>
-        </select>
-        <button
-          disabled={busy}
-          onClick={() =>
-            void request({
-              generationId: generation.id,
-              operation: "smooth",
-              strength,
-              original: original && Boolean(generation.raw_available),
-            })
-          }
-          className="rounded border border-border px-3 py-2 text-xs disabled:opacity-40"
-        >
-          Preview smoothing
-        </button>
-      </div>
-      <div className="space-y-2">
-        <p className="text-xs text-neutral-300">Check slicer layers for missing walls and whether an opening reaches the intended chamber.</p>
-        <button disabled={busy} onClick={() => void request({ generationId: generation.id, operation: "thicken" })} className="rounded border border-border px-3 py-2 text-xs disabled:opacity-40">Preview Thicken shell</button>
-        <p className="text-xs text-neutral-400">Expands a thin, closed shell by about 0.45 mm per side. Holes may close.</p>
-        <button disabled={busy} onClick={() => void request({ generationId: generation.id, operation: "solidify" })} className="rounded border border-border px-3 py-2 text-xs disabled:opacity-40">Preview make solid</button>
-        <p className="text-xs text-neutral-400">Make solid fills cavities in a closed mesh and can bridge gaps.</p>
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <select aria-label="Rotation axis" value={axis} onChange={e => setAxis(e.target.value)} className="rounded bg-surface-2 px-2 text-xs">
-          <option value="x">X axis</option><option value="y">Y axis</option><option value="z">Z axis</option>
-        </select>
-        <select aria-label="Rotation angle" value={degrees} onChange={e => setDegrees(Number(e.target.value))} className="rounded bg-surface-2 px-2 text-xs">
-          <option value={90}>+90°</option><option value={-90}>−90°</option><option value={180}>180°</option>
-        </select>
-        <button disabled={busy} onClick={() => void request({ generationId: generation.id, operation: "orient", rotation: { axis, degrees } })} className="rounded border border-border px-3 py-2 text-xs disabled:opacity-40">Preview orientation</button>
-      </div>
-      <p className="text-xs text-neutral-400">Orientation preserves geometry and places the lowest point on Z=0. Save and select the new version before applying another edit.</p>
+      <h2 className="font-medium">Edit version {version}</h2>
+      <EditControls clearError={() => setFailure(null)} key={generation.id} generation={generation} quality={quality} busy={busy} request={request}/>
       {busy && (
         <p role="status" className="text-xs">
-          Processing mesh…
+          Working on your model…
         </p>
       )}
-      {error && (
+      {error && !preview && (
         <p role="alert" className="text-xs text-red-400">
           {error}
         </p>
@@ -244,20 +227,17 @@ export function MeshTools({
         <dialog
           ref={dialog}
           aria-label="Mesh operation preview"
-          onCancel={() => onPreview(null)}
+          onCancel={event => { if (busy) event.preventDefault(); else { setFailure(null); onPreview(null); } }}
           className="m-auto max-h-[90vh] w-[calc(100%-2rem)] max-w-6xl overflow-y-auto rounded-xl border border-border bg-surface p-6 text-neutral-100 backdrop:bg-black/70 space-y-3"
         >
-          <p className="text-xs">
-            {preview.report.operation === "smooth"
-              ? `${preview.report.strength} smoothing`
-              : preview.report.operation === "resize" ? "Resize" : preview.report.operation === "orient" ? "Orientation" : preview.report.operation === "thicken" ? "Thicken shell" : preview.report.operation === "solidify" ? "Make solid" : "Repair"}{" "}
-            preview · source version {preview.parent.slice(0, 8)}
-            {preview.original ? " · original TRELLIS surface" : ""}
-          </p>
+          <h2 className="font-medium">{edits[preview.report.operation]?.[0] ?? "Edit"} preview
+            {preview.parent === generation.id ? " · Version " + version : ""}
+            {preview.original ? " · Before automatic repairs" : ""}
+          </h2>
           {onToggleView && <button className="rounded border border-border px-3 py-2 text-xs" onClick={onToggleView}>Switch to {alternateView}</button>}
           {blocked && <p role="alert" className="text-amber-300">{blocked}</p>}
           {preview.parent !== generation.id && onSelectSource && <button className="rounded border border-accent px-3 py-2 text-sm" onClick={() => onSelectSource(preview.parent)}>Return to source version</button>}
-          <ThinRegionWarning quality={preview.report.quality} />
+          <PrintCheck report={preview.report} />
           {preview.report.operation === "resize" && (
             <div className="space-y-2">
               <MeshReport report={preview.report} />
@@ -304,7 +284,7 @@ export function MeshTools({
                 preview.report.operation === "solidify" ? "I inspected the preview and accept filling cavities and the reported surface changes." : "I inspected and accept the reported surface change."}
             </label>
           )}
-          <div className="flex gap-3">
+          <div className="flex flex-wrap gap-3">
             <button
               disabled={
                 busy ||
@@ -324,7 +304,7 @@ export function MeshTools({
             </button>
             <button
               disabled={busy}
-              onClick={() => onPreview(null)}
+              onClick={() => {setFailure(null); onPreview(null);}}
               className="text-xs text-neutral-400"
             >
               Discard preview

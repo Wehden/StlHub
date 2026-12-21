@@ -54,7 +54,7 @@ async function fixture(page: Page, options: { delayed?: boolean; expired?: boole
       if (options.delayed) await new Promise<void>(resolve => { release = resolve; });
       return route.fulfill({ json: { preview: { id: "preview-a", parent: body.generationId, original: false, created: Date.now() - (options.expired ? 31 * 60_000 : 0), report: { ...report, material_change: Boolean(options.material) } } } });
     }
-    if (url.pathname === "/api/files/version-b/stl") return route.fulfill({ contentType: "model/stl", body: binaryTriangle(options.invalid ? NaN : 3) });
+    if (url.pathname === "/api/files/version-b/stl") return route.fulfill({ contentType: "model/stl", body: options.thin ? stl.replaceAll("vertex 0 0 1", "vertex 0 0 0.15") : binaryTriangle(options.invalid ? NaN : 3) });
     if (url.pathname === "/api/files/version-b/preview") {
       colorLoaded = true;
       return route.fulfill({ json: { parts: [{ stl: Buffer.from(stl).toString("base64"), color: [1, 0, 0, 1] }] } });
@@ -96,7 +96,8 @@ test("checks follow the selected saved version across modes and reloads", async 
   await expect(check).not.toBeChecked();
   await expect(page.getByRole("link", { name: "Download STL · Version 1", exact: true })).toHaveAttribute("href", "/api/files/version-a/stl?private=1");
   await expect(page.getByText("Saved STL · X × Y × Z · 1 × 1 × 1 mm (assumed) · 4 triangles")).toBeVisible();
-  await expect(page.getByText(/Make solid fills cavities in a closed mesh/)).toBeVisible();
+  await page.getByRole("button", {name:"Fill interior"}).click();
+  await expect(page.getByText(/Fills hollow spaces in a closed model/)).toBeVisible();
   const downloading = page.waitForEvent("download");
   await page.getByRole("link", { name: "Download STL · Version 1", exact: true }).click();
   const downloaded = await downloading;
@@ -109,7 +110,7 @@ test("saved measurements follow printable vertices across colors and modes", asy
   await expect(page.getByText("Loading colors…")).toHaveCount(0);
   const size = page.getByText("Saved STL · X × Y × Z · 3 × 5 × 10 mm (assumed) · 1 triangle", { exact: true });
   await expect(size).toBeVisible();
-  await expect(page.getByText(/an opening reaches the intended chamber/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Cross-section" })).toBeVisible();
   await guided(page);
   await expect(size).toBeVisible();
   await select(page, 1);
@@ -131,7 +132,8 @@ test("late previews keep their source and saving selects a fresh child", async (
   const state = await fixture(page, { delayed: true });
   await guided(page); await select(page, 1);
   await page.getByRole("checkbox", { name: "I inspected the shape", exact: true }).check();
-  await page.getByRole("button", { name: "Preview orientation", exact: true }).click();
+  await page.getByRole("button", { name: "Rotate", exact: true }).click();
+  await page.getByRole("button", { name: "Preview change", exact: true }).click();
   await expect.poll(state.requested).toBe(true);
   await select(page, 2); state.release();
   const dialog = page.getByRole("dialog", { name: "Mesh operation preview" });
@@ -154,7 +156,8 @@ test("late previews keep their source and saving selects a fresh child", async (
 test("expired previews cannot save and discard preserves the source", async ({ page }) => {
   const state = await fixture(page, { expired: true });
   await guided(page); await select(page, 1);
-  await page.getByRole("button", { name: "Preview orientation", exact: true }).click();
+  await page.getByRole("button", { name: "Rotate", exact: true }).click();
+  await page.getByRole("button", { name: "Preview change", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText(/preview expired/)).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Save as new version" })).toBeDisabled();
@@ -179,7 +182,8 @@ test("storage write failure retains checks in memory and explains the limit", as
 
 test("material change needs acknowledgement and failures preserve selection", async ({ page }) => {
   await fixture(page, { material: true }); await guided(page); await select(page, 1);
-  await page.getByRole("button", { name: "Preview orientation", exact: true }).click();
+  await page.getByRole("button", { name: "Rotate", exact: true }).click();
+  await page.getByRole("button", { name: "Preview change", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("button", { name: "Save as new version" })).toBeDisabled();
   await dialog.getByRole("checkbox").check();
@@ -189,7 +193,8 @@ test("material change needs acknowledgement and failures preserve selection", as
   await dialog.getByRole("button", { name: "Discard preview" }).click();
   await page.unrouteAll({ behavior: "wait" });
   await fixture(page, { fail: true }); await guided(page); await select(page, 1);
-  await page.getByRole("button", { name: "Preview orientation", exact: true }).click();
+  await page.getByRole("button", { name: "Rotate", exact: true }).click();
+  await page.getByRole("button", { name: "Preview change", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Mesh service is unavailable" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Download STL · Version 1", exact: true })).toHaveAttribute("href", /version-a/);
 });
@@ -205,7 +210,7 @@ test("narrow-screen keyboard flow and missing STL remain usable", async ({ page 
   await page.unrouteAll({ behavior: "wait" });
   await fixture(page, { empty: true }); await guided(page);
   await expect(page.getByText("No STL is available to inspect.", { exact: false })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Preview orientation", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Rotate", exact: true })).toHaveCount(0);
   await expect(page.getByRole("link", { name: /Download STL/ })).toHaveCount(0);
 });
 
@@ -213,8 +218,9 @@ test("resize previews explicit dimensions and requires accepting the new size", 
   const state = await fixture(page);
   await guided(page);
   await select(page, 1);
+  await page.getByRole("button", { name: "Resize", exact: true }).click();
   const target = page.getByRole("spinbutton", { name: "Longest side (mm)" });
-  const resize = page.getByRole("button", { name: "Preview resize" });
+  const resize = page.getByRole("button", { name: "Preview change" });
   await expect(resize).toBeDisabled();
   await target.fill("2001");
   await expect(resize).toBeDisabled();
@@ -239,6 +245,7 @@ test("resize previews explicit dimensions and requires accepting the new size", 
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText(/Before .*1 × 1 × 1 mm/)).toBeVisible();
   await expect(dialog.getByText(/After .*12.5 × 12.5 × 12.5 mm/)).toBeVisible();
+  await expect(dialog.getByText(/Largest sampled change|surface moved|Largest vertex movement/i)).toHaveCount(0);
   await expect(dialog.getByText("Uniform scale · 12.5×")).toBeVisible();
   await expect(dialog.getByText(/fits its model independently/)).toBeVisible();
   const save = dialog.getByRole("button", { name: "Save as new version" });
@@ -252,11 +259,17 @@ test("resize previews explicit dimensions and requires accepting the new size", 
 
 test("a watertight thin shell shows the risk only on the affected version", async ({page}) => {
   await fixture(page, {thin:true});
-  const warning = page.getByText("Thin walls may disappear in the slicer");
+  const warning = page.getByText("Walls may disappear in print");
   await expect(warning).toBeVisible();
+  await expect(page.getByText(/230 of 256 samples/)).toBeHidden();
+  await page.getByRole("button",{name:"Show thin spots"}).click();
+  await expect(page.getByText(/yellow dots/)).toBeVisible();
+  await page.getByRole("button",{name:"Reset view"}).click();
+  await page.getByText("Show checks").click();
   await expect(page.getByText(/230 of 256 samples/)).toBeVisible();
   await select(page,1);
   await expect(warning).toHaveCount(0);
+  await expect(page.getByText(/yellow dots/)).toHaveCount(0);
 });
 
 test("a later saved version supersedes the last chat preview on reload", async ({ page }) => {
@@ -274,7 +287,8 @@ test("image proposals preserve the selected version and next edit source", async
   await expect(page.getByRole("link", { name: "Download STL", exact: true })).toHaveAttribute("href", /version-a/);
   await expect(page.getByText(/Saved STL · X × Y × Z · 1 × 1 × 1/)).toBeVisible();
   const pending = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/mesh"));
-  await page.getByRole("button", { name: "Preview orientation", exact: true }).click();
+  await page.getByRole("button", { name: "Rotate", exact: true }).click();
+  await page.getByRole("button", { name: "Preview change", exact: true }).click();
   expect((await pending).postDataJSON().generationId).toBe("version-a");
 });
 
@@ -284,11 +298,15 @@ test("shell preview explains changes and requires explicit acceptance", async ({
     const body=route.request().postDataJSON();
     expect(body).toEqual({generationId:"version-b",operation:"thicken"});
     return route.fulfill({json:{preview:{id:"wall-change",parent:"version-b",created:Date.now(),original:false,
-      report:{...report,operation:"thicken",material_change:true,thicken:{
+      report:{...report,operation:"thicken",material_change:true,max_displacement_mm:0.59,thicken:{
         before_mm:[3,5,10],after_mm:[4,6,11],pitch_mm:0.15,offset_mm:0.45,genus_before:1,genus_after:0}}}}});
   });
-  await page.getByRole("button",{name:"Preview Thicken shell"}).click();
+  await page.getByRole("button",{name:"Thicken walls"}).click();
+  await page.getByRole("button",{name:"Preview change"}).click();
   const dialog=page.getByRole("dialog");
+  await expect(dialog.getByText(/Largest sampled change · 0.59 mm/)).toBeVisible();
+  await expect(dialog.getByText(/Some openings may have closed/)).toBeVisible();
+  await dialog.getByText("Edit details").click();
   await expect(dialog.getByText(/After .*4 × 6 × 11 mm/)).toBeVisible();
   await expect(dialog.getByText(/1 → 0 · Fewer surface tunnels/)).toBeVisible();
   for (const side of ["Before", "After"]) {

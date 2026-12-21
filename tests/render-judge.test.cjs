@@ -134,5 +134,5 @@ test("router and discussion prompts direct scale changes to explicit resize cont
   };
   assert.equal(await routeMeshChat("Make it bigger", []), "discussion");
   assert.match(prompt, /Size changes.*\nand rotation always use \{"route":"discussion"\}/);
-  assert.match(systemPromptFor({ meshInfo: "{}" }), /Preview resize.*holes, clearances and walls/);
+  assert.match(systemPromptFor({ meshInfo: "{}" }), /Resize.*Preview change.*holes, clearances and walls/);
 });

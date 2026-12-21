@@ -1,6 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { PrintCheck, printCheck } from "./PrintCheck";
+import { wallSpots } from "@/lib/wallSpots";
+import type { MeshReport } from "@/lib/types";
+import type { OperationReport } from "@/lib/meshOperations";
 import { Canvas } from "@react-three/fiber";
 import { Bounds, OrbitControls } from "@react-three/drei";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
@@ -10,7 +14,7 @@ import type { ColorPreview } from "@/lib/preview";
 
 type Part = { geometry: BufferGeometry; color: Color; opacity: number };
 
-type ViewerProps = { url: string; colorUrl?: string; showMeasurements?: boolean; previewSide?: "Before" | "After" };
+type ViewerProps = { report?: MeshReport | OperationReport; url: string; colorUrl?: string; showMeasurements?: boolean; previewSide?: "Before" | "After" };
 
 function savedMeasurements(geometry: BufferGeometry) {
   const vertices = geometry.getAttribute("position")?.count;
@@ -25,9 +29,25 @@ function savedMeasurements(geometry: BufferGeometry) {
   return `X × Y × Z · ${size} mm (assumed) · ${triangles.toLocaleString()} ${triangles === 1 ? "triangle" : "triangles"}`;
 }
 
-function LoadedViewer({ url, colorUrl, showMeasurements, previewSide }: ViewerProps) {
+function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report }: ViewerProps) {
   const [measurements, setMeasurements] = useState("Measuring…");
   const [saved, setSaved] = useState<BufferGeometry | null>(null);
+  const [reset, setReset] = useState(0);
+  const [inspect, setInspect] = useState(false);
+  const [spots, setSpots] = useState<Float32Array | null>(null);
+  const [failed, setFailed] = useState(false);
+  const canInspect = !!(report && printCheck(report).thin && saved);
+  const active = canInspect && inspect;
+  useEffect(() => {
+    if (!active || !saved) return;
+    const controller = new AbortController();
+    wallSpots(saved.getAttribute("position").array as Float32Array, controller.signal)
+      .then(({ points }) => {
+        if (!controller.signal.aborted) setSpots(new Float32Array(points.flat()));
+      })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [active, saved]);
   const [parts, setParts] = useState<Part[]>([]);
   const [status, setStatus] = useState("Loading model…");
   useEffect(() => {
@@ -51,7 +71,7 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide }: ViewerPr
           setMeasurements(savedMeasurements(geometry));
           setSaved(geometry);
         }
-        setParts([{ geometry, color: new Color('#4271ae'), opacity: 1 }]);
+        setParts([{ geometry, color: new Color('#80afe0'), opacity: 1 }]);
         setStatus(colorUrl ? 'Loading colors…' : '');
       } catch {
         if (!controller.signal.aborted) {
@@ -84,44 +104,81 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide }: ViewerPr
     };
   }, [url, colorUrl, showMeasurements, previewSide]);
 
+  const visible = active && saved ? [{ geometry: saved, color: new Color("#80afe0"), opacity: 1 }] : parts;
   return (
     <div className="flex h-full w-full flex-col">
-      <div className="relative min-h-0 flex-1">
-        <Canvas frameloop="demand" shadows camera={{ position: [120, 100, 120], up: [0, 0, 1], fov: 40 }}>
+      <div className={showMeasurements ? "relative h-[clamp(230px,46dvh,560px)] lg:h-[clamp(300px,calc(100dvh-390px),700px)]" : "relative min-h-0 flex-1"}>
+        <Canvas key={reset} frameloop="demand" shadows camera={{ position: [120, 100, 120], up: [0, 0, 1], fov: 40 }}>
           <color attach="background" args={["#111318"]} />
-          <ambientLight intensity={0.7} />
-          <directionalLight position={[80, 120, 60]} intensity={1.1} castShadow />
-          <directionalLight position={[-80, -40, -60]} intensity={0.3} />
-          {parts.length > 0 && (
-            <Bounds key={parts.map(p => p.geometry.uuid).join(',')} fit clip observe margin={1.8}>
-              {parts.map(part => (
+          <ambientLight intensity={1.15} />
+          <directionalLight position={[80, 120, 60]} intensity={1.9} castShadow />
+          <directionalLight position={[-80, -40, -60]} intensity={0.85} />
+          {visible.length > 0 && (
+            <Bounds key={visible.map(p => p.geometry.uuid).join(',')} fit clip observe margin={1.28}>
+              {visible.map(part => (
                 <mesh key={part.geometry.uuid} geometry={part.geometry} castShadow receiveShadow>
                   <meshStandardMaterial color={part.color} opacity={part.opacity} transparent={part.opacity < 1} roughness={0.65} metalness={0} />
                 </mesh>
               ))}
             </Bounds>
           )}
+          {active && spots && spots.length > 0 && (
+            <points renderOrder={1}>
+              <bufferGeometry>
+                <bufferAttribute attach="attributes-position" args={[spots, 3]} />
+              </bufferGeometry>
+              {/* Keep each marker round and just above the surface, with its back hidden by the STL. */}
+              <shaderMaterial
+                depthWrite={false}
+                vertexShader={`
+                  void main() {
+                    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+                    gl_Position.z -= 0.00003 * gl_Position.w;
+                    gl_PointSize = 8.;
+                  }
+                `}
+                fragmentShader={`
+                  void main() {
+                    float radius = length(gl_PointCoord - vec2(.5));
+                    if (radius > .5) discard;
+                    gl_FragColor = radius > .35 ? vec4(.25,.12,.01,1.) : vec4(1.,.8,.12,1.);
+                  }
+                `}
+              />
+            </points>
+          )}
           <OrbitControls makeDefault enableDamping dampingFactor={0.1} />
         </Canvas>
+        {saved && <button type="button" className="absolute right-2 top-2 rounded-md bg-black/60 px-3 py-2 text-xs text-neutral-200 hover:text-white" onClick={() => setReset(n => n + 1)}>Reset view</button>}
         {status && <p role="status" className="pointer-events-none absolute bottom-3 left-3 right-3 text-center text-xs text-neutral-400">{status}</p>}
       </div>
       {(showMeasurements || previewSide) && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-xs text-neutral-300">
+        <div className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-xs text-neutral-300 ${previewSide ? "min-h-24" : ""}`}>
           <p role="status" className="break-words">{previewSide ? null : "Saved STL · "}{measurements}</p>
           {saved && <SectionInspector key={saved.uuid} geometry={saved} previewSide={previewSide} />}
         </div>
       )}
+      {report && <PrintCheck report={report} inspect={canInspect && (
+        <button className="rounded-md border border-amber-300/60 px-3 py-1 text-sm text-amber-100 hover:bg-amber-400/10" aria-pressed={active}
+          onClick={() => { setInspect(!active); setFailed(false); setSpots(null); }}>
+          {active ? "Hide thin spots" : "Show thin spots"}
+        </button>
+      )} />}
+      {active && <p role="status" className="px-3 py-2 text-xs text-amber-200">
+        {failed ? "Couldn’t locate spots on this STL." : !spots ? "Checking the saved STL…" : spots.length ?
+          `${spots.length / 3} yellow dots · Surfaces less than 0.4 mm apart in a new sample.` : "A fresh sample missed the flagged spots. Check the layers in your slicer."}
+      </p>}
     </div>
   );
 }
 
-export function ModelViewer({ url, colorUrl, showMeasurements, previewSide }: Omit<ViewerProps, "url"> & { url: string | null }) {
+export function ModelViewer({ url, colorUrl, showMeasurements, previewSide, report }: Omit<ViewerProps, "url"> & { url: string | null }) {
   if (!url) {
     return (
-      <div className="flex h-full items-center justify-center text-sm text-neutral-500">
+      <div className="flex min-h-56 items-center justify-center text-sm text-neutral-500">
         No model yet — ask the chat to design something.
       </div>
     );
   }
-  return <LoadedViewer key={url} url={url} colorUrl={colorUrl} showMeasurements={showMeasurements} previewSide={previewSide} />;
+  return <LoadedViewer key={url} report={report} url={url} colorUrl={colorUrl} showMeasurements={showMeasurements} previewSide={previewSide} />;
 }

@@ -280,7 +280,7 @@ If an update combines repair or smoothing with orientation, scale, thickening, o
 use discussion to separate the requested changes rather than executing only one part.
 Size changes (resize, scale up/down, make it bigger/smaller, change the longest side)
 and rotation always use {"route":"discussion"}. Never regenerate or repair for these edits.
-Preview resize and Preview orientation require explicit choices in Mesh tools.
+Resize and Rotate require explicit choices under Edit version, then Preview change.
 Return {"route":"smooth-light"}, {"route":"smooth-medium"}, or {"route":"smooth-strong"}
 for a request to smooth the selected mesh, using medium unless a strength is specified.
 Questions about these operations are discussion, not requests to execute them.

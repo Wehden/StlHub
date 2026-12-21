@@ -193,6 +193,7 @@ test("chat targets selected version and sends smoothing to mesh preview without 
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.preview.parent, g.id);
+  assert.equal(body.assistantMessage.content, "Smoothing preview ready. Compare the changes before saving a new version.");
   assert.equal(body.generation, null);
   assert.equal(q.getGenerations(p.id).length, 1);
 });

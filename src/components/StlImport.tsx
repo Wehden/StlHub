@@ -31,7 +31,7 @@ export function StlImport() {
   }
   return <section className="rounded-xl border border-border bg-surface p-5 space-y-3">
     <h2 className="text-lg font-medium">Have an STL already?</h2>
-    <p className="text-sm text-neutral-400">Import it to repair, smooth, orient, or make solid. Your original stays unchanged; preview edits and save them as new versions. No AI generation needed.</p>
+    <p className="text-sm text-neutral-400">Import an STL to edit a copy. Your original stays unchanged.</p>
     <p className="text-xs text-neutral-400">Binary or ASCII STL · up to 64 MiB and 1 million triangles. STL has no units; coordinates are treated as millimeters. Import does not certify printability.</p>
     <input ref={fileInput} className="hidden" type="file" accept=".stl" aria-label="STL file" disabled={busy} onChange={event => { setFile(event.target.files?.[0] ?? null); setError(""); }} />
     <div className="flex flex-wrap items-center gap-3">
