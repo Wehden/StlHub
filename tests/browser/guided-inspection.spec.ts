@@ -474,6 +474,11 @@ test("compare a smoothing cut at the same height without another edit or downloa
   await height.fill("0.25");
   await cut.getByRole("button",{name:"Before",exact:true}).click();
   await expect(cut.getByRole("img",{name:/Before at 0.25 mm/})).toBeVisible();
+  await cut.getByRole("img").click({position: {x: 3, y: 4}});
+  await expect(cut.getByText(/2×/)).toBeVisible();
+  await cut.getByRole("button",{name:"Zoom in"}).click();
+  await expect(cut.getByText(/Outlines outside this view/)).toBeVisible();
+  await cut.getByRole("button",{name:"Fit"}).click();
   await cut.getByRole("button",{name:"Zoom in"}).click();
   await cut.getByRole("button",{name:"Pan right"}).click();
   await cut.getByRole("button",{name:"After",exact:true}).click();
@@ -501,4 +506,105 @@ test("compare a smoothing cut at the same height without another edit or downloa
   await expect(preview.getByRole("checkbox")).toBeDisabled();
   await preview.getByRole("button",{name:"Discard preview"}).click();
   expect({edits,reads}).toEqual({edits:1,reads:2});
+});
+
+test("a saved child stays selected even when the project refresh fails", async ({page}) => {
+  const state = await fixture(page);
+  await select(page,1);
+  const button = (name:string) => page.getByRole("button",{name,exact:true});
+  await button("Rotate").click();
+  await button("Preview change").click();
+  const save = button("Save as new version");
+  await expect(save).toBeEnabled();
+  let reads = 0, writes = 0;
+  await page.route("**/api/projects/qa-guided", route => {
+    reads++;
+    return route.fulfill({status:503});
+  });
+  await page.route("**/qa-guided/mesh", async route => {
+    if (route.request().postDataJSON().previewId) writes++;
+    else expect(route.request().postDataJSON().generationId).toBe("version-c");
+    await route.fallback();
+  });
+  await save.click();
+  await expect.poll(state.saved).toBe(true);
+  await expect.poll(()=>reads).toBeGreaterThan(0);
+  const link = page.getByRole("link",{name:"Download STL",exact:true});
+  await expect(link).toHaveAttribute("href", /version-c/);
+  await expect(page.getByText(/1 × 1 × 2 mm/)).toBeVisible();
+  await button("Rotate").click();
+  await button("Preview change").click();
+  await button("Discard preview").click();
+  expect(writes).toBe(1);
+  await page.unroute("**/api/projects/qa-guided");
+  await page.reload();
+  await expect(link).toHaveAttribute("href",/version-c/);
+});
+
+test("a delayed refresh cannot substitute a different version for the saved child", async ({page}) => {
+  await fixture(page);
+  await select(page,1);
+  await page.getByRole("button",{name:"Rotate",exact:true}).click();
+  await page.getByRole("button",{name:"Preview change"}).click();
+  const save=page.getByRole("button",{name:"Save as new version"});
+  await expect(save).toBeEnabled();
+  let finish!:()=>void;
+  const delayed = new Promise<void>(resolve => {finish=resolve});
+  let reads=0;
+  await page.route("**/api/projects/qa-guided", async route => {
+    if (++reads === 1) {
+      await delayed;
+      return route.fulfill({json:{project:{id:"qa-guided"},generations:[generation("version-b")],tasks:[],messages:[],jobs:[]}});
+    }
+    if (reads===2) return route.fallback();
+    return route.fulfill({status:403});
+  });
+  const link=page.getByRole("link",{name:"Download STL",exact:true});
+  try {
+    await save.click();
+    await expect.poll(()=>reads).toBe(1);
+    await expect(link).toHaveAttribute("href",/version-c/);
+    await page.evaluate(()=>window.dispatchEvent(new Event("pageshow")));
+    await expect.poll(()=>reads).toBe(2);
+    await expect(link).toHaveAttribute("href",/version-c/);
+  } finally {finish();}
+  await expect(page.getByRole("button",{name:/^Version 3,/})).toHaveAttribute("aria-pressed","true");
+  await page.evaluate(()=>window.dispatchEvent(new Event("pageshow")));
+  await expect.poll(()=>reads).toBe(3);
+  await expect(link).toHaveCount(0);
+  await expect(page.getByText(/model is unavailable/i)).toBeVisible();
+});
+
+test("a receipt for another parent cannot select its child", async ({page}) => {
+  await fixture(page);
+  await select(page,1);
+  await page.getByRole("button",{name:"Rotate",exact:true}).click();
+  await page.getByRole("button",{name:"Preview change"}).click();
+  const save=page.getByRole("button",{name:"Save as new version"});
+  await expect(save).toBeEnabled();
+  await page.route("**/qa-guided/mesh",route=>route.fulfill({json:{generation:{
+    ...generation("wrong"),parent_generation_id:"version-b",
+  }}}));
+  await save.click();
+  await expect(page.getByRole("alert").filter({hasText:/confirm the saved version/})).toBeVisible();
+  await page.getByRole("button",{name:"Discard preview"}).click();
+  await expect(page.getByRole("link",{name:"Download STL",exact:true})).toHaveAttribute("href",/version-a/);
+});
+
+test("an absent pinned version offers refresh without substituting another download or edit", async ({page}) => {
+  await fixture(page);
+  await select(page,1);
+  let reads=0;
+  await page.route("**/api/projects/qa-guided", route => ++reads === 1
+    ? route.fulfill({json:{project:{id:"qa-guided"},generations:[generation("version-b")],tasks:[],jobs:[],messages:[]}})
+    : route.fallback());
+  await page.evaluate(()=>window.dispatchEvent(new Event("pageshow")));
+  const refresh=page.getByRole("button",{name:"Refresh versions"});
+  await expect(refresh).toBeVisible();
+  const link=page.getByRole("link",{name:"Download STL",exact:true});
+  await expect(link).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Fix holes"})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:/^Version 1,/})).toHaveAttribute("aria-pressed","false");
+  await refresh.click();
+  await expect(link).toHaveAttribute("href",/version-a/);
 });
