@@ -12,13 +12,20 @@ const report = { operation: "orient", rotation: { axis: "x", degrees: 90 }, stre
 function generation(id: string, source = "imported") {
   return { id, project_id: "qa-guided", created_at: 1000, has_stl: 1, has_thumbnail: 1, scad_code: "", error: null, source, method: source === "imported" ? "imported-stl" : "uploaded-image", caption: null, caption_tags: null, review_matches: null, review_json: null, printability_json: null, vlm_endpoint: null, model_attribution: null, raw_available: 0, operation_report: null as string | null, engineering_review: null, parent_generation_id: null as string | null };
 }
-async function fixture(page: Page, options: { delayed?: boolean; expired?: boolean; empty?: boolean; fail?: boolean; material?: boolean; colored?: boolean; invalid?: boolean; thin?: boolean } = {}) {
+async function fixture(page: Page, options: { delayed?: boolean; expired?: boolean; empty?: boolean; fail?: boolean; material?: boolean; colored?: boolean; invalid?: boolean; thin?: boolean; stalePreview?: boolean; proposals?: boolean } = {}) {
   let owner = "qa@example.invalid";
   const versions = options.empty ? [] : [generation("version-a"), generation("version-b", "trellis")];
   if (options.thin) versions[1].operation_report = JSON.stringify({
     ...report, quality: { thin_region_screen: { samples: 256, below_screening_distance: 230, screening_distance_mm: 0.4 } },
   });
   if (options.colored) versions[1].scad_code = "cube(1);";
+  const created = Date.now() - 10000;
+  if (options.stalePreview) versions[1].created_at = created + 5000;
+  const tasks = options.stalePreview ? [{
+    id: "old-chat", kind: "chat", status: "done", created_at: created, updated_at: created,
+    result: JSON.stringify({ preview: { id: "preview-a", created, parent: "version-a", report } }),
+  }] : [];
+  let submitted = false;
   let colorLoaded = false;
   let release: (() => void) | undefined;
   let previewRequested = false;
@@ -26,7 +33,14 @@ async function fixture(page: Page, options: { delayed?: boolean; expired?: boole
   await page.route("**/api/**", async route => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.pathname === "/api/projects/qa-guided") return route.fulfill({ json: { project: { id: "qa-guided", owner_identity: owner, name: "Guided QA", brief: "A test sculpture", model: "qwen", created_at: 1000, updated_at: 1000 }, generations: versions, messages: [], jobs: [], tasks: [], models: [], methods: [] } });
+    if (url.pathname === "/api/projects/qa-guided") return route.fulfill({ json: { project: { id: "qa-guided", owner_identity: owner, name: "Guided QA", brief: "A test sculpture", model: "qwen", created_at: 1000, updated_at: 1000 }, generations: versions, messages: [], jobs: [], tasks, models: [],
+      methods: options.proposals ? [{value: "generated-image", available: true}] : [],
+      referenceSets: options.proposals ? [{ id: submitted ? "new" : "old", status: "ready", brief: "A test sculpture",
+        candidates: [{ id: "x", model: submitted ? "New images" : "Old images", status: "error", error: "No result" }] }] : [] } });
+    if (url.pathname.endsWith("/generate")) {
+      submitted = true;
+      return route.fulfill({ status: 202, json: { task: { id: "images", kind: "generate", status: "queued" } } });
+    }
     if (url.pathname.endsWith("/mesh") && request.method() === "POST") {
       const body = request.postDataJSON();
       if (body.previewId) {
@@ -243,4 +257,23 @@ test("a watertight thin shell shows the risk only on the affected version", asyn
   await expect(page.getByText(/230 of 256 samples/)).toBeVisible();
   await select(page,1);
   await expect(warning).toHaveCount(0);
+});
+
+test("a later saved version supersedes the last chat preview on reload", async ({ page }) => {
+  await fixture(page, { stalePreview: true });
+  await page.reload();
+  await expect(page.getByText(/Saved STL · X × Y × Z/)).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("image proposals preserve the selected version and next edit source", async ({ page }) => {
+  await fixture(page, { proposals: true });
+  await select(page, 1);
+  await page.getByRole("button", { name: "Generate 3 more paid images" }).click();
+  await expect(page.getByRole("heading", { name: /New images/ })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Download STL", exact: true })).toHaveAttribute("href", /version-a/);
+  await expect(page.getByText(/Saved STL · X × Y × Z · 1 × 1 × 1/)).toBeVisible();
+  const pending = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/mesh"));
+  await page.getByRole("button", { name: "Preview orientation", exact: true }).click();
+  expect((await pending).postDataJSON().generationId).toBe("version-a");
 });

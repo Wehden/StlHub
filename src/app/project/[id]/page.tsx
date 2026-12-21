@@ -283,11 +283,18 @@ function ProjectWorkspace({ id }: { id: string }) {
     completedTasks.current.add(task.id);
     const result = JSON.parse(task.result);
     Promise.resolve().then(() => {
-      if (result.preview && Date.now() - task.updated_at < 30 * 60_000) setMeshPreview(result.preview);
+      const preview = result.preview as MeshPreview | undefined;
+      // Task results are immutable. A direct mesh save can supersede a preview
+      // without adding a later chat task, including after a page reload.
+      if (preview && !preview.savedId && Date.now() - preview.created < 30 * 60_000 &&
+          generations.some(g => g.id === preview.parent) &&
+          !generations.some(g => g.created_at >= preview.created && g.has_stl)) {
+        setMeshPreview(preview);
+      }
       if (result.reviewPending && result.generation && Date.now() - task.updated_at < 7 * 60_000)
         setReviewWatch({ id: result.generation.id, until: task.updated_at + 7 * 60_000 });
     });
-  }, [tasks]);
+  }, [tasks, generations]);
 
   // TRELLIS reconstructions take minutes on a single shared Jetson, so the page
   // polls rather than holding a request open.
@@ -486,7 +493,7 @@ function ProjectWorkspace({ id }: { id: string }) {
         );
       }
       // A new build should be what you see.
-      if (!data.preview) setPinnedGenerationId(null);
+      if (data.generation?.has_stl) setPinnedGenerationId(null);
       renameIfFirstTurn(text);
     } catch (error) {
       setError(requestFailure(error));
@@ -524,7 +531,6 @@ function ProjectWorkspace({ id }: { id: string }) {
         setTasks(prev => [data.task, ...prev.filter(t => t.id !== data.task.id)]);
       }
       watchForReview(data);
-      setPinnedGenerationId(null);
       await load();
     } catch (error) {
       if (version === accessVersion.current) setError(requestFailure(error));
@@ -829,8 +835,8 @@ function ProjectWorkspace({ id }: { id: string }) {
                 <div>
                   <p className="text-xs font-medium text-neutral-300">
                     Visual check:{" "}
-                    <span className={review.matches ? "text-emerald-400" : "text-amber-400"}>
-                      {review.matches ? "looks right" : "possible mismatch"}
+                    <span className={review.matches ? "text-neutral-200" : "text-amber-400"}>
+                      {review.matches ? "visible features appear consistent" : "possible mismatch"}
                     </span>
                     <span className="ml-1 text-neutral-500">
                       ({review.confidence} confidence)
