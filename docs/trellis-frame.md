@@ -31,11 +31,11 @@ movement against the reported maximum, allowing 0.002 mm for serialization.
 If any check fails, the saved STL remains available. A missing or over
 64 MiB optional archive does not prevent saving a valid STL.
 
-Concurrent collectors render under private `collect-<job>-<nonce>` names.
-Only the writer that creates the generation may publish the matching files.
-A crash can leave temporary files. After stopping the old process, reconcile
-the job and compare against the saved generation before removing any orphan
-staging files. Never remove the remote original as a cleanup shortcut.
+Concurrent collectors render under private subdirectories of
+`collections/<job>/`. Only the writer that creates the generation may
+publish the matching files. A crash can leave temporary files. Successful
+collection and project deletion remove the job's staging directory.
+Never remove the remote original as a cleanup shortcut.
 
 ## Download hold
 
@@ -63,6 +63,12 @@ admissions. Keep the frame-aware collector running for all outstanding jobs.
 No database rewrite is required. Older readers see `raw_available=0` on
 converted versions, so cannot initiate an unrotated edit from the archive.
 They cannot safely collect a pending v1 job.
+
+Never overlap legacy and frame-aware writers. A legacy collector can
+overwrite a converted file after its generation has committed. Even the
+legacy release status handler may collect and acknowledge unfinished jobs.
+Use the Recreate deployment and verify the previous processes have stopped
+before allowing another writer to use the same volume.
 
 Before downgrading to a binary without frame support, drain work, verify
 remote activity and all other release gates, and inspect these rows in the

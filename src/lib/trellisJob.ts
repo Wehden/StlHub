@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { InvalidFrame, printFrame, rawDigest, toPrintFrame } from "./trellisFrame";
-import { originalPath, RAW_DIR, REFERENCE_DIR, referencePath, stlPath, thumbnailPath } from "./storage";
+import { collectionDirectory, originalPath, RAW_DIR, REFERENCE_DIR, referencePath, stlPath, thumbnailPath } from "./storage";
 import { renderStlThumbnail } from "./openscad";
 import {
   acknowledgeRemoteJob,
@@ -344,21 +344,33 @@ export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus, re
   // The watcher, release status and an explicit download may overlap. Give
   // each renderer its own files. Only the transaction that creates the row
   // can publish those files, even across different Next server processes.
-  const stage = `collect-${generationId}-${randomUUID()}`;
+  const directory = collectionDirectory(generationId);
+  const stage = path.join(directory, randomUUID());
+  const stagedStl = path.join(stage, "model.stl");
+  const stagedPng = path.join(stage, "preview.png");
+  const stagedRaw = path.join(stage, "original.glb");
+  // Serialise directory creation with deletion. Later writes may only use
+  // this existing directory, so a stopped collector cannot recreate it.
+  const acquired = db.transaction(() => {
+    if (!currentJob()) return false;
+    fs.mkdirSync(stage, { recursive: true });
+    return true;
+  }).immediate();
+  if (!acquired) return;
   try {
-    fs.writeFileSync(stlPath(stage), stl);
+    fs.writeFileSync(stagedStl, stl);
     if (original) {
       fs.mkdirSync(RAW_DIR, { recursive: true });
-      fs.writeFileSync(originalPath(stage), original);
+      fs.writeFileSync(stagedRaw, original);
     }
-    const thumbnailOk = await renderStlThumbnail(stage) && fs.existsSync(thumbnailPath(stage));
+    const thumbnailOk = await renderStlThumbnail(generationId, stage) && fs.existsSync(stagedPng);
     const committed = db.transaction(() => {
       if (!currentJob()) return false;
       addGeneration(job.project_id, "", true, thumbnailOk, null, generationId, "trellis", method);
 
-      fs.renameSync(stlPath(stage), stlPath(generationId));
-      if (thumbnailOk) fs.renameSync(thumbnailPath(stage), thumbnailPath(generationId));
-      if (original) fs.renameSync(originalPath(stage), originalPath(generationId));
+      fs.renameSync(stagedStl, stlPath(generationId));
+      if (thumbnailOk) fs.renameSync(stagedPng, thumbnailPath(generationId));
+      if (original) fs.renameSync(stagedRaw, originalPath(generationId));
       if (frame) {
         // Older readers know only raw_available. Leave it false so that a
         // downgrade cannot offer a sideways GLB edit on a converted version.
@@ -383,9 +395,11 @@ export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus, re
     }).immediate();
     if (!committed) return;
   } finally {
-    for (const file of [stlPath(stage), originalPath(stage), thumbnailPath(stage)])
-      fs.rmSync(file, { force: true });
+    fs.rmSync(stage, { force: true, recursive: true });
   }
+  // The saved generation won. Earlier interrupted attempts can no longer
+  // publish, even if their renderer is still running.
+  fs.rmSync(directory, { force: true, recursive: true });
   await acknowledgeRemoteJob(job.remote_job_id);
   db.prepare("UPDATE jobs SET mesh_acked = 1 WHERE id = ?").run(job.id);
   touchProject(job.project_id);
