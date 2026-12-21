@@ -1,42 +1,39 @@
 import fs from "node:fs";
-import { abandonRemoteJob, MeshTerminalError } from "./mesh";
+import { deliverWithdrawals, rememberWithdrawals } from "./meshWithdrawals";
+import { abandonRemoteJob, meshActivity } from "./mesh";
 import { db } from "./db";
 import { collectionDirectory, originalPath, editDirectory, referencePath, scadPath, stlPath, thumbnailPath, previewPath } from "./storage";
-import { deleteProject, getGenerations, listJobs } from "./queries";
+import { deleteProject, getGenerations, getProject, listJobs } from "./queries";
 
 /**
- * Stops a project's outstanding mesh work, removes every file it owns, and
- * deletes its row (DB rows below it cascade). Shared by the single-project
- * DELETE route and admin bulk user-data deletion so both follow one cleanup
- * path rather than two that can drift apart.
- *
- * Throws when file cleanup fails or a remote mesh job could not be abandoned for a reason
- * other than it already being terminal — callers should treat that as
- * "retry shortly", not "this project is gone".
+ * Both owner and admin deletion use this path. A thrown error leaves the
+ * project for retry. After the cascade, report pending remote cleanup
+ * separately. Abandonment never proves the GPU execution has stopped.
  */
-export async function deleteProjectCompletely(id: string): Promise<void> {
+export async function deleteProjectCompletely(id: string) {
   const jobs = listJobs(id);
-  for (const job of jobs) {
-    if (!job.remote_job_id) continue;
-    try {
-      await abandonRemoteJob(job.remote_job_id);
-    } catch (error) {
-      if (!(error instanceof MeshTerminalError)) throw error;
-    }
-  }
+  const ids = [...new Set(jobs.flatMap(job => job.remote_job_id === null ? [] : [job.remote_job_id]))];
+  // A legacy DELETE can cancel a known job even on a retained project.
+  // Check support without touching the queue first.
+  if (ids.length && (await meshActivity()).withdrawal_version !== 1)
+    throw new Error("Waiting for a compatible mesh service. Retry shortly.");
+  for (const remote of ids) await abandonRemoteJob(remote);
   const published = (key: string) => [scadPath(key), stlPath(key), thumbnailPath(key), previewPath(key), originalPath(key)];
   // Abandonment can yield to a fresh submission or a completed collection.
   // Check the entire snapshot under the publication lock before the first
   // unlink. A failed admission check must leave every saved version intact.
   // Explicit retries reuse both IDs but advance created_at.
   const known = new Map(jobs.map(job => [job.id, job]));
-  db.transaction(() => {
+  const removed = db.transaction(() => {
+    // A prior concurrent removal can still have a withdrawal in flight.
+    if (!getProject(id)) return false;
     const current = listJobs(id);
     for (const job of current) {
       const prior = known.get(job.id);
       if (!prior || prior.remote_job_id !== job.remote_job_id || prior.created_at !== job.created_at)
         throw new Error("A reconstruction started during deletion. Retry shortly.");
     }
+    rememberWithdrawals(ids);
     for (const job of current) {
       fs.rmSync(referencePath(job.id), { force: true });
       fs.rmSync(collectionDirectory(job.id), { recursive: true, force: true });
@@ -49,5 +46,9 @@ export async function deleteProjectCompletely(id: string): Promise<void> {
     }
     fs.rmSync(editDirectory(id), { recursive: true, force: true });
     deleteProject(id);
+    return true;
   }).immediate();
+  if (!removed) return { removed, cleanupPending: false };
+  const complete = !ids.length || await deliverWithdrawals(ids).catch(() => false);
+  return { removed, cleanupPending: !complete };
 }

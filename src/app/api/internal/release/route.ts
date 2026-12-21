@@ -10,7 +10,7 @@ async function status() {
   const local = releaseActivity(), mesh = await meshActivity();
   const { held } = db.prepare("SELECT COUNT(*) AS held FROM jobs WHERE status = 'error' AND stage = ?")
     .get(COLLECTION_HELD) as { held: number };
-  return { ...local, mesh, held, ready: !held && Boolean(local.drain) && !local.admissions && !local.tasks && !local.jobs && !mesh.active && !mesh.uncollected && !mesh.recovery_held };
+  return { ...local, mesh, held, ready: !held && Boolean(local.drain) && !local.admissions && !local.withdrawals && !local.tasks && !local.jobs && mesh.withdrawal_version === 1 && mesh.active === 0 && mesh.uncollected === 0 && mesh.recovery_held === false };
 }
 export async function GET(request: Request) {
   if (!authenticatedRelease(request)) return privateJson({ error: "Release authentication required" }, { status: 403 });

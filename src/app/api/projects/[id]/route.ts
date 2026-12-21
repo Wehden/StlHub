@@ -92,7 +92,9 @@ async function admittedDELETE(request: Request, { params }: { params: Promise<{ 
     return privateJson({ error: "Project not found" }, { status: 404 });
   }
   try {
-    await deleteProjectCompletely(id);
+    const { removed, cleanupPending } = await deleteProjectCompletely(id);
+    if (!removed) return privateJson({ error: "Project not found" }, { status: 404 });
+    if (cleanupPending) return privateJson({ ok: true, cleanupPending }, { status: 202 });
   } catch {
     return privateJson({ error: "Cannot stop this project's mesh work yet. Please retry deletion shortly." }, { status: 503 });
   }

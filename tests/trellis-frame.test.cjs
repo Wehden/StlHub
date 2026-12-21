@@ -90,7 +90,9 @@ async function start(source='generated') {
   mesh.fetchJobStl=async()=>triangle();
   mesh.fetchOriginalMesh=async()=>raw;
   mesh.acknowledgeRemoteJob=async()=>({ok:true});
-  mesh.abandonRemoteJob=async()=>({ok:true});
+  mesh.meshActivity=async()=>({active:0,uncollected:0,recovery_held:false,withdrawal_version:1});
+  mesh.abandonRemoteJob=async()=>({ok:true,withdrawal_version:1});
+  mesh.withdrawRemoteJob=async()=>{};
   renderer.renderStlThumbnail=async()=>false;
   const j=await trellis.startTrellisJob(p.id,Buffer.from('image'),'img.png',{referenceSource:source});
   stop();
@@ -236,7 +238,7 @@ test('a held result survives restart, drain and transient retry without resubmis
   const status=async()=> (await control.GET(probe)).json();
   try {
     mesh.submitTrellisJob=async()=>{submits++;throw Error('No new build')};
-    mesh.meshActivity=async()=>({active:0,uncollected:0,recovery_held:false});
+    mesh.meshActivity=async()=>({active:0,uncollected:0,recovery_held:false,withdrawal_version:1});
     mesh.getRemoteJob=async id=>{polls++;assert.equal(id,j.id);return remote(j)};
     mesh.acknowledgeRemoteJob=async id=>{acks++;assert.equal(id,j.id)};
     mesh.fetchJobStl=async()=>{downloads++;throw new InvalidFrame('oversize')};

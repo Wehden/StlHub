@@ -10,6 +10,7 @@ import { readApiResponse, requestFailure } from "@/lib/clientResponse";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
+import { cleanupMessage, deletionReceipt } from "@/lib/deleteModel";
 import { ModelSelector, ModelProvenance } from "@/components/ModelSelector";
 import { MessageContent } from "@/components/MessageContent";
 import EngineeringReview from "@/components/EngineeringReview";
@@ -109,6 +110,7 @@ function ProjectWorkspace({ id }: { id: string }) {
   const [reviewWatch, setReviewWatch] = useState<{ id: string; until: number } | null>(null);
   // Two-step, because this removes the thread and every generated file with it.
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [cleanupFor, setCleanupFor] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -483,6 +485,13 @@ function ProjectWorkspace({ id }: { id: string }) {
       const res = await fetch(`/api/projects/${id}`, { method: "DELETE" });
       if (version !== accessVersion.current) return;
       if (res.ok) {
+        const outcome = await deletionReceipt(res);
+        if (version !== accessVersion.current) return;
+        if (outcome === "pending") {
+          setCleanupFor(id);
+          setNotFound(true);
+          return;
+        }
         router.push("/app");
         return;
       }
@@ -745,7 +754,7 @@ function ProjectWorkspace({ id }: { id: string }) {
   if (notFound) {
     return (
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col items-center justify-center px-6 py-10 text-center">
-        <p className="text-neutral-300">This model is unavailable.</p>
+        <p className="text-neutral-300" role="status">{cleanupFor === id ? cleanupMessage : "This model is unavailable."}</p>
         <Link
           href="/app"
           className="mt-4 text-sm text-accent hover:underline"
