@@ -553,7 +553,7 @@ test("a delayed refresh cannot substitute a different version for the saved chil
   await page.route("**/api/projects/qa-guided", async route => {
     if (++reads === 1) {
       await delayed;
-      return route.fulfill({json:{project:{id:"qa-guided"},generations:[generation("version-b")],tasks:[],messages:[],jobs:[]}});
+      return route.fulfill({json:{project:{id:"qa-guided",owner_identity:"qa@example.invalid"},generations:[generation("version-b")],tasks:[],messages:[],jobs:[]}});
     }
     if (reads===2) return route.fallback();
     return route.fulfill({status:403});
@@ -595,7 +595,7 @@ test("an absent pinned version offers refresh without substituting another downl
   await select(page,1);
   let reads=0;
   await page.route("**/api/projects/qa-guided", route => ++reads === 1
-    ? route.fulfill({json:{project:{id:"qa-guided"},generations:[generation("version-b")],tasks:[],jobs:[],messages:[]}})
+    ? route.fulfill({json:{project:{id:"qa-guided",owner_identity:"qa@example.invalid"},generations:[generation("version-b")],tasks:[],jobs:[],messages:[]}})
     : route.fallback());
   await page.evaluate(()=>window.dispatchEvent(new Event("pageshow")));
   const refresh=page.getByRole("button",{name:"Refresh versions"});
@@ -607,4 +607,157 @@ test("an absent pinned version offers refresh without substituting another downl
   await expect(page.getByRole("button",{name:/^Version 1,/})).toHaveAttribute("aria-pressed","false");
   await refresh.click();
   await expect(link).toHaveAttribute("href",/version-a/);
+});
+
+test("returning to a tab restores the same unsaved preview only after revalidation",async ({page})=>{
+  await fixture(page,{material:true});
+  await select(page,1);
+  const posts: unknown[] = [];
+  await page.route("**/qa-guided/mesh**", route=>{
+    if(route.request().method()==="POST") posts.push(route.request().postDataJSON());
+    return route.fallback();
+  });
+  await page.getByRole("button",{name:"Rotate",exact:true}).click();
+  await page.getByRole("button",{name:"Preview change"}).click();
+  const dialog=page.getByRole("dialog",{name:"Mesh operation preview"});
+  const check=dialog.getByRole("checkbox");
+  const save=dialog.getByRole("button",{name:"Save as new version"});
+  await check.check();
+  await expect(save).toBeEnabled();
+  let release!:()=>void;
+  const waiting=new Promise<void>(resolve=>{release=resolve});
+  let reads=0;
+  await page.route("**/api/projects/qa-guided",async route=>{
+    if(++reads===1) await waiting;
+    if(reads===2) return route.fulfill({status:503});
+    return route.fallback();
+  });
+  try {
+    await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+    await expect.poll(()=>reads).toBe(1);
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText("Guided QA")).toHaveCount(0);
+  } finally {release();}
+  await expect(check).toBeEnabled();
+  await expect(check).not.toBeChecked();
+  await expect(save).toBeDisabled();
+  await page.evaluate(()=>window.dispatchEvent(new Event("pageshow")));
+  await expect(page.getByRole("button",{name:"Try again"})).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button",{name:"Try again"}).click();
+  await check.check();
+  await save.click();
+  await expect(page.getByRole("link",{name:"Download STL",exact:true})).toHaveAttribute("href",/version-c/);
+  expect(posts).toHaveLength(2);
+  expect(posts[1]).toMatchObject({previewId:"preview-1"});
+});
+
+for(const change of ["denied","new owner"]) test("unsaved preview is forgotten after access changes · "+change,async ({page})=>{
+  const state=await fixture(page);
+  await page.getByRole("button",{name:"Rotate",exact:true}).click();
+  await page.getByRole("button",{name:"Preview change"}).click();
+  const dialog=page.getByRole("dialog",{name:"Mesh operation preview"});
+  await expect(dialog).toBeVisible();
+  let reads=0;
+  await page.route("**/api/projects/qa-guided",route=>{
+    if(++reads===1 && change==="denied") return route.fulfill({status:403});
+    return route.fallback();
+  });
+  if(change==="new owner") state.owner("new@example.invalid");
+  await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await expect.poll(()=>reads).toBe(1);
+  if(change==="denied") {
+    await expect(page.getByText(/model is unavailable/i)).toBeVisible();
+    await page.evaluate(()=>window.dispatchEvent(new Event("pageshow")));
+  }
+  await expect(page.getByRole("heading",{name:"Guided QA"})).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Rotate",exact:true})).toBeEnabled();
+});
+
+test("a late rename cannot replace a newly verified owner's project",async ({page})=>{
+  const state=await fixture(page);
+  let started=false, finish!:()=>void;
+  const delayed=new Promise<void>(resolve=>{finish=resolve});
+  await page.route("**/api/projects/qa-guided/chat",route=>route.fulfill({json:{
+    assistantMessage:{id:"reply",role:"assistant",content:"Done"},
+  }}));
+  await page.route("**/api/projects/qa-guided",async route=>{
+    if(route.request().method()!=="PATCH") return route.fallback();
+    started=true;
+    await delayed;
+    return route.fulfill({json:{project:{id:"qa-guided",name:"Private draft",owner_identity:"qa@example.invalid"}}});
+  });
+  const response=page.waitForResponse(r=>r.request().method()==="PATCH");
+  try {
+    await page.getByRole("textbox").fill("Private draft");
+    await page.getByRole("button",{name:"Send",exact:true}).click();
+    await expect.poll(()=>started).toBe(true);
+    state.owner("new@example.invalid");
+    await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByText("Done",{exact:true})).toHaveCount(0);
+    await expect(page.getByRole("heading",{name:"Guided QA"})).toBeVisible();
+  } finally {finish();}
+  await (await response).finished();
+  await page.evaluate(()=>window.dispatchEvent(new Event("resize")));
+  await page.getByRole("button",{name:"Rotate",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Guided QA"})).toBeVisible();
+});
+
+test("review polling cannot supersede a tab's access check", async ({page})=>{
+  await page.clock.install();
+  await fixture(page);
+  await page.route("**/api/projects/qa-guided/chat",route=>route.fulfill({json:{
+    assistantMessage:{id:"reply",role:"assistant",content:"Done"},
+    reviewPending:true, generation:generation("version-d"),
+  }}));
+  let reads=0, release!:()=>void;
+  const delay=new Promise<void>(resolve=>{release=resolve});
+  await page.route("**/api/projects/qa-guided",async route=>{
+    if(route.request().method()==="PATCH") return route.fallback();
+    if(++reads===1) await delay;
+    return route.fulfill({status:503});
+  });
+  await page.getByRole("textbox").fill("Test");
+  await page.getByRole("button",{name:"Send",exact:true}).click();
+  await expect(page.getByText("Done",{exact:true})).toBeVisible();
+  try {
+    await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByText("Checking access…")).toBeVisible();
+    await page.clock.fastForward(8500);
+  } finally {release();}
+  await expect(page.getByRole("button",{name:"Try again"})).toBeVisible();
+  expect(reads).toBe(1);
+});
+
+test("a previous owner's delayed review cannot start polling in a new session",async ({page})=>{
+  await page.clock.install();
+  const state=await fixture(page);
+  await page.getByText("Paid design review",{exact:true}).click();
+  let started=false, finish!:()=>void, polls=0;
+  const delayed=new Promise<void>(resolve=>{finish=resolve});
+  await page.route("**/api/projects/qa-guided/tasks",route=>{
+    polls++;
+    return route.fulfill({json:{tasks:[]}});
+  });
+  await page.route("**/api/projects/qa-guided/engineering-review",async route=>{
+    started=true;
+    await delayed;
+    return route.fulfill({json:{task:{id:"old",kind:"review",status:"queued"}}});
+  });
+  const response=page.waitForResponse(r=>r.url().endsWith("/engineering-review"));
+  try {
+    await page.getByRole("button",{name:"Paid review",exact:true}).click();
+    await expect.poll(()=>started).toBe(true);
+    state.owner("new@example.invalid");
+    const snapshot=page.waitForResponse(r=>r.url().endsWith("/qa-guided"));
+    await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+    await snapshot;
+    await expect(page.getByRole("heading",{name:"Guided QA"})).toBeVisible();
+  } finally {finish();}
+  await (await response).finished();
+  await page.getByRole("button",{name:"Rotate",exact:true}).click();
+  await page.clock.fastForward(2500);
+  await page.getByRole("button",{name:"Smooth surface",exact:true}).click();
+  expect(polls).toBe(0);
 });
