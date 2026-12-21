@@ -18,6 +18,11 @@ for (const path of ["/app", "/project/owner"]) {
       return route.fulfill({json:{}});
     });
     await page.goto(path);
+    if (path === "/project/owner") {
+      await expect(page.getByRole("heading",{name:project.name})).toBeVisible();
+      const more = page.locator("summary").filter({hasText:/^More$/});
+      if (await more.count()) await more.press("Enter");
+    }
     const start = page.getByRole("button",{name:path==="/app" ? "Delete Birdhouse" : "Delete model",exact:true});
     await expect(start).toBeVisible();
     await start.press("Enter");
