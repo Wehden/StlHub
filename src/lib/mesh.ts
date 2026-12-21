@@ -36,9 +36,9 @@ export type RemoteJobStatus = {
 
 /** What the conditioning ladder did, surfaced to the user rather than hidden. */
 export type MeshReport = {
-  export_mode?: "surface-v1";
   quality?: { status: string; warnings: string[]; unchecked: string[]; surface_components: number; boundary_edges: number; nonmanifold_edges: number };
   watertight: boolean;
+  export_mode?: "surface-v1";
   bodies_in: number;
   bodies_out: number;
   faces_in: number;

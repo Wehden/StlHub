@@ -156,6 +156,22 @@ def test_mesh_operation_refuses_during_conditioning_without_blocking_health(serv
     assert not main.jobs.surface_work_lock.locked()
 
 
+def test_surface_capability_refusal_is_bound_to_admission(service):
+    main, client, monkeypatch = service
+    monkeypatch.setenv("TRELLIS_PROTOCOL", "durable-v1")
+    monkeypatch.setenv("STL_TRELLIS_EXPORT_MODE", "surface-v1")
+    import httpx
+    def unavailable(*args, **kwargs):
+        raise httpx.ConnectError("offline")
+    monkeypatch.setattr(main.durable_trellis.httpx, "get", unavailable)
+    key = "00000000-0000-4000-8000-000000000045"
+    response = client.post("/jobs", files={"image": ("ref.png", b"ref")}, data={"request_id": key})
+    assert response.status_code == 503
+    assert response.json()["detail"]["request_id"] == key
+    assert response.json()["detail"]["code"] == "export_unavailable_before_admission"
+    assert main.jobs.get(key) is None
+
+
 def test_reconstruction_conditioning_holds_the_shared_memory_lock(tmp_path, monkeypatch):
     from app import jobs
     from types import SimpleNamespace
@@ -171,19 +187,3 @@ def test_reconstruction_conditioning_holds_the_shared_memory_lock(tmp_path, monk
     jobs._process(job)
     assert job.status == 'done'
     assert not jobs.surface_work_lock.locked()
-
-
-def test_surface_capability_refusal_is_bound_to_admission(service):
-    main, client, monkeypatch = service
-    monkeypatch.setenv("TRELLIS_PROTOCOL", "durable-v1")
-    monkeypatch.setenv("STL_TRELLIS_EXPORT_MODE", "surface-v1")
-    import httpx
-    def unavailable(*args, **kwargs):
-        raise httpx.ConnectError("offline")
-    monkeypatch.setattr(main.durable_trellis.httpx, "get", unavailable)
-    key = "00000000-0000-4000-8000-000000000045"
-    response = client.post("/jobs", files={"image": ("ref.png", b"ref")}, data={"request_id": key})
-    assert response.status_code == 503
-    assert response.json()["detail"]["request_id"] == key
-    assert response.json()["detail"]["code"] == "export_unavailable_before_admission"
-    assert main.jobs.get(key) is None
