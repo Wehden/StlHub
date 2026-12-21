@@ -181,7 +181,7 @@ for(const operation of ['repair','smooth']) test(operation+' from original rotat
   const invoke=(op=operation)=>edits.previewMeshOperation(p.id,owner,j.id,op,'medium',true);
   const output=()=>({
     stl:edited.toString('base64'),source_stl:triangle().toString('base64'),
-    report:{can_save:true,material_change:false,max_displacement_mm:1,operation,strength:'medium'},
+    report:{watertight:true,quality:{singular_vertices:0,degenerate_faces:0},can_save:true,material_change:false,max_displacement_mm:1,operation,strength:'medium'},
   });
   mesh.operateMesh=async (bytes,name)=>{
     calls++;
