@@ -162,3 +162,34 @@ test("only a checked single shell with widespread thin samples suggests thickeni
   for(const patch of [{below_screening_distance:191},{hits:255},{samples:32},{screening_distance_mm:.5}])
     assert.equal(suggestThickening({...closed,quality:{...closed.quality,thin_region_screen:{...measured,...patch}}}),false);
 });
+
+test('allow only bounded, distinct locations on the checked facets',()=>{
+  const pair=[{face:0,faces:4},{face:11,faces:8}];
+  const read=(samples,total=2)=>readStlCheck({...model,quality:{...quality,status:'needs_review',
+    surface_components:total,surface_examples:samples}},model.sha256,12).quality.surface_examples;
+  assert.equal(read(undefined),undefined);
+  assert.deepEqual(read([{...pair[0],extra: true},pair[1]]),pair);
+  assert.deepEqual(read([pair[0]],4),[pair[0]]);
+  for(const samples of [null,{},[],[null],[pair[0],pair[0]],[{face:0,faces:12}],...[
+    {face:12},{face:1.5},{face:-1},{faces:0},{faces:9},{faces:7},{faces:'8'}
+  ].map(patch=>[pair[0],{...pair[1],...patch}])])assert.throws(()=>read(samples));
+  assert.throws(()=>read(pair,3));
+  assert.throws(()=>read([{face:1,faces:12}],1));
+  assert.throws(()=>read([0,1,2,3].map(face=>({face,faces:3})),4));
+});
+
+test('an example marks the interior of a segment through its own source face',()=>{
+  const {surfaceLocation} = require('../.test-build/lib/surfaceLocation');
+  const coords=new Float32Array([
+    0,0,0, 4,0,0, 0,2,0,     // Z is constant
+    4,-2,2, 4,6,2, 4,-2,4,  // X is constant
+    0,8,2, 0,8,6, 2,8,2,    // Y is constant
+    1,1,2, 1,1+1e-8,2, 4,1,2,
+    1,2,3, 4,5,6, 7,8,9,
+    1,2,3, 4,5,6, 7,8,Infinity,
+  ]);
+  assert.deepEqual(surfaceLocation(coords,0),{axis:0,u:1,v:2,position:2,marker:[0.5,0],length:1});
+  assert.deepEqual(surfaceLocation(coords,1),{axis:1,u:0,v:2,position:2,marker:[4,2.5],length:1});
+  assert.deepEqual(surfaceLocation(coords,2),{axis:2,u:0,v:1,position:4,marker:[0.5,8],length:1});
+  for(const i of [-1,0.1,3,4,5,6,Infinity])assert.equal(surfaceLocation(coords,i),null);
+});

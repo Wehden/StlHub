@@ -117,7 +117,8 @@ function Plane({ label, vertices, min, max, axis }: Source & { axis: number }) {
 
 // Fixed drawing coordinates scale together in CSS. Keep the frame independent of
 // the cut so the size of an opening can be compared across neighboring planes.
-function Plot({ label, vertices, axis, position, probe, width, height, left, top, marker }: {
+export function Plot({ label, vertices, axis, position, probe, width, height, left, top, marker, locate = false }: {
+  locate?: boolean;
   marker?: [number, number];
   label: string; vertices: Float32Array; axis: number; position: number; probe: number | null;
   width: number; height: number; left: number; top: number;
@@ -142,8 +143,11 @@ function Plot({ label, vertices, axis, position, probe, width, height, left, top
           face = next;
           if (performance.now() >= end) { frame = requestAnimationFrame(draw); return; }
         }
-        ctx.strokeStyle = "#9de3ff";
-        ctx.lineWidth = 2;
+        // In a narrow dialog two backing pixels can disappear completely.
+        // A missing stroke at the marker would look like a gap in the STL.
+        ctx.strokeStyle = locate ? "#d6f6ff" : "#9de3ff";
+        ctx.lineWidth = locate ? 1.75 * 1200 / Math.max(200, ctx.canvas.clientWidth) : 2;
+        ctx.lineCap = locate ? "round" : "butt";
         const s = out.segments;
         while (line < out.count) {
           ctx.beginPath();
@@ -163,7 +167,7 @@ function Plot({ label, vertices, axis, position, probe, width, height, left, top
     }
     frame = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frame);
-  }, [vertices, axis, position, left, top, x0, y0, scale]);
+  }, [vertices, axis, position, left, top, x0, y0, scale, locate]);
 
   const [u, v] = sectionAxes(axis);
   const ready = result && typeof result !== "string" ? result : null;
@@ -185,7 +189,7 @@ function Plot({ label, vertices, axis, position, probe, width, height, left, top
           start={x0 - left * scale} scale={scale} row={(y0 + (top - probe) * scale) / 7.2} />}
     </div>
     <div role="status" className="space-y-1 break-words text-xs">
-      {marker && ready && <p>Ring center · X {marker[0].toFixed(2)} · Y {marker[1].toFixed(2)} mm</p>}
+      {marker && ready && <p className={locate ? "sr-only" : undefined}>Ring center · {axes[sectionAxes(axis)[0]]} {mm(marker[0])} · {axes[sectionAxes(axis)[1]]} {mm(marker[1])} mm</p>}
       {!ready ? result && typeof result === "string" ? result : "Calculating section…" :
         !ready.count ? "No crossing segments at this cut." :
         hits && <details>

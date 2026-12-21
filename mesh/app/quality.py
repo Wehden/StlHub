@@ -43,16 +43,61 @@ def _singular_vertices(mesh):
     return int(len(np.unique(corners[representative[corners] != labels])))
 
 
-def assess(mesh):
+def _surface_examples(mesh, labels, count, usable):
+    """Representative source facet ordinals, never a loose-part classification."""
+    if not 2 <= count <= 65_536:
+        return []
+    sizes = np.bincount(labels, minlength=count)
+    area = np.zeros(count)
+    maximum = np.zeros(count)
+    first = np.full(count, len(labels), dtype=np.int32)
+    representative = first.copy()
+    # Keep allocation proportional to the group count and a bounded block.
+    # load_saved_stl preserves facet order through vertex welding.
+    for start in range(0, len(labels), 8192):
+        block = slice(start, start + 8192)
+        ids = labels[block]
+        triangles = mesh.vertices[mesh.faces[block]]
+        a, b, c = triangles.transpose(1, 0, 2)
+        weights = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+        if not np.isfinite(weights).all():
+            return []
+        weights[~usable[block]] = 0
+        indices = np.arange(start, start + len(ids), dtype=np.int32)
+        np.minimum.at(first, ids, indices)
+        np.add.at(area, ids, weights)
+        improved = weights > maximum[ids]
+        np.maximum.at(maximum, ids, weights)
+        best = improved & (weights == maximum[ids])
+        # Replace the old maximum only on strict improvement. Select the
+        # earliest ordinal among equal maxima, including across blocks.
+        representative[ids[best]] = len(labels)
+        np.minimum.at(representative, ids[best], indices[best])
+    order = np.lexsort((first, -area))
+    groups = order[area[order] > 0][:3].tolist()
+    if len(groups) > 1:
+        groups[0], groups[1] = groups[1], groups[0]
+    return [dict(face=int(representative[k]), faces=int(sizes[k])) for k in groups]
+
+
+def assess(mesh, *, locate=False):
     # Use labels rather than split(), which may fill holes as a side effect.
     from .condition import component_labels
 
-    _, count = component_labels(mesh)
+    labels, count = component_labels(mesh)
+    usable = mesh.nondegenerate_faces()
+    degenerate = int(np.count_nonzero(~usable))
+    examples = []
+    if locate:
+        try:
+            examples = _surface_examples(mesh, labels, count, usable)
+        except (ArithmeticError, MemoryError):
+            pass  # Locations are optional. Keep the topology findings.
+    del labels, usable
     _, uses = np.unique(mesh.edges_sorted, axis=0, return_counts=True)
     boundary = int(np.count_nonzero(uses == 1))
     nonmanifold = int(np.count_nonzero(uses > 2))
     warnings = []
-    degenerate = int(np.count_nonzero(~mesh.nondegenerate_faces()))
     if degenerate:
         warnings.append(f"Collapsed triangles detected ({degenerate}). Check for missing surface detail.")
     if boundary or nonmanifold:
@@ -108,6 +153,7 @@ def assess(mesh):
         "boundary_edges": boundary,
         "nonmanifold_edges": nonmanifold,
         "surface_components": int(count),
+        **({"surface_examples": examples} if examples else {}),
         "warnings": warnings,
         "unchecked": ["self-intersections", "wall thickness", "shell containment and overlap", "slicer result", "supports and stability"],
     }

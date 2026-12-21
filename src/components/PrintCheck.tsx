@@ -7,6 +7,7 @@ type Props = {
   report: MeshReport | OperationReport | StlCheck;
   inspect?: ReactNode;
   repair?: ReactNode;
+  locate?: ReactNode;
   thicken?: ReactNode;
   preview?: boolean;
   headingRef?: (heading: HTMLHeadingElement | null) => void;
@@ -52,7 +53,7 @@ export function printCheck(report: Props["report"]) {
   return { title, action, thin, pinched, open, broken, multiple, rebuilt, refused, incomplete, flat, uncheckedPoints };
 }
 
-export function PrintCheck({ report, inspect, repair, thicken, preview, headingRef }: Props) {
+export function PrintCheck({ report, inspect, repair, locate, thicken, preview, headingRef }: Props) {
   const q = report.quality;
   const screen = q?.thin_region_screen;
   const { title, action, thin, pinched, open, broken, multiple, rebuilt, refused, incomplete, flat, uncheckedPoints } = printCheck(report);
@@ -77,7 +78,7 @@ export function PrintCheck({ report, inspect, repair, thicken, preview, headingR
     {(pinched || broken) && thin && <div className="flex flex-wrap items-center justify-between gap-2">
       <p>Thin walls may also disappear.</p>{inspect}
     </div>}
-    {thin && multiple && <p>Check how the pieces connect.</p>}
+    {multiple && (locate || (thin && <p>Check how the pieces connect.</p>))}
     {rebuilt && (thin || broken || multiple || refused || pinched) && <p>Rebuilding may have closed small openings.</p>}
     <details className="text-xs text-neutral-300">
       <summary className="cursor-pointer py-2 text-neutral-300">Show checks</summary>

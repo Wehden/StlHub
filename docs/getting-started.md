@@ -51,6 +51,8 @@ After both views load, choose **Save as new version** or **Discard preview**. Sa
 
 Run **Check this STL**. If thin walls are widespread on a single closed surface, try **Preview thicker walls**. Compare openings before saving. For example, check that a toothbrush still fits its socket. If the preview stops, your version stays unchanged.
 
+If you see **Locate surfaces**, open it and use **Zoom in** to inspect one outline at a time. Surfaces can overlap or form a cavity. Check their joins in your slicer before changing the model.
+
 To inspect a warning, select **Show thin spots**. The yellow dots come from a new sample of the saved STL. Nearby surfaces can be separate parts. **Inspect spots** opens a horizontal cut at one dot. Move between spots with the arrow buttons or slider. The height starts at the lowest point of this STL.
 
 In your slicer, keep the same orientation and size, with the model directly on the bed. Slice it and check that height in the layer preview. Look for continuous lines along the wall and clear openings where you expect them. A layer can have paths on one side and a missing wall on the other. If the wall disappears, try a different wall setting or revise the geometry and slice again.

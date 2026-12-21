@@ -1121,3 +1121,66 @@ test("a checked thin shell offers an explicit preview that can refuse, retry and
   await expect(button).toHaveCount(0);
   expect(attempts).toBe(3);
 });
+
+test("locate checked surface examples in the saved file, never the colored proxy or another version", async ({page})=>{
+  await page.setViewportSize({width:320,height:680});
+  const state = await fixture(page,{colored:true});
+  const raw = "solid samples\n" + [
+    "vertex 0 0 0 vertex 4 0 0 vertex 0 2 0",
+    "vertex 4 -2 2 vertex 4 6 2 vertex 4 -2 4",
+    "vertex 0 8 2 vertex 0 8 6 vertex 2 8 2",
+  ].map(v=>"facet normal 0 0 1 outer loop "+v+" endloop endfacet").join(" ")+"\nendsolid samples";
+  await page.route("**/api/files/version-b/stl?*",route=>route.fulfill({body:raw,contentType:"model/stl"}));
+  let calls=0;
+  await page.route("**/api/files/*/check", async route=>{
+    expect(route.request().headers()["x-stl-sha256"]).toEqual(digest(raw));
+    calls++;
+    const quality={...inspection.quality,status:"needs_review",surface_components:3,boundary_edges:9,
+      thin_region_screen:null,singular_vertices:null,surface_examples:[0,1,2].map(face=>({face,faces:1}))};
+    await route.fulfill({json:{generation:"version-b",result:{...inspection,faces:3,sha256:digest(raw),
+      positive_volume:null,watertight:false,quality}}});
+  });
+  await select(page,1);
+  await select(page,2);
+  await expect.poll(state.colorLoaded).toBe(true);
+  const locate = page.getByRole("button",{name:"Locate surfaces"});
+  await expect(locate).toHaveCount(0);
+  await page.getByRole("button",{name:"Check this STL"}).press("Enter");
+  await locate.press("Enter");
+  const modal=page.getByRole("dialog",{name:"Surface locations"});
+  await expect(modal.getByText("Ring center · Y 0.5 · Z 0 mm")).toBeVisible();
+  await expect(modal.getByRole("button",{name:"Previous"})).toBeDisabled();
+  await modal.getByRole("button",{name:"Zoom in"}).press("Enter");
+  await expect(modal.getByRole("img",{name:"Saved STL cut at X 2 mm"})).toBeVisible();
+  // The focused view centers a vertical outline. Check the actual screenshot
+  // after CSS downscaling, not just the high-resolution canvas backing store.
+  const png = await modal.getByRole("img").screenshot();
+  const lit = await page.evaluate(async data => {
+    const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+    const image = await createImageBitmap(new Blob([bytes], {type:"image/png"}));
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(image, 0, 0);
+    const pixels = ctx.getImageData(Math.floor(image.width/2)-2,Math.floor(image.height/2)-2,5,5);
+    return Array.from(pixels.data).filter((value,i)=>i%4===1 && value>140).length;
+  }, png.toString("base64"));
+  expect(lit).toBeGreaterThanOrEqual(5);
+  const next=modal.getByRole("button",{name:"Next"});
+  await next.press("Enter");
+  await expect(modal.getByText("Ring center · X 4 · Z 2.5 mm")).toBeVisible();
+  await expect(modal.getByRole("button",{name:"Zoom in"})).toBeVisible();
+  await next.press("Enter");
+  await expect(modal.getByText("Ring center · X 0.5 · Y 8 mm")).toBeVisible();
+  await expect(next).toBeDisabled();
+  expect(await modal.evaluate(d=>d.scrollWidth<=d.clientWidth)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(locate).toBeFocused();
+  await select(page,1);
+  await expect(locate).toHaveCount(0);
+  await select(page,2);
+  await expect(locate).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Check this STL"})).toBeEnabled();
+  expect(calls).toBe(1);
+});
