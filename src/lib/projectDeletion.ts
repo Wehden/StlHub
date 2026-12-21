@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { abandonRemoteJob, MeshTerminalError } from "./mesh";
-import { originalPath, editDirectory, referencePath, scadPath, stlPath, thumbnailPath, previewPath } from "./storage";
+import { db } from "./db";
+import { collectionDirectory, originalPath, editDirectory, referencePath, scadPath, stlPath, thumbnailPath, previewPath } from "./storage";
 import { deleteProject, getGenerations, listJobs } from "./queries";
 
 /**
@@ -14,7 +15,8 @@ import { deleteProject, getGenerations, listJobs } from "./queries";
  * "retry shortly", not "this project is gone".
  */
 export async function deleteProjectCompletely(id: string): Promise<void> {
-  for (const job of listJobs(id)) {
+  const jobs = listJobs(id);
+  for (const job of jobs) {
     if (!job.remote_job_id) continue;
     try {
       await abandonRemoteJob(job.remote_job_id);
@@ -22,16 +24,30 @@ export async function deleteProjectCompletely(id: string): Promise<void> {
       if (!(error instanceof MeshTerminalError)) throw error;
     }
   }
-  for (const gen of getGenerations(id)) {
-    for (const file of [scadPath(gen.id), stlPath(gen.id), thumbnailPath(gen.id), previewPath(gen.id), originalPath(gen.id)]) {
-      await fs.promises.rm(file, { force: true });
+  const published = (key: string) => [scadPath(key), stlPath(key), thumbnailPath(key), previewPath(key), originalPath(key)];
+  // Abandonment can yield to a fresh submission or a completed collection.
+  // Check the entire snapshot under the publication lock before the first
+  // unlink. A failed admission check must leave every saved version intact.
+  // Explicit retries reuse both IDs but advance created_at.
+  const known = new Map(jobs.map(job => [job.id, job]));
+  db.transaction(() => {
+    const current = listJobs(id);
+    for (const job of current) {
+      const prior = known.get(job.id);
+      if (!prior || prior.remote_job_id !== job.remote_job_id || prior.created_at !== job.created_at)
+        throw new Error("A reconstruction started during deletion. Retry shortly.");
     }
-  }
-  // Job rows cascade with the project, but their reference images are files and
-  // would otherwise be orphaned on disk with nothing left pointing at them.
-  for (const job of listJobs(id)) {
-    await fs.promises.rm(referencePath(job.id), { force: true });
-  }
-  fs.rmSync(editDirectory(id), { recursive: true, force: true });
-  deleteProject(id);
+    for (const job of current) {
+      fs.rmSync(referencePath(job.id), { force: true });
+      fs.rmSync(collectionDirectory(job.id), { recursive: true, force: true });
+      // Publication may have stopped between a file rename and SQLite commit.
+      if (!job.generation_id)
+        for (const file of published(job.id)) fs.rmSync(file, { force: true });
+    }
+    for (const gen of getGenerations(id)) {
+      for (const file of published(gen.id)) fs.rmSync(file, { force: true });
+    }
+    fs.rmSync(editDirectory(id), { recursive: true, force: true });
+    deleteProject(id);
+  }).immediate();
 }

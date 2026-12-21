@@ -5,18 +5,23 @@ import { listBuildTasks } from "@/lib/buildTasks";
 import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
 import { deleteProjectCompletely } from "@/lib/projectDeletion";
 import {
-  getGenerations,
+  getGenerations as generationRows,
   getMessages,
   getOwnedProject,
   listJobs,
   renameProject,
   setProjectModel,
 } from "@/lib/queries";
+import { withOriginalAccess } from "@/lib/trellisFrame";
 import { isModelChoice } from "@/lib/modelChoices";
 import { modelAvailability } from "@/lib/design";
 import { IMAGE_MODELS, buildMethods, defaultImageModel } from "@/lib/methods";
 
 export const runtime = "nodejs";
+
+function getGenerations(id: string) {
+  return generationRows(id).map(withOriginalAccess);
+}
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const identity = requestIdentity(request);

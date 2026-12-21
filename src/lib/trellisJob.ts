@@ -1,17 +1,17 @@
-import { collectTerminalMeshJobs, NOT_ADMITTED_STAGE } from "./meshCollection";
+import { collectTerminalMeshJobs, COLLECTION_HELD, NOT_ADMITTED_STAGE } from "./meshCollection";
 import { trackAcceptedWork } from "./releaseControl";
 import fs from "node:fs";
 import path from "node:path";
-import { originalPath, RAW_DIR } from "./storage";
-import { fetchOriginalMesh } from "./mesh";
-import { setMeshMetadata } from "./queries";
-import { REFERENCE_DIR, referencePath, stlPath } from "./storage";
+import { randomUUID } from "node:crypto";
+import { InvalidFrame, printFrame, rawDigest, toPrintFrame } from "./trellisFrame";
+import { collectionDirectory, originalPath, RAW_DIR, REFERENCE_DIR, referencePath, stlPath, thumbnailPath } from "./storage";
 import { renderStlThumbnail } from "./openscad";
 import {
   acknowledgeRemoteJob,
   MeshTerminalError,
   ExportAdmissionError,
   fetchJobStl,
+  fetchOriginalMesh,
   getRemoteJob,
   submitTrellisJob,
   type TrellisOptions,
@@ -24,6 +24,7 @@ import {
   failJob,
   getJob,
   listActiveJobs,
+  setMeshMetadata,
   touchProject,
   updateJob,
 } from "./queries";
@@ -73,6 +74,7 @@ export async function startTrellisJob(
   options: StartTrellisOptions = {}
 ): Promise<JobRow> {
   const job = createJob(projectId, "trellis", {
+    requestedFrame: process.env.STL_TRELLIS_LEGACY_AXES === "1" ? null : printFrame,
     prompt: options.prompt ?? null,
     referenceSource: options.referenceSource ?? "upload",
     referenceModel: options.referenceModel ?? null,
@@ -289,23 +291,49 @@ async function advance(job: JobRow): Promise<void> {
 }
 
 /** Also used when a locally timed-out job subsequently completes remotely. */
-export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): Promise<void> {
-  if (remote.status !== "done" || !job.remote_job_id || !getJob(job.id)) return;
-  updateJob(job.id, { stage: "downloading mesh", progress: 0.9 });
+export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus, retryDownload = false): Promise<void> {
+  if (remote.status !== "done" || !job.remote_job_id) return;
+  const currentJob = () => {
+    const row = getJob(job.id);
+    return row && (retryDownload ? row.stage === COLLECTION_HELD : row.stage !== COLLECTION_HELD) &&
+      row.status !== "done" && !row.generation_id && row.created_at === job.created_at &&
+      row.project_id === job.project_id &&
+      row.remote_job_id === job.remote_job_id ? row : null;
+  };
+  const persisted = currentJob();
+  if (!persisted) return;
+  const frame = persisted.requested_frame;
+  if (frame !== null && (frame !== printFrame || job.remote_job_id !== job.id || remote.job_id !== job.remote_job_id))
+    throw new Error("Cannot verify the reconstruction identity or coordinate system.");
+  if (!retryDownload) updateJob(job.id, { stage: "downloading mesh", progress: 0.9 });
 
   const generationId = job.id;
-  const stl = await fetchJobStl(job.remote_job_id);
-  // Transient archive failures use the existing polling retry/grace period.
-  const original = await fetchOriginalMesh(job.remote_job_id);
-  // A project can be deleted while the remote download is in flight.
-  if (!getJob(job.id)) return;
-  fs.writeFileSync(stlPath(generationId), stl);
-  if (original) {
-    fs.mkdirSync(RAW_DIR, { recursive: true });
-    fs.writeFileSync(originalPath(generationId), original);
+  let stl: Buffer;
+  try {
+    const downloaded = await fetchJobStl(job.remote_job_id, !!frame);
+    stl = frame ? toPrintFrame(downloaded) : downloaded;
+  } catch (error) {
+    if (!(error instanceof InvalidFrame)) throw error;
+    // Keep the remote artifact unacknowledged. A failed conversion should
+    // neither run on every poll nor authorize another GPU submission.
+    if (currentJob()) updateJob(job.id, {
+      status: "error", stage: COLLECTION_HELD,
+      error: "Couldn’t verify the STL. Retry the download without starting another build.",
+    });
+    return;
   }
-
-  const thumbnailOk = await renderStlThumbnail(generationId);
+  // A large optional GLB cannot prevent delivery of a verified STL.
+  // Transient archive failures still use the existing polling grace period.
+  let original: Buffer | null = null;
+  let skippedOriginal = false;
+  try {
+    original = await fetchOriginalMesh(job.remote_job_id, !!frame);
+  } catch (error) {
+    if (!(error instanceof InvalidFrame)) throw error;
+    skippedOriginal = true;
+  }
+  if (!currentJob()) return;
+  const digest = frame && original ? rawDigest(original) : null;
   const report = remote.report;
 
   // TRELLIS generations carry no OpenSCAD source; `source` is the discriminator.
@@ -313,26 +341,65 @@ export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): P
   // cannot: both routes end in a mesh.
   const method =
     job.reference_source === "generated" ? "generated-image" : "uploaded-image";
-  const committed = db.transaction(() => {
-    const current = getJob(job.id);
-    if (!current || current.status === "done") return false;
-    addGeneration(job.project_id, "", true, thumbnailOk, null, generationId, "trellis", method);
-
-    setMeshMetadata(generationId, { raw: Boolean(original) });
-    updateJob(job.id, {
-      status: "done",
-      error: null,
-      poll_failing_since: null,
-      stage: "done",
-      progress: 1,
-      generation_id: generationId,
-      report_json: report ? JSON.stringify(report) : null,
-    });
-
-    addMessage(job.project_id, "assistant", describeOutcome(report));
+  // The watcher, release status and an explicit download may overlap. Give
+  // each renderer its own files. Only the transaction that creates the row
+  // can publish those files, even across different Next server processes.
+  const directory = collectionDirectory(generationId);
+  const stage = path.join(directory, randomUUID());
+  const stagedStl = path.join(stage, "model.stl");
+  const stagedPng = path.join(stage, "preview.png");
+  const stagedRaw = path.join(stage, "original.glb");
+  // Serialise directory creation with deletion. Later writes may only use
+  // this existing directory, so a stopped collector cannot recreate it.
+  const acquired = db.transaction(() => {
+    if (!currentJob()) return false;
+    fs.mkdirSync(stage, { recursive: true });
     return true;
   }).immediate();
-  if (!committed) return;
+  if (!acquired) return;
+  try {
+    fs.writeFileSync(stagedStl, stl);
+    if (original) {
+      fs.mkdirSync(RAW_DIR, { recursive: true });
+      fs.writeFileSync(stagedRaw, original);
+    }
+    const thumbnailOk = await renderStlThumbnail(generationId, stage) && fs.existsSync(stagedPng);
+    const committed = db.transaction(() => {
+      if (!currentJob()) return false;
+      addGeneration(job.project_id, "", true, thumbnailOk, null, generationId, "trellis", method);
+
+      fs.renameSync(stagedStl, stlPath(generationId));
+      if (thumbnailOk) fs.renameSync(stagedPng, thumbnailPath(generationId));
+      if (original) fs.renameSync(stagedRaw, originalPath(generationId));
+      if (frame) {
+        // Older readers know only raw_available. Leave it false so that a
+        // downgrade cannot offer a sideways GLB edit on a converted version.
+        db.prepare("UPDATE generations SET stl_frame = ?, original_sha256 = ? WHERE id = ?")
+          .run(frame, digest, generationId);
+      } else {
+        setMeshMetadata(generationId, { raw: Boolean(original) });
+      }
+      updateJob(job.id, {
+        status: "done",
+        error: null,
+        poll_failing_since: null,
+        stage: "done",
+        progress: 1,
+        generation_id: generationId,
+        report_json: report ? JSON.stringify(report) : null,
+      });
+
+      const note = skippedOriginal ? " The original surface was too large to keep. Edit the saved STL instead." : "";
+      addMessage(job.project_id, "assistant", describeOutcome(report) + note);
+      return true;
+    }).immediate();
+    if (!committed) return;
+  } finally {
+    fs.rmSync(stage, { force: true, recursive: true });
+  }
+  // The saved generation won. Earlier interrupted attempts can no longer
+  // publish, even if their renderer is still running.
+  fs.rmSync(directory, { force: true, recursive: true });
   await acknowledgeRemoteJob(job.remote_job_id);
   db.prepare("UPDATE jobs SET mesh_acked = 1 WHERE id = ?").run(job.id);
   touchProject(job.project_id);

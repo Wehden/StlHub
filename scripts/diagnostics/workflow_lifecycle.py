@@ -135,10 +135,14 @@ def main():
                 assert stl.status_code==200 and len(stl.content)>84
                 checksum=hashlib.sha256(stl.content).hexdigest()
                 (output/'model.stl').write_bytes(stl.content)
+                import trimesh
+                geometry=trimesh.load(output/'model.stl',force='mesh')
+                assert len(geometry.vertices)>0 and len(geometry.faces)>0
+                if not live:
+                    # The asymmetric +Y-up service fixture must arrive Z-up
+                    # in the app download exactly once through both restarts.
+                    assert geometry.extents.tolist()==[20,30,60], geometry.extents
                 if live:
-                    import trimesh
-                    geometry=trimesh.load(output/'model.stl',force='mesh')
-                    assert len(geometry.vertices)>0 and len(geometry.faces)>0
                     (output/'geometry.json').write_text(json.dumps({'vertices':len(geometry.vertices),'faces':len(geometry.faces),'watertight':bool(geometry.is_watertight),'bounds':geometry.bounds.tolist()}))
                 wait(lambda: client.get('/api/internal/release',headers=release).json().get('ready'))
                 stop(app)

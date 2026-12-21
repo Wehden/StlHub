@@ -1,13 +1,16 @@
 import { authenticatedRelease, releaseActivity, setReleaseDrain } from "@/lib/releaseControl";
 import { privateJson } from "@/lib/identity";
 import { meshActivity } from "@/lib/mesh";
-import { collectTerminalMeshJobs } from "@/lib/meshCollection";
+import { db } from "@/lib/db";
+import { COLLECTION_HELD, collectTerminalMeshJobs } from "@/lib/meshCollection";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 async function status() {
   await collectTerminalMeshJobs();
   const local = releaseActivity(), mesh = await meshActivity();
-  return { ...local, mesh, ready: Boolean(local.drain) && !local.admissions && !local.tasks && !local.jobs && !mesh.active && !mesh.uncollected && !mesh.recovery_held };
+  const { held } = db.prepare("SELECT COUNT(*) AS held FROM jobs WHERE status = 'error' AND stage = ?")
+    .get(COLLECTION_HELD) as { held: number };
+  return { ...local, mesh, held, ready: !held && Boolean(local.drain) && !local.admissions && !local.tasks && !local.jobs && !mesh.active && !mesh.uncollected && !mesh.recovery_held };
 }
 export async function GET(request: Request) {
   if (!authenticatedRelease(request)) return privateJson({ error: "Release authentication required" }, { status: 403 });
