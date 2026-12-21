@@ -262,3 +262,15 @@ def test_avoid_even_nonzero_collapsed_facets(tmp_path):
     assert q["degenerate_faces"] == 1
     assert q["surface_components"] == 2
     assert q["surface_examples"] == [{"face": 1, "faces": 1}]
+
+
+def test_sealed_fill_rejects_ambiguous_multipart_before_launch(service, monkeypatch):
+    import subprocess
+    client, _ = service
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("launched on ambiguous request"))
+    data = [("mesh", ("source.stl", cube())), ("operation", (None, "cavities"))]
+    for extra in [("mesh", ("another.stl", cube())), ("operation", (None, "solidify")),
+                  ("operation", (None, "cavities")), ("rotation", (None, "null")),
+                  ("strength", (None, "strong")), ("extra", (None, "x"))]:
+        for fields in [data + [extra], [extra] + data]:
+            assert client.post("/operations", files=fields).status_code == 400

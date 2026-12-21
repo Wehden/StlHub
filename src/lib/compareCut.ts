@@ -1,5 +1,5 @@
 import type { BufferGeometry } from "three";
-import { scanTriangles, sectionBuffer } from "./stlSection";
+import { scanTriangles, sectionBuffer, type SectionBuffer } from "./stlSection";
 
 function source(geometry: BufferGeometry) {
   const positions = geometry.getAttribute("position");
@@ -52,4 +52,44 @@ export function* cutPair(frame: CutFrame, height: number, oriented = false) {
   const before = yield* section(frame.before);
   const after = yield* section(frame.after);
   return { before, after };
+}
+
+// Applies only to exact fills. The server verifies that exterior facets form
+// an ordered subsequence. At a regular cut their segments do too. Drop those
+// unchanged segments before shading so open bores and sockets stay clear.
+export function* addedSpans({ before, after }: {before: SectionBuffer; after: SectionBuffer},
+  x: (n: number) => number, y: (n: number) => number, pixels: number) {
+  if (before.contacts || after.contacts || !after.count || before.count <= after.count) return null;
+  const rows = Array.from({length:pixels}, () => [] as number[]);
+  const a = before.segments, b = after.segments;
+  let j = 0, hits = 0;
+  for (let i = 0; i < before.count * 4; i += 4) {
+    if (!(i % 1024)) yield;
+    if (j < 4 * after.count && a[i] === b[j] && a[i+1] === b[j+1] &&
+        a[i+2] === b[j+2] && a[i+3] === b[j+3]) {
+      j += 4;
+      continue;
+    }
+    const y0 = y(a[i+1]), y1 = y(a[i+3]);
+    const start = Math.max(0, Math.ceil(Math.min(y0,y1) - 0.5));
+    const stop = Math.min(pixels, Math.ceil(Math.max(y0,y1) - 0.5));
+    for (let row = start; row < stop; row++) {
+      if (++hits > 500_000) return null;
+      const t = (row + 0.5 - y0) / (y1 - y0);
+      rows[row].push(x((1-t) * a[i] + t * a[i+2]));
+    }
+  }
+  if (j !== 4 * after.count) return null;
+  const spans: number[] = [];
+  for (let row = 0; row < pixels; row++) {
+    if (!(row % 16)) yield;
+    const xs = rows[row];
+    if (xs.length % 2 || xs.length > 4096) return null;
+    xs.sort((a,b) => a-b);
+    for (let k = 0; k < xs.length; k += 2) {
+      const left = Math.max(0, xs[k]), right = Math.min(pixels, xs[k+1]);
+      if (right - left >= 1) spans.push(left, row, right - left);
+    }
+  }
+  return spans.length ? spans : null;
 }

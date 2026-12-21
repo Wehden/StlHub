@@ -2,11 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BufferGeometry } from "three";
-import { cutFrame, cutPair, type CutFrame } from "@/lib/compareCut";
+import { addedSpans, cutFrame, cutPair, type CutFrame } from "@/lib/compareCut";
 import { filledGaps, type Gap } from "@/lib/filledGaps";
 import type { SectionBuffer } from "@/lib/stlSection";
 
-type Props = { before: BufferGeometry; after: BufferGeometry; original: boolean; locateGaps: boolean };
+type Props = { before: BufferGeometry; after: BufferGeometry; original: boolean; locateGaps: boolean; cavities?: number[]; onCompared?: () => void };
 type View = { zoom: number; x: number; y: number };
 type Mode = "Both" | "Before" | "After";
 const fit = { zoom: 1, x: 0, y: 0 };
@@ -14,11 +14,11 @@ const button = "min-h-11 rounded-lg border border-border bg-surface-2 px-2 text-
 const mm = (value: number) => Number(value.toPrecision(7));
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
 
-export function CompareCut({ before, after, original, locateGaps }: Props) {
+export function CompareCut({ before, after, original, locateGaps, cavities, onCompared }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   return <>
-    <button type="button" aria-haspopup="dialog" aria-expanded={open} className={button}
+    <button type="button" aria-haspopup="dialog" aria-expanded={open} className={cavities ? button + " font-medium text-amber-200 border-amber-300" : button}
       onClick={() => { dialog.current?.showModal(); setOpen(true); }}>Compare a cut</button>
     <dialog ref={dialog} aria-label="Compare a cut" onClose={() => setOpen(false)}
       className="m-auto max-h-[98dvh] w-[min(98vw,48rem)] overflow-auto rounded-xl border border-border bg-surface px-2 pb-2 text-sm text-neutral-100 backdrop:bg-black/80 sm:px-4 sm:pb-4">
@@ -26,14 +26,21 @@ export function CompareCut({ before, after, original, locateGaps }: Props) {
         <h2 className="font-medium">Compare a cut</h2>
         <button type="button" className={button} onClick={() => dialog.current?.close()}>Back to preview</button>
       </header>
-      {open && <Cut key={before.uuid + after.uuid} before={before} after={after} original={original} locateGaps={locateGaps} />}
+      {open && <Cut key={before.uuid + after.uuid} before={before} after={after} original={original} locateGaps={locateGaps} cavities={cavities} onCompared={onCompared} />}
     </dialog>
   </>;
 }
 
-function Cut({ before, after, original, locateGaps }: Props) {
+function SpaceCuts({ heights, current, show }: { heights: number[]; current: number; show: (height: number) => void }) {
+  return <div className="flex flex-wrap gap-1">
+    {heights.map(h => <button key={h} aria-pressed={current === h} className={button} type="button"
+      onClick={() => show(h)}>{Number(h.toPrecision(4))} mm</button>)}
+  </div>;
+}
+
+function Cut({ before, after, original, locateGaps, cavities, onCompared }: Props) {
   const frame = useMemo(() => cutFrame(before, after), [before, after]);
-  const [entry, setEntry] = useState(() => frame ? String(clamp(mm(frame.initial), frame.min, frame.max)) : "");
+  const [entry, setEntry] = useState(() => frame ? String(clamp(cavities?.[0] ?? mm(frame.initial), frame.min, frame.max)) : "");
   const [mode, setMode] = useState<Mode>("Both");
   const [view, setView] = useState(fit);
   const [search, setSearch] = useState<"idle" | "running" | "empty" | "failed">("idle");
@@ -125,10 +132,17 @@ function Cut({ before, after, original, locateGaps }: Props) {
     {original && <p className="mb-1 text-xs text-neutral-300">Before uses the original shape without automatic repairs.</p>}
     <div className="grid items-start gap-2 min-[530px]:grid-cols-[minmax(0,1fr)_17rem]">
       <div className="mx-auto w-full max-w-[min(42dvh,26rem)] min-[530px]:max-w-none">
-        {valid ? <Drawing spot={marked} key={height} frame={frame} height={height} view={view} mode={mode} focusAt={focusAt} /> :
+        {valid ? <Drawing onCompared={onCompared} spot={marked} key={height} frame={frame} height={height} view={view} mode={mode} focusAt={focusAt} /> :
           <p role="alert" className="mb-5 grid aspect-square place-items-center rounded bg-background p-3">Enter a height from {mm(frame.min)} to {mm(frame.max)} mm.</p>}
       </div>
       <div className="min-w-0 space-y-2">
+        {cavities && <div className="space-y-2">
+          <p className="text-sm">{mode === "Both" ? <><span aria-hidden className="mr-1 inline-block size-3 rounded-sm bg-amber-400/70" />Shaded areas fill in.</>
+            : mode === "Before" ? "Original outlines. Choose Both to see what fills in." : "Filled model outlines. Choose Both to see the change."}</p>
+          {new Set(cavities).size > 1 && <SpaceCuts heights={[...new Set(cavities)]} current={height} show={h => {
+            stop(); setMode("Both"); setView(fit); setEntry(String(h)); revealCut();
+          }} />}
+        </div>}
         {locateGaps && !(spot && examples.length === 1) && <div>
           <div className="flex items-center gap-2">
             <span role="status" className={spot ? "text-xs" : "sr-only"}>
@@ -185,11 +199,11 @@ function Cut({ before, after, original, locateGaps }: Props) {
   </>;
 }
 
-type DrawingProps = { spot?: Gap; frame: CutFrame; height: number; view: View; mode: Mode; focusAt: (x: number, y: number) => void };
+type DrawingProps = { onCompared?: () => void; spot?: Gap; frame: CutFrame; height: number; view: View; mode: Mode; focusAt: (x: number, y: number) => void };
 type Pair = { before: SectionBuffer; after: SectionBuffer };
 const pixels = 800;
 
-function Drawing({ spot, frame, height, view, mode, focusAt }: DrawingProps) {
+function Drawing({ onCompared, spot, frame, height, view, mode, focusAt }: DrawingProps) {
   const [result, setResult] = useState<Pair | string | null>(null);
   useEffect(() => {
     const work = cutPair(frame, height);
@@ -209,15 +223,39 @@ function Drawing({ spot, frame, height, view, mode, focusAt }: DrawingProps) {
   }, [frame, height]);
   return <div className="relative min-h-32 rounded-lg bg-[#101722]">
     {result && typeof result !== "string" ?
-      <Traces spot={spot} key={[spot?.axis, mode, view.zoom, view.x, view.y].join("/")} frame={frame} height={height} view={view} mode={mode} focusAt={focusAt} pair={result} /> :
+      <Traces onCompared={onCompared} spot={spot} key={[spot?.axis, mode, view.zoom, view.x, view.y].join("/")} frame={frame} height={height} view={view} mode={mode} focusAt={focusAt} pair={result} /> :
       <div className="pb-5"><p role="status" className="grid aspect-square place-items-center p-3">{result ?? "Comparing…"}</p></div>}
   </div>;
 }
 
-function Traces({ spot, frame, height, view, mode, pair, focusAt }: DrawingProps & { pair: Pair }) {
+// Check the finished drawing. A long, hairline void may have a large area
+// but be obscured by the outlines. Require an unbroken 5 CSS pixel square
+// of the fill itself at the current zoom (at most one 800 × 800 read).
+function visibleFill(ctx: CanvasRenderingContext2D) {
+  const width = ctx.canvas.getBoundingClientRect().width;
+  if (!width) return false;
+  const size = Math.ceil(5 * pixels / width);
+  const { data } = ctx.getImageData(0, 0, pixels, pixels);
+  const rows = new Uint16Array(pixels);
+  for (let y = 0; y < pixels; y++) {
+    let run = 0;
+    for (let x = 0; x < pixels; x++) {
+      const offset = 4 * (y * pixels + x);
+      const filled = data[offset] === 187 && data[offset + 1] === 129 &&
+        data[offset + 2] === 50 && data[offset + 3] === 255;
+      rows[x] = filled ? rows[x] + 1 : 0;
+      run = rows[x] >= size ? run + 1 : 0;
+      if (run >= size) return true;
+    }
+  }
+  return false;
+}
+
+function Traces({ onCompared, spot, frame, height, view, mode, pair, focusAt }: DrawingProps & { pair: Pair }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [status, setStatus] = useState("Drawing…");
   const [outside, setOutside] = useState(false);
+  const [shaded, setShaded] = useState(false);
   const scale = 720 * view.zoom / frame.span;
   const bar = 10 ** Math.floor(Math.log10(240 / scale));
   useEffect(() => {
@@ -229,10 +267,31 @@ function Traces({ spot, frame, height, view, mode, pair, focusAt }: DrawingProps
     const x = (n: number) => pixels / 2 + (n - frame.x - view.x * frame.span) * scale;
     const y = (n: number) => pixels / 2 - (n - frame.y - view.y * frame.span) * scale;
     let handle: number, layer = 0, line = 0, inView = false;
+    const fill = !!onCompared && mode === "Both";
+    let shading = fill ? addedSpans(pair, x, y, pixels) : null;
+    let spans: number[] | null = null;
+    let span = 0;
     function draw() {
       if (!ctx) { setStatus("Drawing unavailable."); return; }
       const end = performance.now() + 4;
       try {
+        while (shading) {
+          const next = shading.next();
+          if (next.done) {
+            spans = next.value;
+            shading = null;
+          }
+          if (performance.now() >= end) { handle = requestAnimationFrame(draw); return; }
+        }
+        if (spans) {
+          ctx.fillStyle = "#bb8132";
+          while (span < spans.length) {
+            const width = spans[span+2];
+            ctx.fillRect(spans[span], spans[span+1], width, 1);
+            span += 3;
+            if (span % 768 === 0 && performance.now() >= end) { handle = requestAnimationFrame(draw); return; }
+          }
+        }
         while (layer < layers.length) {
           const { cut, before } = layers[layer];
           // Show all segments in isolation, even tiny loops inside a dash gap.
@@ -310,11 +369,15 @@ function Traces({ spot, frame, height, view, mode, pair, focusAt }: DrawingProps
         }
         setOutside(!spot && !inView && layers.some(({ cut }) => cut.count > 0));
         setStatus("");
+        if (fill && inView && span && visibleFill(ctx)) {
+          setShaded(true);
+          onCompared();
+        }
       } catch { setStatus("Drawing unavailable."); }
     }
     handle = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(handle);
-  }, [frame, pair, view, mode, scale, spot]);
+  }, [frame, pair, view, mode, scale, spot, onCompared]);
   const missing = [!pair.before.count && "Before", !pair.after.count && "After"].filter(Boolean).join(" and ");
   const uncertain = pair.before.contacts > 0 || pair.after.contacts > 0;
   return <>
@@ -335,6 +398,9 @@ function Traces({ spot, frame, height, view, mode, pair, focusAt }: DrawingProps
       </p>}
       {outside && <p role="status" className="pointer-events-none absolute inset-0 grid place-items-center p-3 text-center text-sm">
         Outlines outside this view. Pan or choose Fit.
+      </p>}
+      {onCompared && mode === "Both" && !uncertain && !missing && <p role="status" className={shaded ? "sr-only" : "text-xs text-amber-200"}>
+        {shaded ? "Added material is shaded at this height." : "No clear fill in this view. Try another height or zoom in."}
       </p>}
       <p role="status" className={missing || uncertain ? "px-2 pb-1 text-xs text-amber-200" : "sr-only"}>
         {missing ? `No outline at this height for ${missing}. ` : "Both shapes cross this height. "}

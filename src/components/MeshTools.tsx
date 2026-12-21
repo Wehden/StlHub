@@ -29,6 +29,7 @@ function EditControls({generation, busy, request, quality, clearError}: {
   const [axis,setAxis] = useState("x");
   const [degrees,setDegrees] = useState(90);
   const [strength,setStrength] = useState("medium");
+  const [sealed,setSealed] = useState(false);
   const [original,setOriginal] = useState(false);
   const [target,setTarget] = useState("");
   const canUseOriginal = Boolean(generation.raw_available) && (edit === "repair" || edit === "smooth");
@@ -42,19 +43,29 @@ function EditControls({generation, busy, request, quality, clearError}: {
       : edit === "orient" ? {rotation:{axis,degrees}}
       : edit === "smooth" ? {strength,original:canUseOriginal && original}
       : edit === "repair" ? {original:canUseOriginal && original} : {};
-    void request({generationId:generation.id,operation:edit,...params});
+    const operation = edit === "solidify" && sealed ? "cavities" : edit;
+    void request({generationId:generation.id,operation,...params});
   }
   return <>
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" role="group" aria-label="Choose an edit">
       {(Object.keys(edits) as Edit[]).map(key =>
         <button key={key} type="button" aria-pressed={edit === key} disabled={busy}
-          onClick={() => {clearError();setOriginal(false);setEdit(edit === key ? null : key);}}
+          onClick={() => {clearError();setSealed(false);setOriginal(false);setEdit(edit === key ? null : key);}}
           className="min-h-11 rounded-lg border border-border bg-surface-2 px-2 py-2 text-sm hover:border-accent aria-pressed:border-accent aria-pressed:bg-accent/10 aria-pressed:text-accent disabled:opacity-50">
           {edits[key][0]}
         </button>)}
     </div>
     {edit && <div className="space-y-3 rounded-lg bg-background/60 p-3 text-sm">
-      <p className="text-neutral-300">{edits[edit][1]}</p>
+      {edit === "solidify" && <label className="flex flex-wrap items-center gap-2">Method
+        <select className={field + " max-w-full"} disabled={busy} value={sealed ? "sealed" : "rebuild"}
+          onChange={e => {clearError(); setSealed(e.target.value === "sealed");}}>
+          <option value="rebuild">Rebuild and fill</option>
+          <option value="sealed">Fill sealed spaces only</option>
+        </select>
+      </label>}
+      <p className="text-neutral-300">{edit === "solidify" && sealed
+        ? "Keep the outside and open holes unchanged. Fills every enclosed space, including any you meant to keep."
+        : edits[edit][1]}</p>
       {edit === "smooth" && <label className="flex items-center gap-3">Strength
         <select className={field} disabled={busy} value={strength} onChange={e=>setStrength(e.target.value)}>
           <option value="light">Light</option><option value="medium">Medium</option><option value="strong">Strong</option>
@@ -79,7 +90,7 @@ function EditControls({generation, busy, request, quality, clearError}: {
         </label>
         {target && !valid && <p role="alert" className="text-amber-300">Choose a length from 1 to 2000 mm.</p>}
       </>}
-      {edit === "solidify" && pinched && <p className="text-amber-200">Filling may fuse parts that only touch at a point.</p>}
+      {edit === "solidify" && !sealed && pinched && <p className="text-amber-200">Filling may fuse parts that only touch at a point.</p>}
       {edit === "thicken" && pinched
         ? <p className="text-amber-200">Separate or join the touching surfaces before thickening.</p>
         : edit === "thicken" && incompatible
@@ -105,6 +116,10 @@ function EditOutcome({ report }: { report: OperationReport }) {
   const smooth = report.operation === "smooth";
   return <div className="space-y-1 text-sm">
     {!report.can_save && <p role="alert" className="text-amber-200">This edit failed the shape checks. Your version is unchanged.</p>}
+    {report.cavities && <p className="text-amber-200">
+      {report.cavities.voids_mm3.length} sealed {report.cavities.voids_mm3.length === 1 ? "space" : "spaces"} filled.
+      {" "}Outside unchanged. Model volume · {Number((report.cavities.before_mm3 / 1000).toPrecision(4))} → {Number((report.cavities.after_mm3 / 1000).toPrecision(4))} cm³.
+    </p>}
     {report.resize && <>
       <EditSize values={report.resize} />
       <p>Uniform scale · {Number(report.resize.factor.toPrecision(6))}×</p>
@@ -117,7 +132,7 @@ function EditOutcome({ report }: { report: OperationReport }) {
     </>}
     {smooth && report.can_save && <p>{movement === 0 ? "Smoothing left the shape unchanged."
       : `Smoothing moved the surface up to ${movement < 0.01 ? movement.toPrecision(2) : movement.toFixed(2)} mm.`}</p>}
-    {report.material_change && report.can_save && !smooth && !report.resize &&
+    {report.material_change && report.can_save && !smooth && !report.resize && !report.cavities &&
       <p className="text-amber-200">Largest sampled change · {movement.toFixed(2)} mm</p>}
     {report.operation === "repair" && report.can_save && !report.input_watertight && report.watertight &&
       <p>Repair closed the surface. Check that the openings you need are still there.</p>}
@@ -146,7 +161,8 @@ export function MeshReport({ report, saved = false }: { report: OperationReport;
           {saved && <EditSize values={report.thicken} />}
         </div>
       )}
-      {!report.resize && (
+      {report.cavities && <p>Filled spaces · {report.cavities.voids_mm3.map(v => Number(v.toPrecision(5))).join(", ")} mm³</p>}
+      {!report.resize && !report.cavities && (
         <p>
           {(report.operation === "repair" || report.operation === "solidify" || report.operation === "thicken")
             ? "Sampled surface change"
@@ -207,6 +223,7 @@ function refusalReason(operation: QuickEdit, message: string) {
   if (operation === "repair" && message.startsWith("Repair rejected:")) return "The repair failed its shape checks.";
   if (operation === "thicken") {
     const reason = message.replace(/\. Original retained\.$/, "");
+    if (reason === "Offset surface exceeds the reconstruction budget. Try a simpler model") return "This surface is too detailed to thicken here.";
     if (reason === "Thickening would seal a cavity") return "Thicker walls would seal an opening.";
     if (reason === "Thickening would change the shape too much") return "Thicker walls would change the shape too much.";
     if (reason === "Thicker walls still failed the thin-region screen") return "Some walls may still be too thin.";
@@ -283,7 +300,11 @@ export function useMeshEditor(projectId: string, generation: Generation | null, 
         onSaved(child);
         onPreview(null);
       } else {
+        const expected = "operation" in body ? body.operation : null;
+        const received = data.preview?.report?.operation;
         if (!data.preview?.id || data.preview.parent !== generation.id ||
+            ((expected === "cavities" || received === "cavities") &&
+              (received !== expected || data.preview.original !== false || !data.preview.report?.cavities)) ||
             (quick && (data.preview.report?.operation !== quick || data.preview.original !== false)))
           throw new Error("Couldn’t match this preview to the selected version.");
         onPreview(data.preview);
@@ -361,7 +382,7 @@ export function MeshTools({
           }}
           className="m-auto max-h-[96dvh] w-[96vw] max-w-6xl overflow-y-auto rounded-xl border border-border bg-surface p-3 sm:p-5 text-neutral-100 backdrop:bg-black/70 space-y-2"
         >
-          <h2 className="font-medium">{edits[preview.report.operation]?.[0] ?? "Edit"} preview
+          <h2 className="font-medium">{preview.report.operation === "cavities" ? "Fill sealed spaces" : edits[preview.report.operation]?.[0] ?? "Edit"} preview
             {preview.parent === generation.id ? " · Version " + version : ""}
             {preview.original ? " · Before automatic repairs" : ""}
           </h2>
@@ -372,7 +393,7 @@ export function MeshTools({
             key={JSON.stringify([projectId, generation.id, preview.parent, preview.id, preview.created])}
             projectId={projectId} preview={preview} busy={busy} blocked={!!blocked} error={error ?? null}
             discard={() => { clearError(); onPreview(null); }}
-            save={acceptMaterialChange => void request({ previewId: preview.id, acceptMaterialChange })}
+            save={acceptMaterialChange => void request({ previewId: preview.id, acceptMaterialChange, ...(preview.report.operation === "cavities" && { generationId: generation.id }) })}
           />
           {onToggleView && <button className="py-2 text-xs text-neutral-400 underline" onClick={onToggleView}>Switch to {alternateView}</button>}
         </dialog>
@@ -427,25 +448,29 @@ function PreviewComparison({ projectId, preview, busy, blocked, error, discard, 
   projectId: string; preview: MeshPreview; busy: boolean; blocked: boolean; error: string | null;
   discard: () => void; save: (accepted: boolean) => void;
 }) {
-  const [state, setState] = useState({ Before: initialPane, After: initialPane, accepted: false });
+  const [state, setState] = useState({ Before: initialPane, After: initialPane, accepted: false, compared: false });
   const update = useCallback((side: Side, attempt: number, status: PreviewStatus, geometry?: BufferGeometry) => {
     setState(previous => {
       const pane = previous[side];
       if (pane.attempt !== attempt || (pane.status === "failed" && status !== "loading")) return previous;
-      return { ...previous, [side]: { status, geometry, attempt: pane.status === "failed" ? attempt + 1 : attempt }, accepted: false };
+      return { ...previous, [side]: { status, geometry, attempt: pane.status === "failed" ? attempt + 1 : attempt }, accepted: false, compared: false };
     });
   }, []);
   const ready = state.Before.status === "ready" && state.After.status === "ready";
   const failed = state.Before.status === "failed" || state.After.status === "failed";
-  const needsAcceptance = preview.report.material_change || ["resize", "thicken", "solidify"].includes(preview.report.operation);
+  const compared = useCallback(() => setState(previous => previous.compared ? previous : {...previous, compared: true}), []);
+  const needsCut = preview.report.operation === "cavities" && !state.compared;
+  const needsAcceptance = preview.report.material_change || ["resize", "thicken", "solidify", "cavities"].includes(preview.report.operation);
   const url = `/api/projects/${projectId}/mesh?preview=${preview.id}`;
   return <>
     {ready && !blocked && state.Before.geometry && state.After.geometry &&
-      ["repair", "smooth", "thicken", "solidify"].includes(preview.report.operation) &&
+      ["repair", "smooth", "thicken", "solidify", "cavities"].includes(preview.report.operation) &&
       <CompareCut before={state.Before.geometry} after={state.After.geometry} original={preview.original}
+        cavities={preview.report.cavities?.heights_mm} onCompared={preview.report.cavities && compared}
         locateGaps={preview.report.operation === "thicken" && !preview.original &&
           preview.report.can_save && preview.report.watertight && preview.report.input_watertight &&
           preview.report.quality?.singular_vertices === 0 && !!preview.report.thicken} />}
+    {needsCut && ready && !blocked && <p role="status" className="text-sm">Inspect a shaded cut to enable saving.</p>}
     <div className="grid gap-2 md:grid-cols-2">
       {(["Before", "After"] as const).map(side => (
         <PreviewPane key={side} pane={state[side]} side={side} update={update}
@@ -465,7 +490,7 @@ function PreviewComparison({ projectId, preview, busy, blocked, error, discard, 
       <label className="flex min-h-11 items-center gap-2 text-sm text-amber-200">
         <input
           type="checkbox" className="size-5 shrink-0"
-          disabled={!ready || blocked || busy}
+          disabled={!ready || blocked || busy || needsCut}
           checked={state.accepted}
           onChange={e => {
             const accepted = e.target.checked;
@@ -475,12 +500,13 @@ function PreviewComparison({ projectId, preview, busy, blocked, error, discard, 
         />
         {preview.report.operation === "resize" ? "I accept the new size, including the scaled holes, clearances and wall thickness." :
           preview.report.operation === "thicken" ? "I accept changed dimensions, narrower openings or full closures, and fused details." :
+          preview.report.operation === "cavities" ? "I checked the cut and want to fill all sealed spaces." :
           preview.report.operation === "solidify" ? "I inspected the preview and accept filling cavities and the reported surface changes." : "I inspected and accept the reported surface change."}
       </label>
     )}
     <div className="flex flex-wrap gap-3">
       <button
-        disabled={busy || blocked || !ready || !preview.report.can_save || (needsAcceptance && !state.accepted)}
+        disabled={busy || blocked || !ready || needsCut || !preview.report.can_save || (needsAcceptance && !state.accepted)}
         onClick={() => save(state.accepted)}
         className="min-h-11 rounded bg-accent px-3 py-2 text-sm text-background disabled:opacity-40"
       >

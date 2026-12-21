@@ -57,6 +57,8 @@ async function admittedPOST(
           id,
           body.previewId,
           body.acceptMaterialChange === true,
+          body.generationId,
+          identity,
         ),
       });
     if (body?.operation === "resize") {
@@ -68,7 +70,8 @@ async function admittedPOST(
     }
     if (
       !body ||
-      !["repair", "smooth", "orient", "solidify", "resize", "thicken"].includes(body.operation) ||
+      !["repair", "smooth", "orient", "solidify", "resize", "thicken", "cavities"].includes(body.operation) ||
+      (body.operation === "cavities" && Object.keys(body).some(k => !["operation", "generationId"].includes(k))) ||
       (body.operation === "thicken" && ((body.original ?? false) !== false || body.rotation !== undefined || body.strength !== undefined)) ||
       (body.operation === "orient" && (!["x", "y", "z"].includes(body.rotation?.axis) || ![-90, 90, 180].includes(body.rotation?.degrees))) ||
       !["light", "medium", "strong"].includes(body.strength ?? "medium") ||

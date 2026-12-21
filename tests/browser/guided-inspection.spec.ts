@@ -1301,3 +1301,82 @@ test("locate checked surface examples in the saved file, never the colored proxy
   await expect(page.getByRole("button",{name:"Check this STL"})).toBeEnabled();
   expect(calls).toBe(1);
 });
+
+test("sealed fill needs a visible change and fresh consent for this preview", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 620 });
+  await fixture(page);
+  const after = windowStl(0, true);
+  // Nest a reversed, half-size box in the rectangular exterior.
+  const inner = Buffer.from(after.subarray(84));
+  for (let f = 0; f < inner.length; f += 50) {
+    const corners = Buffer.from(inner.subarray(f + 12, f + 48));
+    [100, -50, 23].forEach((center, axis) => {
+      for (let i = 0; i < 3; i++) {
+        const coordinate = corners.readFloatLE((2 - i) * 12 + 4 * axis);
+        inner.writeFloatLE((coordinate + center) / 2, f + 12 + i * 12 + 4 * axis);
+      }
+    });
+  }
+  const before = Buffer.concat([after, inner]);
+  before.writeUInt32LE(24, 80);
+  const narrow = Buffer.from(before);
+  for (let f = after.length; f < narrow.length; f += 50) {
+    for (let v = f + 12; v < f + 48; v += 12) {
+      narrow.writeFloatLE(100 + (narrow.readFloatLE(v) - 100) / 100, v);
+    }
+  }
+  let previews = 0;
+  await page.route("**/api/projects/qa-guided/mesh**", route => {
+    const req = route.request();
+    if (req.method() === "GET") {
+      const baseline = previews === 2 ? narrow : before;
+      return route.fulfill({ body: req.url().includes("original=1") ? baseline : after });
+    }
+    const body = req.postDataJSON();
+    if (body.previewId) return route.fallback();
+    expect(body.operation).toBe("cavities");
+    return route.fulfill({ json: { preview: {
+      id: "fill-" + ++previews, parent: "version-b", created: Date.now(), original: false,
+      report: { ...report, operation: "cavities", faces_in: 24, faces_out: 12, material_change: true,
+        quality: { singular_vertices: 0 },
+        cavities: { before_mm3: 18.9, after_mm3: 21.6, voids_mm3: [2.7], heights_mm: [1] } },
+    } } });
+  });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const consent = page.getByRole("checkbox", { name: /fill all sealed spaces/ });
+  const save = button("Save as new version");
+  const cut = page.getByRole("dialog", { name: "Compare a cut" });
+  for (let n = 1; n <= 2; n++) {
+    if (n === 1) await button("Fill interior").click();
+    await page.getByRole("combobox", { name: "Method" }).selectOption("sealed");
+    await button("Preview change").click();
+    await expect(page.getByText(/1 sealed space filled/)).toBeVisible();
+    await expect(consent).not.toBeChecked();
+    await expect(consent).toBeDisabled();
+    await expect(save).toBeDisabled();
+    await button("Compare a cut").press("Enter");
+    await expect(cut.getByText(/No clear fill/)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(consent).toBeDisabled();
+    await button("Compare a cut").click();
+    await cut.getByRole("spinbutton").fill("3");
+    if (n === 2) {
+      await expect(cut.getByText(/No clear fill/)).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(consent).toBeDisabled();
+      await button("Compare a cut").click();
+      await cut.getByRole("spinbutton").fill("3");
+      for (let step = 0; step < 3; step++) await button("Zoom in").click();
+    }
+    await expect(cut.getByText(/Added material is shaded/)).toHaveCount(1);
+    await button("Back to preview").click();
+    await expect(consent).toBeEnabled();
+    await expect(save).toBeDisabled();
+    await consent.check();
+    await expect(save).toBeEnabled();
+    if (n === 1) await button("Discard preview").click();
+  }
+  const pending = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/mesh"));
+  await save.click();
+  expect((await pending).postDataJSON()).toEqual({ previewId: "fill-2", generationId: "version-b", acceptMaterialChange: true });
+});

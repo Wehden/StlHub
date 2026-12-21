@@ -225,12 +225,16 @@ async def mesh_operation(
 
     form = await request.form()
     inspecting = operation == "inspect"
+    if "cavities" in form.getlist("operation"):
+        keys = sorted(key for key, _ in form.multi_items())
+        if keys not in (["mesh", "operation"], ["mesh", "operation", "strength"]):
+            raise HTTPException(400, "Fill sealed spaces without other changes")
     if "inspect" in form.getlist("operation"):
         # Reject even explicit defaults and duplicate fields.
         if (sorted(key for key, _ in form.multi_items()) != ["mesh", "operation"]
                 or Path(mesh.filename or "").suffix.lower() != ".stl"):
             raise HTTPException(400, "Inspection requires an STL without edit parameters")
-    if operation not in {"inspect", "repair", "smooth", "orient", "solidify", "resize", "thicken"} or strength not in {
+    if operation not in {"inspect", "repair", "smooth", "orient", "solidify", "resize", "thicken", "cavities"} or strength not in {
         "light",
         "medium",
         "strong",
@@ -245,6 +249,8 @@ async def mesh_operation(
     suffix = Path(mesh.filename or "").suffix.lower()
     if suffix not in {".stl", ".glb"}:
         raise HTTPException(400, "Expected STL or GLB")
+    if operation == "cavities" and (suffix != ".stl" or turn is not None or strength != "medium"):
+        raise HTTPException(400, "Fill sealed spaces on a saved STL without other changes")
     if operation == "thicken" and (suffix != ".stl" or turn is not None):
         raise HTTPException(400, "Thickening requires a saved STL without rotation")
     target = None
@@ -303,7 +309,7 @@ async def mesh_operation(
                 if inspecting:
                     raise HTTPException(422, "Could not inspect this STL")
                 refusal = report.with_suffix(".refusal")
-                if operation in {"thicken", "solidify"} and refusal.is_file():
+                if operation in {"thicken", "solidify", "cavities"} and refusal.is_file():
                     raise HTTPException(422, f"{refusal.read_text()}. Original retained.")
                 if operation == "thicken":
                     raise HTTPException(422, "Could not verify the thicker shell. Original retained.")
@@ -313,7 +319,7 @@ async def mesh_operation(
             result = json.loads(report.read_text())
             if inspecting:
                 return result
-            if operation in {"repair", "solidify", "thicken"} and result["watertight"]:
+            if operation in {"repair", "solidify", "thicken", "cavities"} and result["watertight"]:
                 if result["quality"]["degenerate_faces"]:
                     raise HTTPException(422, "Collapsed triangles remain. Original retained.")
                 contacts = result["quality"].get("singular_vertices")

@@ -7,6 +7,7 @@ import trimesh
 from .condition import load_mesh, _mend, count_components
 from .quality import assess
 from .solidify import make_solid
+from .cavities import CavityRefusal, fill_sealed
 
 PASSES = {"light": 10, "medium": 30, "strong": 80}
 
@@ -98,8 +99,37 @@ def _resize(original, output_path, target):
     }
 
 
+def _fill_cavities(source, output):
+    original, result, cavities = fill_sealed(source, output)
+    quality = assess(result)
+    screen = quality["thin_region_screen"]
+    if (not result.is_volume or quality["surface_components"] != 1 or
+            quality["singular_vertices"] != 0 or quality["degenerate_faces"] or
+            not screen or screen["hits"] != screen["samples"] or
+            screen["below_screening_distance"] > screen["samples"] / 4):
+        raise CavityRefusal("Couldn’t verify the remaining surface and walls")
+    quality["unchecked"] = ["wall thickness", "slicer result", "supports and stability"]
+    # Keep the exact selected bytes as the comparison baseline.
+    (output.parent / "baseline.stl").write_bytes(source.read_bytes())
+    return dict(
+        operation="cavities", quality=quality, cavities=cavities,
+        rotation=None, strength=None, watertight=True, input_watertight=True,
+        faces_in=len(original.faces), faces_out=len(result.faces),
+        p95_displacement_mm=0, max_displacement_mm=0,
+        displacement_measure="unchanged exterior triangle records, excluding removed surfaces",
+        volume_change_pct=100 * sum(cavities["voids_mm3"]) / cavities["before_mm3"],
+        material_change=True, can_save=True,
+        details=["Kept the original outside surface and filled all sealed spaces."],
+        warnings=["Inspect the filled spaces and sliced layers before printing.", *quality["warnings"]],
+    )
+
+
 def operate(input_path: Path, output_path: Path, operation: str, strength="medium",
             rotation=None, target_longest_mm=None):
+    if operation == "cavities":
+        if rotation is not None or target_longest_mm is not None or strength != "medium":
+            raise CavityRefusal("Use the saved STL without another operation")
+        return _fill_cavities(input_path, output_path)
     if operation not in {"repair", "smooth", "orient", "solidify", "resize", "thicken"} or strength not in PASSES:
         raise ValueError("Unknown operation or strength")
     if operation == "resize":
@@ -308,7 +338,7 @@ if __name__ == "__main__":
                              json.loads(sys.argv[7]) if len(sys.argv) > 7 else None)
     except ValueError as error:
         # Only forward deliberate refusal reasons, never parser paths or raw errors.
-        if isinstance(error, SurfaceRefusal):
+        if isinstance(error, (SurfaceRefusal, CavityRefusal)):
             report.with_suffix(".refusal").write_text(str(error))
         elif sys.argv[4] == "thicken":
             from .thicken import ThicknessRefusal

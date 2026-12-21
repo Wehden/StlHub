@@ -57,3 +57,22 @@ test("an over-dense side fails the entire comparison", () => {
   const dense = mesh(Array(12501).fill(sides(1)).flat());
   assert.throws(() => scan(cutFrame(mesh(sides(2)),dense),5), /too dense/);
 });
+
+test("sealed cuts shade only added material and preserve annular through-holes", async () => {
+  const { addedSpans } = await import("../.test-build/lib/compareCut.js");
+  const frame = cutFrame(mesh(sides(6), sides(4), sides(2), sides(1)), mesh(sides(6), sides(1)));
+  function fill(pair) {
+    const work = addedSpans(pair, x => x-90, y => y+60, 20);
+    let next;
+    do { next = work.next(); } while (!next.done);
+    return next.value;
+  }
+  const spans = fill(scan(frame,5));
+  const row = y => Array.from({length:spans.length/3},(_,i)=>spans.slice(i*3,i*3+3)).filter(s=>s[1]===y);
+  assert.deepEqual(row(10),[[6,10,2],[12,10,2]]);
+  assert.deepEqual(row(6),[[6,6,8]]);
+  assert.deepEqual(row(4),[]);
+  assert.equal(fill(scan(frame,0)),null);
+  assert.equal(fill(scan(cutFrame(mesh(sides(6), sides(3)), mesh(sides(5))),5)),null);
+  assert.equal(fill(scan(cutFrame(mesh(sides(6)), mesh(sides(6))),5)),null);
+});

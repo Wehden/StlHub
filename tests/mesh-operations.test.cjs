@@ -572,3 +572,70 @@ test("closed edits require explicit zero point contacts at preview and save, eve
     llm.routeMeshChat = route;
   }
 });
+
+test("sealed fills bind exact records to the selected source, consent and child", async () => {
+  const {p, g, owner} = seed();
+  const send = body => api.POST(req(owner, body), ctx(p.id));
+  const edit = {operation:"cavities", generationId:g.id};
+  const hash = data => require("node:crypto").createHash("sha256").update(data).digest("hex");
+  const records = n => {
+    const bytes = Buffer.alloc(84 + 50 * n);
+    bytes.writeUInt32LE(n,80);
+    for (let i=0;i<n;i++) {
+      bytes.writeUInt16LE(i,84+i*50+48);
+      for (let j=0;j<9;j++) bytes.writeFloatLE((j < 3 ? -1 : 1) * (i<12 ? 5 : 1),96+i*50+4*j);
+    }
+    return bytes;
+  };
+  const source = records(24), after = records(12);
+  const inner = Buffer.concat([after.subarray(0,84),source.subarray(84+600)]);
+  const spec = {
+    ...report, operation:"cavities", watertight:true, input_watertight:true, strength:null, rotation:null,
+    faces_in:24, faces_out:12, p95_displacement_mm:0, max_displacement_mm:0, displacement_measure:"exterior",
+    material_change:true, can_save:true, volume_change_pct:25,
+    quality:{ singular_vertices:0, boundary_edges:0, nonmanifold_edges:0, surface_components:1,
+      warnings:[], unchecked:[], degenerate_faces:0,
+      thin_region_screen:{samples:256,hits:256,screening_distance_mm:0.4,below_screening_distance:0,p05_mm:1,median_mm:3} },
+  };
+  const previous=mesh.operateMesh;
+  let bytes=after, patch={}, response={};
+  const fill=()=>({source_sha256:hash(source),result_sha256:hash(bytes),voids_mm3:[20],before_mm3:80,after_mm3:100,heights_mm:[5],...patch});
+  mesh.operateMesh=async()=>({
+    stl:bytes.toString("base64"),source_stl:source.toString("base64"),
+    report:{...spec,faces_out:bytes.readUInt32LE(80),cavities:fill(),...response},
+  });
+  fs.writeFileSync(storage.stlPath(g.id),source);
+  try {
+    for(const extra of [{strength:"medium"},{rotation:null},{original:true},{targetLongestMm:5}])
+      assert.equal((await send({...edit,...extra})).status,400);
+    for(response of [{operation:"solidify"},{quality:null},{material_change:false},{volume_change_pct:2},{can_save:false}])
+      assert.equal((await send(edit)).status,422);
+    response={};
+    for(patch of [{voids_mm3:[]},{voids_mm3:[-1,21]},{before_mm3:1},{after_mm3:90},{heights_mm:[12]},{source_sha256:hash(after)}])
+      assert.equal((await send(edit)).status,422);
+    patch={};
+    for(bytes of [inner,records(23),records(8),Buffer.from(after).fill(1,0,80)])
+      assert.equal((await send(edit)).status,422);
+    bytes=after;
+    const {preview}=await (await send(edit)).json();
+    const dir=storage.editDirectory(p.id);
+    assert.equal(fs.existsSync(path.join(dir, preview.id+".json")),false);
+    const save={previewId:preview.id, generationId:g.id, acceptMaterialChange:true};
+    assert.equal((await send({...save,acceptMaterialChange:false})).status,422);
+    assert.equal((await send({...save,generationId:p.id})).status,422);
+    assert.equal((await api.POST(req("other@example.org",save),ctx(p.id))).status,404);
+    for (const file of [storage.stlPath(g.id),path.join(dir,preview.id+".original.stl"),path.join(dir,preview.id+".stl")]) {
+      const original=fs.readFileSync(file);
+      fs.writeFileSync(file,inner);
+      assert.equal((await send(save)).status,422);
+      fs.writeFileSync(file,original);
+    }
+    assert.equal(q.getGenerations(p.id).length,1);
+    const {generation}=await (await send(save)).json();
+    assert.equal(generation.parent_generation_id,g.id);
+    assert.deepEqual(fs.readFileSync(storage.stlPath(generation.id)),after);
+    assert.deepEqual(fs.readFileSync(storage.stlPath(g.id)),source);
+    assert.equal((await (await send(save)).json()).generation.id,generation.id);
+    assert.equal(q.getGenerations(p.id).length,2);
+  } finally {mesh.operateMesh=previous;}
+});
