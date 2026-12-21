@@ -13,7 +13,7 @@ import { ModelSelector, ModelProvenance } from "@/components/ModelSelector";
 import { MessageContent } from "@/components/MessageContent";
 import EngineeringReview from "@/components/EngineeringReview";
 import GuidedInspection from "@/components/GuidedInspection";
-import { MeshTools, MeshReport as OperationReportView } from "@/components/MeshTools";
+import { MeshTools, useMeshEditor, MeshReport as OperationReportView } from "@/components/MeshTools";
 import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
 import { ModelViewer } from "@/components/ModelViewer";
 import type {
@@ -141,6 +141,7 @@ function ProjectWorkspace({ id }: { id: string }) {
       setTasks([]);
       setSubmittingId(null);
       setReferenceSets([]);
+      setMeshPreview(null);
       setNotFound(true);
       return;
     }
@@ -391,6 +392,10 @@ function ProjectWorkspace({ id }: { id: string }) {
   const sourceReport = parseJson<MeshReport>(sourceJob?.report_json ?? null);
 
   const selectedReport = editReport ?? sourceReport;
+  const editor = useMeshEditor(id, latestGeneration, meshPreview, setMeshPreview, async generationId => {
+    await load();
+    setPinnedGenerationId(generationId);
+  });
   const version = latestGeneration ? generations.indexOf(latestGeneration) + 1 : 0;
   const review = parseJson<RenderReview>(latestGeneration?.review_json ?? null);
   const printability = parseJson<PrintabilityCritique>(
@@ -684,6 +689,7 @@ function ProjectWorkspace({ id }: { id: string }) {
             <ModelViewer
               layerVersion={layers && latestGeneration ? { id: latestGeneration.id, version } : undefined}
               report={selectedReport ?? undefined}
+              repair={editor.repair}
               showMeasurements
               url={latestGeneration ? `/api/files/${latestGeneration.id}/stl?private=1` : null}
               colorUrl={latestGeneration?.scad_code ? `/api/files/${latestGeneration.id}/preview` : undefined}
@@ -762,9 +768,9 @@ function ProjectWorkspace({ id }: { id: string }) {
         <div className="min-w-0 space-y-3">
         {showViewer && <section className="overflow-hidden rounded-xl border border-border bg-surface">
           <GuidedInspection active={guided} project={project} generation={latestGeneration} version={version} sourceReport={sourceReport} preview={meshPreview}>
-          <MeshTools version={version} quality={selectedReport?.quality} alternateView={guided ? "Expert" : "Guided inspection"} onToggleView={() => setGuided(value => !value)} onSelectSource={setPinnedGenerationId} projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} onSaved={async (generationId) => { await load(); setPinnedGenerationId(generationId); }} />
-          {editReport && <div className="px-4 pb-2"><OperationReportView key={latestGeneration?.id} report={editReport}/></div>}
-          <EngineeringReview projectId={id} generation={latestGeneration} busy={busy} onQueued={task => setTasks(previous => [task, ...previous.filter(t => t.id !== task.id)])} />
+          <MeshTools version={version} quality={selectedReport?.quality} alternateView={guided ? "Expert" : "Guided inspection"} onToggleView={() => setGuided(value => !value)} onSelectSource={setPinnedGenerationId} projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} editor={editor} />
+          {editReport && <div className="px-4 pb-2"><OperationReportView key={latestGeneration?.id} report={editReport} saved/></div>}
+          <EngineeringReview key={latestGeneration?.id} projectId={id} generation={latestGeneration} busy={busy} onQueued={task => setTasks(previous => [task, ...previous.filter(t => t.id !== task.id)])} />
           </GuidedInspection>
           {latestGeneration && <details key={latestGeneration.id} className="border-t border-border px-4 py-3 text-xs text-neutral-300">
             <summary className="cursor-pointer text-sm">Version details</summary>

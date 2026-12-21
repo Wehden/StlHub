@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { LayerPreview } from "./LayerPreview";
 import { PrintCheck, printCheck } from "./PrintCheck";
 import { wallSpots } from "@/lib/wallSpots";
@@ -16,7 +16,17 @@ import type { ColorPreview } from "@/lib/preview";
 type Part = { geometry: BufferGeometry; color: Color; opacity: number };
 
 export type PreviewStatus = "loading" | "ready" | "failed";
-type ViewerProps = { onPreviewStatus?: (status: PreviewStatus) => void; layerVersion?: { id: string; version: number }; report?: MeshReport | OperationReport; url: string; colorUrl?: string; showMeasurements?: boolean; previewSide?: "Before" | "After" };
+export type PreviewDraw = (status: PreviewStatus, geometry?: BufferGeometry) => void;
+type ViewerProps = {
+  onPreviewStatus?: PreviewDraw;
+  layerVersion?: { id: string; version: number };
+  report?: MeshReport | OperationReport;
+  repair?: ReactNode;
+  url: string;
+  colorUrl?: string;
+  showMeasurements?: boolean;
+  previewSide?: "Before" | "After";
+};
 
 function savedMeasurements(geometry: BufferGeometry) {
   const vertices = geometry.getAttribute("position")?.count;
@@ -49,7 +59,7 @@ function checkPreview(geometry: BufferGeometry) {
   throw new Error("Empty preview");
 }
 
-function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report, layerVersion, onPreviewStatus }: ViewerProps) {
+function LoadedViewer({ url, repair, colorUrl, showMeasurements, previewSide, report, layerVersion, onPreviewStatus }: ViewerProps) {
   const rendered = useRef(false);
   const activeCanvas = useRef<HTMLCanvasElement | null>(null);
   const observeCanvas = useCallback((canvas: HTMLCanvasElement | null) => {
@@ -163,7 +173,7 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report, la
                     if (!onPreviewStatus || rendered.current || renderer.domElement !== activeCanvas.current ||
                         renderer.getContext().isContextLost()) return;
                     rendered.current = true;
-                    onPreviewStatus("ready");
+                    onPreviewStatus("ready", part.geometry);
                   }}>
                   <meshStandardMaterial color={part.color} opacity={part.opacity} transparent={part.opacity < 1} roughness={0.65} metalness={0} />
                 </mesh>
@@ -212,7 +222,7 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report, la
           {saved && <SectionInspector key={saved.uuid} geometry={saved} previewSide={previewSide} />}
         </div>
       )}
-      {report && <PrintCheck report={report} inspect={canInspect && (
+      {report && <PrintCheck report={report} repair={repair} inspect={canInspect && (
         <button className="rounded-md border border-amber-300/60 px-3 py-1 text-sm text-amber-100 hover:bg-amber-400/10" aria-pressed={active}
           onClick={() => { setInspect(!active); setFailed(false); setSpots(null); }}>
           {active ? "Hide thin spots" : "Show thin spots"}
@@ -229,7 +239,7 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report, la
   );
 }
 
-export function ModelViewer({ url, colorUrl, showMeasurements, previewSide, report, layerVersion, onPreviewStatus }: Omit<ViewerProps, "url"> & { url: string | null }) {
+export function ModelViewer({ url, repair, colorUrl, showMeasurements, previewSide, report, layerVersion, onPreviewStatus }: Omit<ViewerProps, "url"> & { url: string | null }) {
   if (!url) {
     return (
       <div className="flex min-h-56 items-center justify-center text-sm text-neutral-500">
@@ -237,5 +247,5 @@ export function ModelViewer({ url, colorUrl, showMeasurements, previewSide, repo
       </div>
     );
   }
-  return <LoadedViewer onPreviewStatus={onPreviewStatus} key={url + (layerVersion?.id ?? "")} layerVersion={layerVersion} report={report} url={url} colorUrl={colorUrl} showMeasurements={showMeasurements} previewSide={previewSide} />;
+  return <LoadedViewer repair={repair} onPreviewStatus={onPreviewStatus} key={url + (layerVersion?.id ?? "")} layerVersion={layerVersion} report={report} url={url} colorUrl={colorUrl} showMeasurements={showMeasurements} previewSide={previewSide} />;
 }

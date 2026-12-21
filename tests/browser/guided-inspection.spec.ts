@@ -12,11 +12,15 @@ const report = { operation: "orient", rotation: { axis: "x", degrees: 90 }, stre
 function generation(id: string, source = "imported") {
   return { id, project_id: "qa-guided", created_at: 1000, has_stl: 1, has_thumbnail: 1, scad_code: "", error: null, source, method: source === "imported" ? "imported-stl" : "uploaded-image", caption: null, caption_tags: null, review_matches: null, review_json: null, printability_json: null, vlm_endpoint: null, model_attribution: null, raw_available: 0, operation_report: null as string | null, engineering_review: null, parent_generation_id: null as string | null };
 }
-async function fixture(page: Page, options: { delayed?: boolean; expired?: boolean; empty?: boolean; fail?: boolean; material?: boolean; colored?: boolean; invalid?: boolean; thin?: boolean; stalePreview?: boolean; proposals?: boolean } = {}) {
+async function fixture(page: Page, options: { delayed?: boolean; expired?: boolean; empty?: boolean; fail?: boolean; material?: boolean; colored?: boolean; invalid?: boolean; thin?: boolean; broken?: boolean; stalePreview?: boolean; proposals?: boolean } = {}) {
   let owner = "qa@example.invalid";
   const versions = options.empty ? [] : [generation("version-a"), generation("version-b", "trellis")];
   if (options.thin) versions[1].operation_report = JSON.stringify({
     ...report, quality: { thin_region_screen: { samples: 256, below_screening_distance: 230, screening_distance_mm: 0.4 } },
+  });
+  if (options.broken) versions[1].operation_report = JSON.stringify({
+    ...report, watertight: false, quality: { boundary_edges: 182, nonmanifold_edges: 116,
+      surface_components: 130, warnings: [], unchecked: [], thin_region_screen: null },
   });
   if (options.colored) versions[1].scad_code = "cube(1);";
   const created = Date.now() - 10000;
@@ -409,4 +413,91 @@ test("late preview data cannot enable a replacement comparison without both view
   expect(state.saved()).toBe(false);
   releases[1]();
   await expect(save).toBeEnabled();
+});
+
+test("open surfaces have no wall reading and repair is explicit, local and version-specific", async ({page}) => {
+  await fixture(page, {broken:true});
+  const warning = page.getByRole("region", {name:"Print check"});
+  const start = warning.getByRole("button", {name:"Preview fixing holes"});
+  let attempts = 0;
+  await page.route("**/api/projects/qa-guided/mesh", async route => {
+    expect(route.request().postDataJSON()).toEqual({operation:"repair",generationId:"version-b",original:false});
+    attempts++;
+    if (attempts === 1) return route.fulfill({status:422,json:{error:"Repair rejected: failed shape check"}});
+    return route.fulfill({json:{preview:{id:"repaired",parent:"version-b",original:false,created:Date.now(),
+      report:{...report,operation:"repair",input_watertight:false}}}});
+  });
+  await expect(warning.getByText(/Wall thickness is unknown/)).toBeVisible();
+  await expect(page.getByText("Show thin spots")).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Paid review"})).toHaveCount(0);
+  expect(attempts).toBe(0);
+  await start.click();
+  await expect(warning.getByText(/This version is unchanged/)).toBeVisible();
+  await expect(warning.getByText(/Repair rejected:/)).not.toBeVisible();
+  await warning.getByText("Why repair stopped").click();
+  await expect(warning.getByText(/Repair rejected:/)).toBeVisible();
+  await select(page, 1);
+  await expect(start).toHaveCount(0);
+  await expect(page.getByText(/Repair rejected:/)).toHaveCount(0);
+  await select(page, 2);
+  await start.click();
+  const dialog = page.getByRole("dialog", {name:"Mesh operation preview"});
+  await expect(dialog.getByText(/Repair closed the surface/)).toBeVisible();
+  await expect(dialog.getByRole("button",{name:"Save as new version"})).toBeEnabled();
+  await dialog.getByRole("button",{name:"Discard preview"}).click();
+  expect(attempts).toBe(2);
+});
+
+test("compare a smoothing cut at the same height without another edit or download", async ({page}) => {
+  await page.setViewportSize({width:320,height:568});
+  await fixture(page,{broken:true});
+  let edits=0, reads=0;
+  await page.route("**/qa-guided/mesh**", async route => {
+    if (route.request().method() === "GET") { reads++; return route.fallback(); }
+    edits++;
+    return route.fulfill({json:{preview:{id:"smoothed",parent:"version-b",original:false,created:Date.now(),
+      report:{...report,operation:"smooth",material_change:true,max_displacement_mm:.593,
+        input_watertight:false,watertight:false,quality:{boundary_edges:182,warnings:[]}}}}});
+  });
+  await page.getByRole("button",{name:"Smooth surface"}).click();
+  await page.getByRole("button",{name:"Preview change"}).click();
+  const preview=page.getByRole("dialog",{name:"Mesh operation preview"});
+  await expect(preview.getByText(/Smoothing moved the surface up to 0.59 mm/)).toBeVisible();
+  await expect(preview.getByText(/Gaps remain/)).toBeVisible();
+  await expect(preview.getByRole("button",{name:"Preview fixing holes"})).toHaveCount(0);
+  const compare=preview.getByRole("button",{name:"Compare a cut"});
+  await compare.press("Enter");
+  const cut=page.getByRole("dialog",{name:"Compare a cut"});
+  await expect(cut.getByRole("img",{name:/Both at 0.5 mm/})).toBeVisible();
+  const height=cut.getByRole("spinbutton",{name:/Height above original base/});
+  await height.fill("0.25");
+  await cut.getByRole("button",{name:"Before",exact:true}).click();
+  await expect(cut.getByRole("img",{name:/Before at 0.25 mm/})).toBeVisible();
+  await cut.getByRole("button",{name:"Zoom in"}).click();
+  await cut.getByRole("button",{name:"Pan right"}).click();
+  await cut.getByRole("button",{name:"After",exact:true}).click();
+  await expect(cut.getByRole("img",{name:/After at 0.25 mm/})).toBeVisible();
+  await height.fill("20");
+  await expect(height).toHaveAttribute("aria-invalid","true");
+  await expect(cut.getByRole("img")).toHaveCount(0);
+  await height.fill("0.25");
+  await cut.getByRole("slider").press("ArrowRight");
+  await expect(cut.getByRole("img",{name:/After at 0.251 mm/})).toBeVisible();
+  expect(await cut.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await page.setViewportSize({width:568,height:320});
+  await cut.getByRole("button",{name:"Fit"}).click();
+  expect(await cut.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(cut).toHaveCount(0);
+  await expect(compare).toBeFocused();
+  await expect(preview).toBeVisible();
+  await expect(preview.getByRole("checkbox")).not.toBeChecked();
+  await compare.click();
+  await expect(cut.getByRole("img")).toBeVisible();
+  await preview.locator("canvas").last().dispatchEvent("webglcontextlost");
+  await expect(cut).toHaveCount(0);
+  await expect(preview.getByRole("button",{name:/Retry after view/})).toBeVisible();
+  await expect(preview.getByRole("checkbox")).toBeDisabled();
+  await preview.getByRole("button",{name:"Discard preview"}).click();
+  expect({edits,reads}).toEqual({edits:1,reads:2});
 });
