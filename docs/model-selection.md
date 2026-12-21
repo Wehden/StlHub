@@ -1,6 +1,6 @@
 # Design model selection
 
-The landing page and project page offer **Select best available** and exact OpenRouter vision models. This selector applies to the parametric design role (text/OpenSCAD generation, including a supplied image). Reference image generation, reconstruction and the existing visual review service keep their separate configuration.
+The workspace starts with an image brief or an upload. Projects offer a separate chat model preference. Parametric generation is disabled. The design policy below describes model resolution and legacy project data. It does not rank the three reference images or change reconstruction and engineering review.
 
 “Best” means the first compatible account-eligible model in an operator's ordered preference policy. It is not a benchmark claim. Newly listed models become exact choices, never automatically enter the preference list. The UI shows the selected model and reason; each completed response and version retains that information even when the project's next-run choice changes.
 

@@ -171,3 +171,41 @@ def test_reconstruction_conditioning_holds_the_shared_memory_lock(tmp_path, monk
     jobs._process(job)
     assert job.status == 'done'
     assert not jobs.surface_work_lock.locked()
+
+
+@pytest.mark.parametrize("target", [None, "true", "NaN", "1e999", "0", "-1", "2000.01", '"30"', "[]"])
+def test_resize_form_rejects_bad_size_before_lock(service, target):
+    main, client, _ = service
+    data = {"operation": "resize"}
+    if target is not None:
+        data["target_longest_mm"] = target
+    with main.jobs.surface_work_lock:
+        assert client.post("/operations", files={"mesh": ("input.stl", b"mesh")}, data=data).status_code == 400
+
+
+def test_resize_form_rejects_mixed_operations_and_glb(service):
+    _, client, _ = service
+    for filename, op, rotation in [("input.glb", "resize", "null"), ("input.stl", "resize", "{}"),
+                                   ("input.stl", "smooth", "null")]:
+        response = client.post("/operations", files={"mesh": (filename, b"mesh")},
+                               data={"operation": op, "rotation": rotation, "target_longest_mm": "60"})
+        assert response.status_code == 400
+
+
+def test_resize_form_child_roundtrip(service):
+    import base64
+    import io
+    import trimesh
+
+    main, client, monkeypatch = service
+    monkeypatch.chdir(Path(__file__).resolve().parents[1])
+    source = trimesh.creation.box(extents=(4, 10, 6)).export(file_type="stl")
+    response = client.post("/operations", files={"mesh": ("input.stl", source)},
+                           data={"operation": "resize", "target_longest_mm": "22.5"})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["report"]["resize"]["target_longest_mm"] == 22.5
+    for name, expected in [("source_stl", [4, 10, 6]), ("stl", [9, 22.5, 13.5])]:
+        data = io.BytesIO(base64.b64decode(payload[name]))
+        assert trimesh.load(data, file_type="stl").extents.tolist() == pytest.approx(expected)
+    assert not main.jobs.surface_work_lock.locked()

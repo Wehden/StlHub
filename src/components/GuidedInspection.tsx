@@ -48,7 +48,7 @@ export default function GuidedInspection({ active, project, generation, version,
         <p className="text-xs text-neutral-400">Saved {new Date(generation.created_at).toLocaleString()}. Every edit, review, and download targets this saved version.</p>
         <p>Orbit and zoom to inspect the base, openings, thin features, and overall shape. Moving the camera changes your view; use Preview orientation to change the printable pose.</p>
         <h3 className="font-medium">Measured evidence</h3>
-        <p className="text-xs">{review ? `Saved review measurements: ${review.facts.triangles.toLocaleString()} triangles; X/Y/Z ${review.facts.dimensions.map(v => v.toFixed(2)).join(" × ")}. ${review.facts.units}.` : "Dimensions: Not checked. No version-specific measurement report is available."}</p>
+        <p className="text-xs">{review ? `Saved review measurements: ${review.facts.triangles.toLocaleString()} triangles; X/Y/Z ${review.facts.dimensions.map(v => v.toFixed(2)).join(" × ")}. ${review.facts.units}.` : "See the saved STL size below the viewer. STL files do not encode units. Confirm millimetres in your slicer."}</p>
         {review && <p className="break-all text-xs text-neutral-400">Measured STL SHA-256: {review.facts.sha256}</p>}
         <p className="text-xs">{report ? `Saved ${report.operation} report: ${report.watertight ? "watertight" : "not watertight"}; ${report.faces_out.toLocaleString()} triangles. See the operation report below for surface changes and warnings.` : sourceReport ? `Source reconstruction report: ${sourceReport.watertight ? "watertight" : "not watertight"}. This describes conditioning at generation time.` : "Topology: Not checked. No report is available for this version."}</p>
         <h3 className="font-medium">AI observations</h3>
@@ -60,7 +60,7 @@ export default function GuidedInspection({ active, project, generation, version,
         <p className="text-xs text-neutral-400" role="status">{raw === "unavailable" || unavailable.has(key) ? "Session storage is unavailable. Checks will be lost on reload." : "Checks stay in this tab for this version. A newly saved version starts with fresh checks."} These are your acknowledgements, not measured validation.</p>
       </> : <p>No STL is available to inspect. Check the build status in the conversation. Inspection and mesh actions become available when a saved STL exists.</p>}
       <h2 className="font-medium pt-2">2 · Refine</h2>
-      <p>Choose one change, compare Before and After, then save or discard. Repair addresses topology, smoothing reduces surface noise, orientation changes pose, and make solid fills cavities. Dimensions and working mechanisms may require redesign; discuss those changes in chat.</p>
+      <p>Choose one change, compare Before and After, then save or discard. Repair addresses topology, smoothing reduces surface noise, orientation changes pose, and make solid fills cavities. Use Preview resize to change the longest side. It scales every feature, including holes. Working mechanisms may require redesign.</p>
     </section>}
     {children}
     {active && generation?.has_stl && <section aria-label="Export selected version" className="border-t border-border p-4 space-y-3 text-sm">

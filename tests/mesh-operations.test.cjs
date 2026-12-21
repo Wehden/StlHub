@@ -19,6 +19,7 @@ const q = require("../.test-build/lib/queries"),
   { db } = require("../.test-build/lib/db"),
   storage = require("../.test-build/lib/storage");
 const mesh = require("../.test-build/lib/mesh");
+const realOperateMesh = mesh.operateMesh;
 require("../.test-build/lib/openscad").renderStlThumbnail = () => false;
 const report = {
   operation: "smooth",
@@ -391,4 +392,82 @@ test("make solid always requires acknowledgement and saves a separate version", 
     assert.equal(q.getGenerations(p.id).length, 2);
     assert.equal(fs.readFileSync(storage.stlPath(g.id), "utf8"), "original");
   } finally { report.operation = previous; }
+});
+
+test("resize only accepts numeric saved STL targets in range", async () => {
+  const { p, g, owner } = seed();
+  const prior = calls;
+  const body = { generationId: g.id, operation: "resize", targetLongestMm: 30 };
+  for (const change of [
+    ...[undefined, null, 0.999, 2001, true, "60", [60], Infinity].map(targetLongestMm => ({ targetLongestMm })),
+    { original: true }, { rotation: { axis: "y", degrees: 90 } }, { operation: "smooth" },
+  ]) {
+    assert.equal((await api.POST(req(owner, { ...body, ...change }), ctx(p.id))).status, 400);
+  }
+  assert.equal((await api.POST(req("other@example.com", body), ctx(p.id))).status, 404);
+  assert.equal(calls, prior);
+});
+
+test("resize sends the saved STL, requires explicit acceptance and preserves version lineage", async () => {
+  const { p, g, owner } = seed();
+  const previous = mesh.operateMesh;
+  const fetch = global.fetch;
+  mesh.operateMesh = realOperateMesh;
+  let submitted = 0;
+  let dimensions;
+  global.fetch = async (url, options) => {
+    assert.match(url, /\/operations$/);
+    const form = options.body;
+    assert.equal(form.get("operation"), "resize");
+    assert.equal(form.get("mesh").name, "version.stl");
+    assert.equal(await form.get("mesh").text(), "original");
+    assert.equal(form.has("rotation"), false);
+    const target = [1, 2000, 90.5][submitted++];
+    assert.equal(form.get("target_longest_mm"), String(target));
+    dimensions = { before_mm: [60, 30, 12], after_mm: [target, target / 2, target / 5], factor: target / 60, target_longest_mm: target };
+    return Response.json({
+      source_stl: Buffer.from("original").toString("base64"),
+      stl: Buffer.from("resized").toString("base64"),
+      report: { ...report, operation: "resize", resize: dimensions, material_change: true },
+    });
+  };
+  try {
+    let preview;
+    for (const targetLongestMm of [1, 2000, 90.5]) {
+      const response = await api.POST(req(owner, { generationId: g.id, operation: "resize", targetLongestMm }), ctx(p.id));
+      assert.equal(response.status, 200);
+      preview = (await response.json()).preview;
+      assert.deepEqual(preview.report.resize, dimensions);
+    }
+    assert.equal(submitted, 3);
+    for (const acceptMaterialChange of [undefined, false, "true"]) {
+      const refused = await api.POST(req(owner, { previewId: preview.id, acceptMaterialChange }), ctx(p.id));
+      assert.equal(refused.status, 422);
+      assert.match((await refused.json()).error, /new size/);
+    }
+    assert.equal(q.getGenerations(p.id).length, 1);
+    const saved = await api.POST(req(owner, { previewId: preview.id, acceptMaterialChange: true }), ctx(p.id));
+    const { generation } = await saved.json();
+    assert.equal(generation.parent_generation_id, g.id);
+    assert.deepEqual(JSON.parse(generation.operation_report).resize, dimensions);
+    assert.equal(fs.readFileSync(storage.stlPath(generation.id), "utf8"), "resized");
+    assert.equal(fs.readFileSync(storage.stlPath(g.id), "utf8"), "original");
+    assert.equal(q.getGenerations(p.id).length, 2);
+  } finally {
+    mesh.operateMesh = previous;
+    global.fetch = fetch;
+  }
+});
+
+test("resize refuses inconsistent service measurements before publishing", async () => {
+  const { p, g, owner } = seed();
+  const previous = mesh.operateMesh;
+  mesh.operateMesh = async () => ({ report: { ...report, operation: "resize", material_change: true,
+    resize: { before_mm: [60, 10, 30], after_mm: [90, 10, 45], factor: 1.5, target_longest_mm: 90 } } });
+  try {
+    const response = await api.POST(req(owner, { generationId: g.id, operation: "resize", targetLongestMm: 90 }), ctx(p.id));
+    assert.equal(response.status, 422);
+    assert.match((await response.json()).error, /measurements/);
+    assert.equal(q.getGenerations(p.id).length, 1);
+  } finally { mesh.operateMesh = previous; }
 });

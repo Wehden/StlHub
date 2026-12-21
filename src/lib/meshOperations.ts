@@ -15,7 +15,9 @@ import { renderStlThumbnail } from "./openscad";
 
 export type Rotation = { axis: "x" | "y" | "z"; degrees: -90 | 90 | 180 };
 export type OperationReport = {
-  operation: "repair" | "smooth" | "orient" | "solidify";
+  quality?: import("./types").MeshQuality;
+  operation: "repair" | "smooth" | "orient" | "solidify" | "resize";
+  resize?: { before_mm: number[]; after_mm: number[]; factor: number; target_longest_mm: number } | null;
   rotation?: Rotation | null;
   strength: string | null;
   watertight: boolean;
@@ -62,16 +64,20 @@ export async function previewMeshOperation(
   projectId: string,
   identity: string,
   parentId: string,
-  operation: "repair" | "smooth" | "orient" | "solidify",
+  operation: OperationReport["operation"],
   strength: string,
   original = false,
   rotation?: Rotation,
+  targetLongestMm?: number,
 ) {
   if (!getOwnedProject(projectId, identity))
     throw new Error("Project not found");
   const parent = getGeneration(parentId);
   if (!parent || parent.project_id !== projectId || !parent.has_stl)
     throw new Error("Version not found");
+  if (operation === "resize" && (original || rotation !== undefined || targetLongestMm === undefined ||
+      !Number.isFinite(targetLongestMm) || targetLongestMm < 1 || targetLongestMm > 2000))
+    throw new Error("Resize requires a saved STL and a longest side of 1–2000 mm");
   if (original && !parent.raw_available)
     throw new Error(
       "Original reconstruction is not available for this version",
@@ -83,7 +89,19 @@ export async function previewMeshOperation(
     operation,
     strength,
     rotation,
+    targetLongestMm,
   );
+  if (operation === "resize") {
+    const resize = result.report.resize;
+    const dimensions = (values: number[]) => Array.isArray(values) && values.length === 3 &&
+      values.every(value => Number.isFinite(value) && value >= 0) && Math.max(...values) > 0;
+    if (result.report.operation !== "resize" || result.report.material_change !== true ||
+        !resize || !dimensions(resize.before_mm) || !dimensions(resize.after_mm) ||
+        !Number.isFinite(resize.factor) || resize.factor <= 0 || resize.target_longest_mm !== targetLongestMm ||
+        Math.abs(Math.max(...resize.after_mm) - resize.target_longest_mm) > resize.target_longest_mm * 1e-5 ||
+        resize.before_mm.some((value, index) => !Number.isFinite(value * resize.factor) || Math.abs(resize.after_mm[index] - value * resize.factor) > value * resize.factor * 1e-5))
+      throw new Error("Resize measurements could not be verified. Source retained.");
+  }
   if (operation === "repair" && (!result.report.can_save || result.report.material_change))
     throw new Error(`Repair rejected: ${result.report.faces_in.toLocaleString()} → ${result.report.faces_out.toLocaleString()} triangles; sampled surface change ${result.report.p95_displacement_mm.toFixed(2)} mm at 95%, ${result.report.max_displacement_mm.toFixed(2)} mm maximum. The result failed topology or detail-preservation checks. Source version retained; no preview published.`);
   // No asynchronous gap between this check and publication: deletion wins.
@@ -126,6 +144,8 @@ export async function saveMeshPreview(
   if (preview.savedId) return getGeneration(preview.savedId);
   if (!preview.report.can_save || (preview.report.operation === "repair" && preview.report.material_change))
     throw new Error("Repair is incomplete; the original has been retained");
+  if (preview.report.operation === "resize" && !acceptMaterialChange)
+    throw new Error("Acknowledge the new size and scaled features before saving");
   if ((preview.report.material_change || preview.report.operation === "solidify") && !acceptMaterialChange)
     throw new Error("Inspect and acknowledge the surface change before saving");
   const parent = getGeneration(preview.parent);
