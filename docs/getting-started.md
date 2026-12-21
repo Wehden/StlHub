@@ -39,7 +39,11 @@ Under **Edit version**, choose the change you need.
 | Add material to a thin shell | **Thicken walls** | Gaps can close and nearby features can fuse. |
 | Fill an unwanted cavity | **Fill interior** | Keep sockets and useful hollow spaces open. |
 
-Choose **Preview change**. Compare both views, then **Save as new version** or **Discard preview**. Saving selects the new version and keeps the original. Some changes need your confirmation. If a repair fails the shape checks, you can still inspect the original.
+Choose **Preview change**. For a surface warning, **Preview fixing holes** runs the same repair on the selected saved version. An open surface can prevent wall measurements. Check for missing walls in your slicer even if repair closes the gaps.
+
+For a repair, smoothing, thicker walls or a filled interior, open **Compare a cut**. Set a height above the original base. Dashed lines show the old shape and solid lines show the proposed edit. Switch between **Before** and **After** to check small features. For example, follow the entrance of a birdhouse at several heights. If the opening disappears, discard the edit. These lines show geometry. Your slicer determines where the printer lays material.
+
+After both views load, choose **Save as new version** or **Discard preview**. Saving selects the new version and keeps the original. Some changes need your confirmation. If a view fails to load, retry it without repeating the edit.
 
 ## Check a thin wall
 
@@ -49,7 +53,7 @@ In your slicer, keep the same orientation and size, with the model directly on t
 
 ## Review before printing
 
-Under **Engineering review · Gemini 4 Carbon**, **Paid review** runs an optional paid AI review of the selected STL's rendered views and dimensions against your brief. It leaves the geometry unchanged. The review sends the project brief, measurements, and four rendered views through OpenRouter to Google; private project ownership does not mean that all processing stays on the local cluster.
+Expand **Paid design review** or **View saved design review**. Select **Paid review** to ask Gemini 4 Carbon to compare the selected version with your brief. The review sends the brief, measurements and four rendered views through OpenRouter to Google. It leaves the model unchanged.
 
 Treat findings as suggestions to investigate. This is not a physics simulation or certification of strength, watertightness, printability, or mechanical function. Image generation can also use an external provider. Use material you are comfortable submitting for the selected processing method.
 
