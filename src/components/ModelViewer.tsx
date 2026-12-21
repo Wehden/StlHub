@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { SavedStlCheck, type CheckTarget } from "./SavedStlCheck";
 import type { StlCheck } from "@/lib/stlCheck";
+import { SurfaceLocator } from "./SurfaceLocator";
 import { LayerPreview } from "./LayerPreview";
 import { PrintCheck, printCheck } from "./PrintCheck";
 import { viewerStl } from "@/lib/stlAscii";
@@ -82,6 +83,9 @@ function LoadedViewer({ url, repair, thicken, colorUrl, showMeasurements, previe
   const [measurements, setMeasurements] = useState("Measuring…");
   const [saved, setSaved] = useState<BufferGeometry | null>(null);
   const [source, setSource] = useState<ArrayBuffer | null>(null);
+  // A facet ordinal is meaningful only for the exact checked buffer, even
+  // if the same version is loaded again. Never locate it on the color proxy.
+  const [located, setLocated] = useState<{ geometryId: string; result: StlCheck }>();
   const [reset, setReset] = useState(0);
   const [inspect, setInspect] = useState(false);
   const [spots, setSpots] = useState<Float32Array | null>(null);
@@ -220,7 +224,11 @@ function LoadedViewer({ url, repair, thicken, colorUrl, showMeasurements, previe
         <div className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-xs text-neutral-300 ${previewSide ? "min-h-24" : ""}`}>
           <p role="status" className="break-words">{previewSide ? null : "Saved STL · "}{measurements}</p>
           {saved && source && checkTarget && !(report && "schema" in report) &&
-            <SavedStlCheck key={saved.uuid + checkTarget.disabled} target={checkTarget} source={source}
+            <SavedStlCheck key={saved.uuid + checkTarget.disabled} source={source}
+              target={{ ...checkTarget, onResult: result => {
+                setLocated({ geometryId: saved.uuid, result });
+                checkTarget.onResult(result);
+              } }}
               onFocusResult={() => { focusResult.current = true; }} faces={saved.getAttribute("position").count / 3} />}
           {saved && source && layerVersion && <LayerPreview geometry={saved} generation={layerVersion.id} version={layerVersion.version} source={source} />}
           {saved && <SectionInspector key={saved.uuid} geometry={saved} previewSide={previewSide} />}
@@ -231,7 +239,11 @@ function LoadedViewer({ url, repair, thicken, colorUrl, showMeasurements, previe
           focusResult.current = false;
           heading.focus();
         }
-      }} inspect={canInspect && (
+      }} locate={saved && checkTarget && !checkTarget.disabled && !previewSide && located?.geometryId === saved.uuid &&
+        "schema" in report && !report.flat && located.result.quality === report.quality && report.quality.surface_examples &&
+        <SurfaceLocator key={saved.uuid} geometry={saved} examples={report.quality.surface_examples}
+          count={report.quality.surface_components} />}
+      inspect={canInspect && (
         <button className={thicken ? "min-h-11 text-sm text-amber-100 underline underline-offset-4"
           : "rounded-md border border-amber-300/60 min-h-11 px-3 py-1 text-sm text-amber-100 hover:bg-amber-400/10"} aria-pressed={active}
           onClick={() => { setInspect(!active); setFailed(false); setSpots(null); }}>

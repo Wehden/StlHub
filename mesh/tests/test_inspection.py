@@ -201,3 +201,64 @@ def test_flat_face_and_axis_aligned_sheet_are_identified(tmp_path):
     model.apply_transform(trimesh.transformations.rotation_matrix(.3, [1, 1, 1]))
     model.export(source)
     assert inspect_stl(source)["flat"]
+
+
+@pytest.mark.parametrize("ascii_stl", [False, True])
+def test_surface_locations_refer_to_original_facet_order(tmp_path, ascii_stl):
+    import numpy as np
+    from app.inspection import load_saved_stl
+    from app.quality import assess
+
+    # Interleave records. Two groups share a vertex, never an edge. Two
+    # triangles tie for the largest representative of the same surface.
+    triangles = np.array([
+        [[0, 0, 0], [0, 1, 0], [1, 0, 0]],
+        [[0, 0, 0], [-3, 0, 0], [0, -3, 0]],
+        [[1, 0, 0], [0, 1, 0], [1, 1, 0]],
+        [[9, 0, 1], [9, 0, 0], [9, 1, 1]],
+        [[0, 0, 0]] * 3,
+    ], dtype=float)
+    part = trimesh.Trimesh(vertices=triangles.reshape(-1, 3),
+                           faces=np.arange(15).reshape(-1, 3), process=False)
+    raw = b"solid" + part.export(file_type="stl")[5:]
+    if ascii_stl:
+        lines = part.export(file_type="stl_ascii").splitlines()
+        raw = ("SOLID sample\r\n" + " ".join(lines[1:-1]).upper() + "\r\nENDSOLID").encode()
+    path = tmp_path / "surfaces.stl"
+    path.write_bytes(raw)
+    saved, _ = load_saved_stl(path)
+    np.testing.assert_array_equal(saved.triangles, triangles)
+    quality = inspect_stl(path)["quality"]
+    assert quality["surface_components"] == 4
+    assert quality.pop("surface_examples") == [
+        {"face": 0, "faces": 2}, {"face": 1, "faces": 1}, {"face": 3, "faces": 1}]
+    assert quality == assess(saved)
+    assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize("offset", [0, 0.75, 1.5, 5])
+def test_nested_intersecting_touching_and_distant_shells_are_only_locations(tmp_path, offset):
+    outer = trimesh.creation.box([2, 2, 2])
+    inner = trimesh.creation.box().apply_translation([offset] * 3)
+    saved = tmp_path / "example.stl"
+    trimesh.util.concatenate([outer, inner]).export(saved)
+    check = inspect_stl(saved)["quality"]
+    assert check["surface_components"] == 2
+    first, second = check["surface_examples"]
+    assert first == {"face": 12, "faces": 12}
+    assert second == {"face": 0, "faces": 12}
+    assert check["status"] == "needs_review"
+    assert check["singular_vertices"] == int(offset == 1.5)
+    assert inspect_stl(saved)["quality"]["surface_examples"] == [first, second]
+
+
+def test_avoid_even_nonzero_collapsed_facets(tmp_path):
+    path = tmp_path / "sliver.stl"
+    path.write_bytes(b"solid\n"
+        b"facet normal 0 0 1 outer loop vertex 0 0 0 vertex 1 0 0 vertex .5 1e-9 0 endloop endfacet\n"
+        b"facet normal 0 0 1 outer loop vertex 0 0 2 vertex 1 0 2 vertex 0 1 2 endloop endfacet\n"
+        b"endsolid\n")
+    q = inspect_stl(path)["quality"]
+    assert q["degenerate_faces"] == 1
+    assert q["surface_components"] == 2
+    assert q["surface_examples"] == [{"face": 1, "faces": 1}]
