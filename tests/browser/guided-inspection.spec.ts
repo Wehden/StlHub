@@ -277,3 +277,31 @@ test("image proposals preserve the selected version and next edit source", async
   await page.getByRole("button", { name: "Preview orientation", exact: true }).click();
   expect((await pending).postDataJSON().generationId).toBe("version-a");
 });
+
+test("shell preview explains changes and requires explicit acceptance", async ({page})=>{
+  await fixture(page);
+  await page.route("**/api/projects/qa-guided/mesh",route=>{
+    const body=route.request().postDataJSON();
+    expect(body).toEqual({generationId:"version-b",operation:"thicken"});
+    return route.fulfill({json:{preview:{id:"wall-change",parent:"version-b",created:Date.now(),original:false,
+      report:{...report,operation:"thicken",material_change:true,thicken:{
+        before_mm:[3,5,10],after_mm:[4,6,11],pitch_mm:0.15,offset_mm:0.45,genus_before:1,genus_after:0}}}}});
+  });
+  await page.getByRole("button",{name:"Preview Thicken shell"}).click();
+  const dialog=page.getByRole("dialog");
+  await expect(dialog.getByText(/After .*4 × 6 × 11 mm/)).toBeVisible();
+  await expect(dialog.getByText(/1 → 0 · Fewer surface tunnels/)).toBeVisible();
+  for (const side of ["Before", "After"]) {
+    const name = side + " preview cross-section";
+    await dialog.getByRole("button", {name}).click();
+    const cut = page.getByRole("dialog", {name});
+    await expect(cut.getByRole("img")).toHaveAccessibleName(new RegExp(side + " preview cut at"));
+    await cut.getByRole("button", {name:"Close"}).click();
+    await expect(dialog).toBeVisible();
+  }
+  await expect(dialog.getByText(/Saved STL ·/)).toHaveCount(0);
+  const save=dialog.getByRole("button",{name:"Save as new version"});
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("checkbox",{name:/narrower openings/}).check();
+  await expect(save).toBeEnabled();
+});

@@ -16,7 +16,8 @@ import { renderStlThumbnail } from "./openscad";
 export type Rotation = { axis: "x" | "y" | "z"; degrees: -90 | 90 | 180 };
 export type OperationReport = {
   quality?: import("./types").MeshQuality;
-  operation: "repair" | "smooth" | "orient" | "solidify" | "resize";
+  operation: "repair" | "smooth" | "orient" | "solidify" | "resize" | "thicken";
+  thicken?: { before_mm: number[]; after_mm: number[]; pitch_mm: number; offset_mm: number; genus_before: number; genus_after: number };
   resize?: { before_mm: number[]; after_mm: number[]; factor: number; target_longest_mm: number } | null;
   rotation?: Rotation | null;
   strength: string | null;
@@ -75,6 +76,8 @@ export async function previewMeshOperation(
   const parent = getGeneration(parentId);
   if (!parent || parent.project_id !== projectId || !parent.has_stl)
     throw new Error("Version not found");
+  if (operation === "thicken" && (original || rotation !== undefined || targetLongestMm !== undefined))
+    throw new Error("Thickening needs a saved STL without another edit");
   if (operation === "resize" && (original || rotation !== undefined || targetLongestMm === undefined ||
       !Number.isFinite(targetLongestMm) || targetLongestMm < 1 || targetLongestMm > 2000))
     throw new Error("Resize requires a saved STL and a longest side of 1–2000 mm");
@@ -91,10 +94,23 @@ export async function previewMeshOperation(
     rotation,
     targetLongestMm,
   );
+  const dimensions = (values: number[]) => Array.isArray(values) && values.length === 3 &&
+    values.every(value => Number.isFinite(value) && value >= 0) && Math.max(...values) > 0;
+  if (operation === "thicken") {
+    const { thicken, quality, watertight, material_change, can_save } = result.report;
+    const screen = quality?.thin_region_screen;
+    if (result.report.operation !== operation || !thicken || thicken.offset_mm !== 0.45 || thicken.pitch_mm !== 0.15 ||
+        !Number.isSafeInteger(thicken.genus_before) || !Number.isSafeInteger(thicken.genus_after) ||
+        thicken.genus_after < 0 || thicken.genus_after > thicken.genus_before ||
+        !dimensions(thicken.before_mm) || !dimensions(thicken.after_mm) || watertight !== true ||
+        material_change !== true || can_save !== true || quality?.surface_components !== 1 ||
+        !screen || screen.samples !== 256 || screen.hits !== screen.samples ||
+        !Number.isInteger(screen.below_screening_distance) || screen.below_screening_distance < 0 ||
+        screen.below_screening_distance > screen.samples / 4 || screen.screening_distance_mm !== 0.4)
+      throw new Error("Thickening checks failed. Source retained.");
+  }
   if (operation === "resize") {
     const resize = result.report.resize;
-    const dimensions = (values: number[]) => Array.isArray(values) && values.length === 3 &&
-      values.every(value => Number.isFinite(value) && value >= 0) && Math.max(...values) > 0;
     if (result.report.operation !== "resize" || result.report.material_change !== true ||
         !resize || !dimensions(resize.before_mm) || !dimensions(resize.after_mm) ||
         !Number.isFinite(resize.factor) || resize.factor <= 0 || resize.target_longest_mm !== targetLongestMm ||
@@ -146,7 +162,7 @@ export async function saveMeshPreview(
     throw new Error("Repair is incomplete; the original has been retained");
   if (preview.report.operation === "resize" && !acceptMaterialChange)
     throw new Error("Acknowledge the new size and scaled features before saving");
-  if ((preview.report.material_change || preview.report.operation === "solidify") && !acceptMaterialChange)
+  if ((preview.report.material_change || preview.report.operation === "solidify" || preview.report.operation === "thicken") && !acceptMaterialChange)
     throw new Error("Inspect and acknowledge the surface change before saving");
   const parent = getGeneration(preview.parent);
   if (!parent || parent.project_id !== projectId)
