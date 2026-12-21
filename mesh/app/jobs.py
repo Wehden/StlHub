@@ -83,6 +83,9 @@ _jobs: dict[str, Job] = {}
 _lock = threading.RLock()
 # Conditioning and explicit operations share the pod's memory budget.
 surface_work_lock = threading.Lock()
+# Keep the request-ID check and admission atomic without blocking worker
+# checkpoints or health reads during the provider capability check.
+_admission_lock = threading.Lock()
 _pending: queue.Queue[str] = queue.Queue()
 _worker: threading.Thread | None = None
 
@@ -195,12 +198,17 @@ def acknowledge(job_id: str) -> None:
 
 
 def abandon(job_id: str) -> None:
-    with _lock:
+    # Admission can be waiting for capability proof off the HTTP event loop.
+    # A concurrent deletion must observe the published job or a refusal.
+    with _admission_lock, _lock:
         job = get(job_id)
         if job is None:
             return
         job.abandoned = True
-        if job.status == "queued":
+        # Restart also queues reconnects. Keep observing any possible remote
+        # execution, even after deletion, until its own receipt proves stop.
+        state = job.provider_state
+        if job.status == "queued" and (state is None or (isinstance(state, dict) and state.get("submitted") is False)):
             job.status, job.stage = "error", "cancelled"
             job.error = "Project deleted before reconstruction started."
             job.finished_at = time.time()
@@ -231,6 +239,13 @@ def submit(
     allow_voxel_remesh: bool = False,
     request_id: str | None = None,
 ) -> Job:
+    with _admission_lock:
+        return _admit(image_bytes, filename, seed, resolution, ss_sampling_steps,
+                      decimation_target, target_max_mm, allow_voxel_remesh, request_id)
+
+
+def _admit(image_bytes, filename, seed, resolution, ss_sampling_steps,
+           decimation_target, target_max_mm, allow_voxel_remesh, request_id):
     recover()
     if _storage_error:
         raise RuntimeError(_storage_error)
@@ -246,6 +261,9 @@ def submit(
             return existing
     if recovery_held():
         raise RuntimeError("GPU recovery pending; no new reconstruction was accepted.")
+    provider_state = durable_trellis.admission_state(job_id, trellis.TRELLIS_URL)
+    if _storage_error or recovery_held():
+        raise RuntimeError("Reconstruction admission unavailable during recovery")
     job_dir = WORK_ROOT / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     fd = os.open(WORK_ROOT, os.O_RDONLY | os.O_DIRECTORY)
@@ -271,7 +289,7 @@ def submit(
         decimation_target=decimation_target,
         target_max_mm=target_max_mm,
         allow_voxel_remesh=allow_voxel_remesh,
-        provider_state=durable_trellis.initial_state(job_id, trellis.TRELLIS_URL) if durable_trellis.enabled() else None,
+        provider_state=provider_state,
     )
     with _lock:
         _persist(job)
@@ -379,6 +397,9 @@ def _process(job: Job) -> None:
         report = condition(glb, job.stl_path, target_max_mm=job.target_max_mm,
                            allow_voxel_remesh=job.allow_voxel_remesh)
     job.report = report.as_dict()
+    if job.provider_state and "export_mode" in job.provider_state:
+        # The app archives this report against the saved generation.
+        job.report["export_mode"] = job.provider_state["export_mode"]
 
     if not job.stl_path.exists():
         raise RuntimeError("Conditioning finished but wrote no STL.")
