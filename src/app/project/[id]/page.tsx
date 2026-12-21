@@ -15,7 +15,7 @@ import EngineeringReview from "@/components/EngineeringReview";
 import GuidedInspection from "@/components/GuidedInspection";
 import { MeshTools, useMeshEditor, MeshReport as OperationReportView } from "@/components/MeshTools";
 import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
-import type { StlCheck } from "@/lib/stlCheck";
+import { suggestThickening, type StlCheck } from "@/lib/stlCheck";
 import { ModelViewer } from "@/components/ModelViewer";
 import type {
   BuildMethod,
@@ -712,6 +712,7 @@ function ProjectWorkspace({ id }: { id: string }) {
               layerVersion={layers && latestGeneration ? { id: latestGeneration.id, version } : undefined}
               report={selectedReport ?? undefined}
               repair={editor.repair}
+              thicken={suggestThickening(checked) ? editor.thicken : null}
               showMeasurements
               url={latestGeneration ? `/api/files/${latestGeneration.id}/stl?private=1` : null}
               colorUrl={latestGeneration?.scad_code ? `/api/files/${latestGeneration.id}/preview` : undefined}

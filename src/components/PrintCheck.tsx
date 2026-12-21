@@ -7,6 +7,7 @@ type Props = {
   report: MeshReport | OperationReport | StlCheck;
   inspect?: ReactNode;
   repair?: ReactNode;
+  thicken?: ReactNode;
   preview?: boolean;
   headingRef?: (heading: HTMLHeadingElement | null) => void;
 };
@@ -51,20 +52,25 @@ export function printCheck(report: Props["report"]) {
   return { title, action, thin, pinched, open, broken, multiple, rebuilt, refused, incomplete, flat, uncheckedPoints };
 }
 
-export function PrintCheck({ report, inspect, repair, preview, headingRef }: Props) {
+export function PrintCheck({ report, inspect, repair, thicken, preview, headingRef }: Props) {
   const q = report.quality;
   const screen = q?.thin_region_screen;
   const { title, action, thin, pinched, open, broken, multiple, rebuilt, refused, incomplete, flat, uncheckedPoints } = printCheck(report);
   const current = "schema" in report;
+  const offer = current && !preview && thin && !broken && !pinched && !!thicken;
   if (!title && !current) return null;
   return <section aria-label="Print check" className={`space-y-1 rounded-lg border px-3 py-2 text-sm ${title ? "border-amber-400/30 bg-amber-400/5" : "border-border"}`}>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 ref={headingRef} tabIndex={-1} aria-live="polite" className={title ? "font-medium text-amber-200" : "font-medium"}>{preview && open && "input_watertight" in report && report.input_watertight === false
         ? "Gaps remain after this edit" : title ?? "No issues found in these checks"}</h3>
-      {!pinched && !broken && inspect}
+      {!pinched && !broken && !offer && inspect}
     </div>
     {broken && !flat && !pinched && repair}
-    <p className="text-neutral-200">{action}</p>
+    {offer && <>
+      <p>Openings may close. Check the fit before saving.</p>
+      <div className="flex flex-wrap items-center gap-2">{thicken}{inspect}</div>
+    </>}
+    <p className="text-neutral-200">{offer ? "Check for missing walls in your slicer." : action}</p>
     {uncheckedPoints && title !== "Point contacts couldn’t be checked" && <p>Point contacts couldn’t be checked.</p>}
     {pinched && broken && <p>Some surfaces touch only at a point.</p>}
     {!flat && !broken && incomplete && title !== "Wall check incomplete" && <p>The wall check is incomplete.</p>}

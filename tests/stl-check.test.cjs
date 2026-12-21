@@ -142,3 +142,23 @@ test('viewer uses the full ASCII import grammar without changing the downloaded 
   assert.equal(viewerStl(input),input);
   assert.throws(()=>viewerStl(Uint8Array.from(raw.subarray(0,101)).buffer));
 });
+
+test("only a checked single shell with widespread thin samples suggests thickening",()=>{
+  const {suggestThickening}=require('../.test-build/lib/stlCheck');
+  const measured={...screen,below_screening_distance:192,p05_mm:.12,median_mm:.14};
+  const closed={...model,quality:{...quality,status:'needs_review',thin_region_screen:measured}};
+  assert.equal(suggestThickening(readStlCheck(closed,closed.sha256,12)),true);
+  const validate=values=>readStlCheck({...closed,quality:{...closed.quality,thin_region_screen:{...measured,...values}}},closed.sha256,12);
+  assert.throws(()=>validate({median_mm:.4}));
+  assert.throws(()=>validate({median_mm:4,p05_mm:2}));
+  assert.throws(()=>validate({below_screening_distance:127,median_mm:.15}));
+  assert.equal(suggestThickening(validate({below_screening_distance:128,median_mm:.28})),false);
+  for(const check of [undefined,model,sheet,{...closed,flat:true},{...closed,positive_volume:false},
+    {...closed,watertight:false},{...closed,winding_consistent:false},{...closed,schema:undefined}])
+    assert.equal(suggestThickening(check),false);
+  for(const patch of [{degenerate_faces:1},{singular_vertices:null},{singular_vertices:1},
+    {surface_components:2},{boundary_edges:3},{nonmanifold_edges:1},{thin_region_screen:null}])
+    assert.equal(suggestThickening({...closed,quality:{...closed.quality,...patch}}),false);
+  for(const patch of [{below_screening_distance:191},{hits:255},{samples:32},{screening_distance_mm:.5}])
+    assert.equal(suggestThickening({...closed,quality:{...closed.quality,thin_region_screen:{...measured,...patch}}}),false);
+});
