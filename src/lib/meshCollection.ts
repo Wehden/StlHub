@@ -3,14 +3,15 @@ import { db } from "./db";
 import { acknowledgeRemoteJob, getRemoteJob, MeshTerminalError } from "./mesh";
 
 // An explicit retry replaces this stage before submitting the saved request.
+export const COLLECTION_HELD = "Check the saved result";
 export const NOT_ADMITTED_STAGE = "reconstruction not submitted";
 
 /** Retry collection after a lost acknowledgement or an app restart, even idle. */
 export async function collectTerminalMeshJobs(): Promise<void> {
   const rows = db.prepare(`SELECT id, remote_job_id, status, mesh_submission_json FROM jobs
     WHERE mesh_acked = 0 AND remote_job_id IS NOT NULL
-    AND ((status = 'done' AND generation_id IS NOT NULL) OR (status = 'error' AND stage IS NOT ?))`)
-    .all(NOT_ADMITTED_STAGE) as { id: string; remote_job_id: string; status: string; mesh_submission_json: string | null }[];
+    AND ((status = 'done' AND generation_id IS NOT NULL) OR (status = 'error' AND stage IS NOT ? AND stage IS NOT ?))`)
+    .all(NOT_ADMITTED_STAGE, COLLECTION_HELD) as { id: string; remote_job_id: string; status: string; mesh_submission_json: string | null }[];
   let failure: unknown;
   for (const row of rows) {
     try {

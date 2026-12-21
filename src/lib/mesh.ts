@@ -15,7 +15,7 @@
  * See docs/cluster-integration.md.
  */
 
-import { maxFrameBytes } from "./trellisFrame";
+import { InvalidFrame, maxFrameBytes } from "./trellisFrame";
 
 const BASE_URL = (
   process.env.MESH_SERVICE_URL ?? "http://stlhub-mesh.stlhub.svc.cluster.local:8000"
@@ -114,6 +114,7 @@ export async function submitTrellisJob(
 ): Promise<{ job_id: string }> {
   const form = new FormData();
   if (requestId) form.append("request_id", requestId);
+  form.append("target_max_mm", "60");
   form.append("image", new Blob([image as BlobPart]), filename);
   if (options.seed !== undefined) form.append("seed", String(options.seed));
   if (options.resolution) form.append("resolution", options.resolution);
@@ -151,14 +152,14 @@ async function readMeshBytes(response: Response, limit: number): Promise<Buffer>
       }
     }
     await reader.cancel();
-    throw new Error("Mesh service response exceeds the file size limit.");
+    throw new InvalidFrame("Mesh service response exceeds the file size limit.");
   } finally {
     reader.releaseLock();
   }
 }
 
 /** The conditioned STL. Only valid once the job reports `done`. */
-export async function fetchJobStl(remoteJobId: string): Promise<Buffer> {
+export async function fetchJobStl(remoteJobId: string, bounded = false): Promise<Buffer> {
   const controller = new AbortController();
   // Mesh transfers are larger than the JSON calls and get their own budget.
   const timer = setTimeout(() => controller.abort(), Math.max(TIMEOUT_MS, 120_000));
@@ -171,7 +172,7 @@ export async function fetchJobStl(remoteJobId: string): Promise<Buffer> {
       if (res.status === 404 || res.status === 410) throw new MeshTerminalError(message);
       throw new Error(message);
     }
-    return await readMeshBytes(res, maxFrameBytes);
+    return bounded ? await readMeshBytes(res, maxFrameBytes) : Buffer.from(await res.arrayBuffer());
   } finally {
     clearTimeout(timer);
   }
@@ -193,11 +194,11 @@ export function meshConfig() {
   return { baseUrl: BASE_URL, timeoutMs: TIMEOUT_MS };
 }
 
-export async function fetchOriginalMesh(remoteJobId: string): Promise<Buffer | null> {
+export async function fetchOriginalMesh(remoteJobId: string, bounded = false): Promise<Buffer | null> {
   const res = await fetch(`${BASE_URL}/jobs/${encodeURIComponent(remoteJobId)}/original`, { signal: AbortSignal.timeout(120_000) });
   if (res.status === 404 || res.status === 410) return null;
   if (!res.ok) throw new Error(`Original mesh unavailable (${res.status})`);
-  return readMeshBytes(res, maxFrameBytes);
+  return bounded ? readMeshBytes(res, maxFrameBytes) : Buffer.from(await res.arrayBuffer());
 }
 
 export async function operateMesh(bytes: Buffer, filename: string, operation: string, strength: string, rotation?: import("./meshOperations").Rotation): Promise<{ stl: string; source_stl: string; report: import("./meshOperations").OperationReport }> {

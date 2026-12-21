@@ -65,7 +65,8 @@ test('right-handed rotation preserves all binary fields and signed zero exactly'
   for(let i=0;i<3;i++) turned=toPrintFrame(turned);
   assert.deepEqual(turned,source);
   assert.deepEqual(source,copy);
-  assert.throws(()=>toPrintFrame(triangle(10),true),/scale/);
+  assert.throws(()=>toPrintFrame(triangle(10)),/size/);
+  assert.throws(()=>toPrintFrame(triangle(50),true),/scale/);
   for(const b of [Buffer.alloc(0),Buffer.alloc(84),Buffer.from('solid test\nendsolid'),source.subarray(0,133),Buffer.concat([source,Buffer.alloc(1)])])
     assert.throws(()=>toPrintFrame(b));
   for(const pos of [84,96,128]) {
@@ -77,8 +78,8 @@ test('right-handed rotation preserves all binary fields and signed zero exactly'
 
 test('content length limits reject large service payloads before decoding',async()=>{
   global.fetch = async () => new Response('small',{headers:{'content-length':String(500*1024*1024)}});
-  await assert.rejects(mesh.fetchJobStl('test'),/size limit/);
-  await assert.rejects(mesh.fetchOriginalMesh('test'),/size limit/);
+  await assert.rejects(mesh.fetchJobStl('test',true),/size limit/);
+  await assert.rejects(mesh.fetchOriginalMesh('test',true),/size limit/);
   await assert.rejects(mesh.operateMesh(Buffer.from('a'),'a.stl','smooth','light'),/size limit/);
   global.fetch = async () => { throw Error('No network'); };
 });
@@ -143,7 +144,8 @@ test('bad identity, malformed mesh, transient and terminal missing original',asy
   mesh.acknowledgeRemoteJob=async()=>{acks++};
   await assert.rejects(trellis.completeRemoteJob(j,{...remote(j),job_id:'other'}));
   mesh.fetchJobStl=async()=>Buffer.alloc(135);
-  await assert.rejects(trellis.completeRemoteJob(j,remote(j)),/binary/);
+  await trellis.completeRemoteJob(j,remote(j));
+  assert.equal(q.getJob(j.id).stage,'Check the saved result');
   mesh.fetchJobStl=async()=>triangle();
   mesh.fetchOriginalMesh=async()=>{throw Error('503')};
   await assert.rejects(trellis.completeRemoteJob(j,remote(j)),/503/);
@@ -177,7 +179,7 @@ for(const operation of ['repair','smooth']) test(operation+' from original rotat
   const invoke=(op=operation)=>edits.previewMeshOperation(p.id,owner,j.id,op,'medium',true);
   const output=()=>({
     stl:edited.toString('base64'),source_stl:triangle().toString('base64'),
-    report:{can_save:true,material_change:false,operation,strength:'medium'},
+    report:{can_save:true,material_change:false,max_displacement_mm:1,operation,strength:'medium'},
   });
   mesh.operateMesh=async (bytes,name)=>{
     calls++;

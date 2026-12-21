@@ -1,8 +1,8 @@
-import { collectTerminalMeshJobs, NOT_ADMITTED_STAGE } from "./meshCollection";
+import { collectTerminalMeshJobs, COLLECTION_HELD, NOT_ADMITTED_STAGE } from "./meshCollection";
 import { trackAcceptedWork } from "./releaseControl";
 import fs from "node:fs";
 import path from "node:path";
-import { printFrame, rawDigest, toPrintFrame } from "./trellisFrame";
+import { InvalidFrame, printFrame, rawDigest, toPrintFrame } from "./trellisFrame";
 import { originalPath, RAW_DIR, REFERENCE_DIR, referencePath, stlPath, thumbnailPath } from "./storage";
 import { renderStlThumbnail } from "./openscad";
 import {
@@ -294,23 +294,43 @@ export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): P
   if (remote.status !== "done" || !job.remote_job_id) return;
   const currentJob = () => {
     const row = getJob(job.id);
-    return row && row.status !== "done" && row.project_id === job.project_id &&
+    return row && row.status !== "done" && !row.generation_id && row.created_at === job.created_at &&
+      row.project_id === job.project_id &&
       row.remote_job_id === job.remote_job_id ? row : null;
   };
   const persisted = currentJob();
   if (!persisted) return;
   const frame = persisted.requested_frame;
-  if (frame !== null && (frame !== printFrame || remote.job_id !== job.remote_job_id))
+  if (frame !== null && (frame !== printFrame || job.remote_job_id !== job.id || remote.job_id !== job.remote_job_id))
     throw new Error("Cannot verify the reconstruction identity or coordinate system.");
   updateJob(job.id, { stage: "downloading mesh", progress: 0.9 });
 
   const generationId = job.id;
-  const downloaded = await fetchJobStl(job.remote_job_id);
-  // Transient archive failures use the existing polling retry/grace period.
-  const original = await fetchOriginalMesh(job.remote_job_id);
-  // A project can be deleted while the remote download is in flight.
+  let stl: Buffer;
+  try {
+    const downloaded = await fetchJobStl(job.remote_job_id, !!frame);
+    stl = frame ? toPrintFrame(downloaded) : downloaded;
+  } catch (error) {
+    if (!(error instanceof InvalidFrame)) throw error;
+    // Keep the remote artifact unacknowledged. A failed conversion should
+    // neither run on every poll nor authorize another GPU submission.
+    if (currentJob()) updateJob(job.id, {
+      status: "error", stage: COLLECTION_HELD,
+      error: "Couldn’t verify the STL. Retry the download without starting another build.",
+    });
+    return;
+  }
+  // A large optional GLB cannot prevent delivery of a verified STL.
+  // Transient archive failures still use the existing polling grace period.
+  let original: Buffer | null = null;
+  let skippedOriginal = false;
+  try {
+    original = await fetchOriginalMesh(job.remote_job_id, !!frame);
+  } catch (error) {
+    if (!(error instanceof InvalidFrame)) throw error;
+    skippedOriginal = true;
+  }
   if (!currentJob()) return;
-  const stl = frame ? toPrintFrame(downloaded) : downloaded;
   fs.writeFileSync(stlPath(generationId), stl);
   if (original) {
     fs.mkdirSync(RAW_DIR, { recursive: true });
@@ -348,7 +368,8 @@ export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): P
       report_json: report ? JSON.stringify(report) : null,
     });
 
-    addMessage(job.project_id, "assistant", describeOutcome(report));
+    const note = skippedOriginal ? " The original surface was too large to keep. Edit the saved STL instead." : "";
+    addMessage(job.project_id, "assistant", describeOutcome(report) + note);
     return true;
   }).immediate();
   if (!committed) {

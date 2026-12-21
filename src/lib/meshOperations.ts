@@ -2,7 +2,7 @@ import { db } from "./db";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { hasFramedSource, rawDigest, toPrintFrame } from "./trellisFrame";
+import { hasFramedSource, rawDigest, toPrintFrame, verifySmoothedPair } from "./trellisFrame";
 import { operateMesh } from "./mesh";
 import { editDirectory, originalPath, stlPath, thumbnailPath } from "./storage";
 import {
@@ -98,13 +98,21 @@ export async function previewMeshOperation(
   // No asynchronous gap between this check and publication: deletion wins.
   if (!getOwnedProject(projectId, identity) || !getGeneration(parentId))
     throw new Error("Project or version was deleted");
-  const baseline = Buffer.from(result.source_stl, "base64");
-  const edited = Buffer.from(result.stl, "base64");
+  const decode = (value: string) => {
+    const data = Buffer.from(value, "base64");
+    if (framed && data.toString("base64") !== value)
+      throw new Error("The mesh service returned an incomplete edit.");
+    return data;
+  };
+  const baseline = decode(result.source_stl);
+  const edited = decode(result.stl);
   if (framed && (operation !== result.report.operation || result.report.rotation != null ||
       (operation === "smooth" && result.report.strength !== strength)))
     throw new Error("The edit does not match the requested operation.");
   const before = framed ? toPrintFrame(baseline, true) : baseline;
   const after = framed ? toPrintFrame(edited) : edited;
+  if (framed && operation === "smooth")
+    verifySmoothedPair(before, after, result.report.max_displacement_mm);
   const directory = editDirectory(projectId);
   fs.mkdirSync(directory, { recursive: true });
   for (const name of fs.readdirSync(directory)) {
