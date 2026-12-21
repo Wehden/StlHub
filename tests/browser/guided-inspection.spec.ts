@@ -763,7 +763,16 @@ test("open surfaces have no wall reading and repair is explicit, local and versi
   await expect(page.getByText("Show thin spots")).toHaveCount(0);
   await expect(page.getByRole("button",{name:"Paid review"})).toHaveCount(0);
   expect(attempts).toBe(0);
-  await start.click();
+  const section = page.getByRole("button", {name:"Cross-section", exact:true});
+  await expect(section).toBeVisible();
+  await start.press("Enter");
+  await expect(start).toHaveCount(0);
+  await expect(section).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", {name:"Saved STL cross-section"})).toBeVisible();
+  await page.keyboard.press("Escape");
+  expect(attempts).toBe(1);
+  await expect(warning.getByRole("button", {name:"Retry repair preview"})).toBeVisible();
   await expect(warning.getByText(/This version is unchanged/)).toBeVisible();
   await expect(warning.getByText(/Repair rejected:/)).not.toBeVisible();
   await warning.getByText("Why repair stopped").click();
@@ -778,6 +787,47 @@ test("open surfaces have no wall reading and repair is explicit, local and versi
   await expect(dialog.getByRole("button",{name:"Save as new version"})).toBeEnabled();
   await dialog.getByRole("button",{name:"Discard preview"}).click();
   expect(attempts).toBe(2);
+});
+
+test("quick preview distinguishes failure from refusal and ignores a late failure after switching back", async ({page}) => {
+  await page.setViewportSize({width: 360, height: 720});
+  const state = await fixture(page, {broken:true});
+  const warning = page.getByRole("region", {name:"Print check"});
+  const start = warning.getByRole("button", {name:"Preview fixing holes"});
+  const retry = warning.getByRole("button", {name:"Retry repair preview"});
+  const held = Promise.withResolvers<void>();
+  let attempts = 0;
+  await page.route("**/api/projects/qa-guided/mesh", async route => {
+    expect(route.request().postDataJSON()).toEqual({operation:"repair",generationId:"version-b",original:false});
+    attempts++;
+    if (attempts === 1) return route.fulfill({status:422,json:{error:"Mesh operation failed"}});
+    if (attempts === 2) return route.fulfill({status:503,json:{error:"Service unavailable"}});
+    if (attempts === 3) await held.promise;
+    return route.fulfill({status:422,json:{error:"Collapsed triangles remain. Original retained."}});
+  });
+  await start.click();
+  await expect(warning.getByRole("alert")).toContainText("No preview available");
+  await expect(start).toHaveCount(0);
+  await warning.getByText("Preview details").click();
+  await expect(warning.getByText("Mesh operation failed")).toBeVisible();
+  await retry.press("Enter");
+  await expect(warning.getByRole("alert")).toContainText("Try again later");
+  expect(attempts).toBe(2);
+  await retry.click();
+  await expect.poll(()=>attempts).toBe(3);
+  await select(page,1);
+  await select(page,2);
+  held.resolve();
+  await expect(start).toBeEnabled();
+  await expect(warning.getByRole("alert")).toHaveCount(0);
+  await start.click();
+  await expect(warning.getByText(/Some faces collapsed/)).toBeVisible();
+  await expect(page.getByRole("link",{name:"Download STL · Version 2"})).toHaveAttribute("href",/version-b/);
+  state.owner("next@example.invalid");
+  await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await expect(start).toBeEnabled();
+  await expect(warning.getByRole("alert")).toHaveCount(0);
+  expect(attempts).toBe(4);
 });
 
 test("compare a smoothing cut at the same height without another edit or download", async ({page}) => {
@@ -1166,10 +1216,13 @@ test("a checked thin shell offers an explicit preview that can refuse, retry and
   await expect(warning.getByText(/This version is unchanged/)).toBeVisible();
   await expect(warning.getByText(/Thickness preview failed/)).not.toBeVisible();
   await expect(page.getByRole("link",{name:"Download STL · Version 1"})).toHaveAttribute("href",/version-a/);
-  await button.click();
+  const retry = warning.getByRole("button",{name:"Retry thicker walls preview"});
+  await expect(button).toHaveCount(0);
+  await expect(warning.getByRole("button",{name:"Show thin spots"})).toBeVisible();
+  await retry.click();
   await expect(warning.getByText(/match this preview/)).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await button.click();
+  await retry.click();
   await expect(warning.getByText("Thickening walls…")).toBeVisible();
   await expect(button).toBeDisabled();
   await select(page,2);

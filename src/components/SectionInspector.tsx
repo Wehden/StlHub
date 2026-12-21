@@ -20,7 +20,9 @@ export function SectionInspector({ geometry, previewSide }: { geometry: BufferGe
   const initial = [2, 1, 0].find(i => max[i] > min[i]);
   if (initial === undefined) return null;
   return <>
-    <button type="button" aria-label={previewSide ? title : undefined} aria-haspopup="dialog" aria-expanded={open} className={field}
+    <button type="button" aria-label={previewSide ? title : undefined} aria-haspopup="dialog" aria-expanded={open}
+      data-saved-section={previewSide ? undefined : ""}
+      className={field + " focus:outline-2 focus:outline-amber-200"}
       onClick={() => { dialog.current?.showModal(); setOpen(true); }}>Cross-section</button>
     <dialog ref={dialog} aria-label={title} onClose={() => setOpen(false)}
       className="m-auto max-h-[94dvh] w-[min(94vw,42rem)] overflow-auto rounded-xl border border-border bg-surface p-4 text-sm text-neutral-200 backdrop:bg-black/70">

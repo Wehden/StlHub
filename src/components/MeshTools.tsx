@@ -171,14 +171,21 @@ export function MeshReport({ report, saved = false }: { report: OperationReport;
     </div>
   );
 }
-function EditFailure({ message, thicknessRefused }: { message: string; thicknessRefused?: boolean }) {
-  if (thicknessRefused) return <div role="alert" className="space-y-1 text-sm text-amber-200">
-    <p>Couldn’t thicken these walls. This version is unchanged.</p>
-    <details className="text-xs text-neutral-300">
-      <summary className="cursor-pointer py-1">Why thickening stopped</summary>
-      <p>{message}</p>
-    </details>
-  </div>;
+function EditFailure({ message, quick, temporary }: { message: string; quick?: QuickEdit; temporary?: boolean }) {
+  if (quick) {
+    // The project route also returns 422 for transport and unexpected failures.
+    if (message.startsWith("Couldn’t match this preview") || message.startsWith("Your session needs attention."))
+      return <p role="alert" className="text-sm text-amber-200">{message}</p>;
+    const reason = refusalReason(quick, message);
+    return <div role="alert" className="w-full space-y-1 text-sm text-amber-200">
+      <p>{reason ?? (temporary ? "Preview unavailable. Try again later." : "No preview available.")} This version is unchanged.</p>
+      {reason && <p>Inspect the walls and openings in Cross-section.</p>}
+      <details className="text-xs text-neutral-300">
+        <summary className="cursor-pointer py-2">{reason ? quick === "repair" ? "Why repair stopped" : "Why thickening stopped" : "Preview details"}</summary>
+        <p className="break-words">{message}</p>
+      </details>
+    </div>;
+  }
   if (!message.startsWith("Repair rejected:") && !message.startsWith("Collapsed triangles remain.")) return <p role="alert" className="text-sm text-red-300">{message}</p>;
   return <div role="alert" className="space-y-1 text-sm text-amber-200">
     <p>{message.startsWith("Collapsed triangles remain.") ? "Some faces collapsed to a line or point." : "Repair couldn’t keep the shape intact."} This version is unchanged.</p>
@@ -193,7 +200,20 @@ function EditFailure({ message, thicknessRefused }: { message: string; thickness
 type QuickEdit = "repair" | "thicken";
 type EditRequest = { source: string; quick?: QuickEdit };
 
-type EditFailureState = EditRequest & { message: string; thicknessRefused: boolean };
+type EditFailureState = EditRequest & { message: string; temporary: boolean; suggestion?: symbol };
+
+function refusalReason(operation: QuickEdit, message: string) {
+  if (message.startsWith("Collapsed triangles remain.")) return "Some faces collapsed to a line or point.";
+  if (operation === "repair" && message.startsWith("Repair rejected:")) return "The repair failed its shape checks.";
+  if (operation === "thicken") {
+    const reason = message.replace(/\. Original retained\.$/, "");
+    if (reason === "Thickening would seal a cavity") return "Thicker walls would seal an opening.";
+    if (reason === "Thickening would change the shape too much") return "Thicker walls would change the shape too much.";
+    if (reason === "Thicker walls still failed the thin-region screen") return "Some walls may still be too thin.";
+    if (reason === "Thickness preview failed geometry checks") return "The thicker walls failed their shape checks.";
+  }
+  return null;
+}
 
 function SuggestedEdit({ generation, operation, quick, busy, failure, request }: {
   generation: Generation | null;
@@ -201,19 +221,33 @@ function SuggestedEdit({ generation, operation, quick, busy, failure, request }:
   quick?: QuickEdit;
   busy: boolean;
   failure: EditFailureState | null;
-  request: (body: object, quick: QuickEdit) => Promise<void>;
+  request: (body: object, quick: QuickEdit, suggestion: symbol) => Promise<void>;
 }) {
+  // Each mounted suggestion belongs to one uninterrupted view of the saved STL.
+  // A late error cannot follow the user away and back to the same version.
+  const [suggestion] = useState(() => Symbol());
+  const trigger = useRef<HTMLButtonElement>(null);
+  const failed = failure?.quick === operation && failure.suggestion === suggestion ? failure : null;
+  useEffect(() => {
+    if (!failed || (document.activeElement !== document.body && document.activeElement !== trigger.current)) return;
+    const section = refusalReason(operation, failed.message) &&
+      trigger.current?.closest("section")?.parentElement?.querySelector<HTMLButtonElement>("[data-saved-section]");
+    (section || trigger.current)?.focus();
+  }, [failed, operation]);
   if (!generation?.has_stl) return null;
   const body = { generationId: generation.id, operation };
   return <>
-    <button type="button" className={operation === "thicken"
+    {failed && <EditFailure message={failed.message} quick={operation} temporary={failed.temporary} />}
+    <button ref={trigger} type="button" className={failed
+      ? "min-h-11 text-sm text-neutral-300 underline underline-offset-4 disabled:opacity-50"
+      : operation === "thicken"
       ? "min-h-11 rounded-md bg-amber-200 px-2 font-medium text-neutral-950 hover:bg-amber-100 disabled:opacity-50"
       : "min-h-11 rounded-md border border-amber-300/60 px-3 text-amber-100 disabled:opacity-50"}
-      disabled={busy} onClick={() => void request(operation === "repair" ? { ...body, original: false } : body, operation)}>
-      {operation === "repair" ? "Preview fixing holes" : "Preview thicker walls"}
+      disabled={busy} onClick={() => void request(operation === "repair" ? { ...body, original: false } : body, operation, suggestion)}>
+      {failed ? operation === "repair" ? "Retry repair preview" : "Retry thicker walls preview"
+        : operation === "repair" ? "Preview fixing holes" : "Preview thicker walls"}
     </button>
     {quick === operation && <p role="status">{operation === "repair" ? "Trying a repair…" : "Thickening walls…"}</p>}
-    {failure?.quick === operation && <EditFailure message={failure.message} thicknessRefused={failure.thicknessRefused} />}
   </>;
 }
 
@@ -223,14 +257,14 @@ export function useMeshEditor(projectId: string, generation: Generation | null, 
   const lock = useRef(false);
   const [failure, setFailure] = useState<EditFailureState | null>(null);
   const error = failure?.source === generation?.id ? failure?.message : null;
-  async function request(body: object, quick?: QuickEdit) {
+  async function request(body: object, quick?: QuickEdit, suggestion?: symbol) {
     if (lock.current || !generation || (!("previewId" in body) && preview)) return;
     if ("previewId" in body && (!preview || preview.id !== body.previewId || contactRefusal(preview.report) ||
         previewSaveBlocked(preview.parent, generation.id, preview.created, Date.now()))) return;
     const access = accessVersion.current;
     lock.current = true;
     setActive({ source: generation.id, quick });
-    let thicknessRefused = false;
+    let temporary = false;
     setFailure(null);
     try {
       const response = await fetch(`/api/projects/${projectId}/mesh`, {
@@ -238,7 +272,7 @@ export function useMeshEditor(projectId: string, generation: Generation | null, 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      thicknessRefused = quick === "thicken" && response.status === 422;
+      temporary = response.status === 429 || response.status >= 500;
       const data = await readApiResponse(response);
       if (access !== accessVersion.current) return;
       if ("previewId" in body) {
@@ -256,7 +290,7 @@ export function useMeshEditor(projectId: string, generation: Generation | null, 
       }
     } catch (error) {
       if (access === accessVersion.current) setFailure({
-        source: generation.id, quick, thicknessRefused, message: requestFailure(error),
+        source: generation.id, quick, suggestion, temporary: temporary || error instanceof TypeError, message: requestFailure(error),
       });
     } finally {
       lock.current = false;
