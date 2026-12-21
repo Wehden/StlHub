@@ -1,9 +1,10 @@
 import { getJob } from "./queries";
 import { db } from "./db";
 import { acknowledgeRemoteJob, getRemoteJob, MeshTerminalError } from "./mesh";
+import { COLLECTION_HELD } from "./types";
+export { COLLECTION_HELD };
 
 // An explicit retry replaces this stage before submitting the saved request.
-export const COLLECTION_HELD = "Check the saved result";
 export const NOT_ADMITTED_STAGE = "reconstruction not submitted";
 
 /** Retry collection after a lost acknowledgement or an app restart, even idle. */
@@ -19,7 +20,7 @@ export async function collectTerminalMeshJobs(): Promise<void> {
         const remote = await getRemoteJob(row.remote_job_id);
         if (remote.status === "done") {
           const job = getJob(row.id);
-          if (job) {
+          if (job && job.stage !== COLLECTION_HELD && job.status === "error") {
             const { completeRemoteJob } = await import("./trellisJob.ts");
             try {
               await completeRemoteJob(job, remote);

@@ -11,7 +11,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stl-frame-'));
 process.env.STORAGE_ROOT = root;
 delete process.env.STL_TRELLIS_LEGACY_AXES;
 const {db} = require('../.test-build/lib/db');
-const {rawDigest, printFrame, toPrintFrame} = require('../.test-build/lib/trellisFrame');
+const {InvalidFrame,rawDigest, printFrame, toPrintFrame} = require('../.test-build/lib/trellisFrame');
 const q = require('../.test-build/lib/queries');
 const storage = require('../.test-build/lib/storage');
 const mesh = require('../.test-build/lib/mesh');
@@ -148,12 +148,13 @@ test('bad identity, malformed mesh, transient and terminal missing original',asy
   assert.equal(q.getJob(j.id).stage,'Check the saved result');
   mesh.fetchJobStl=async()=>triangle();
   mesh.fetchOriginalMesh=async()=>{throw Error('503')};
-  await assert.rejects(trellis.completeRemoteJob(j,remote(j)),/503/);
+  await assert.rejects(trellis.completeRemoteJob(j,remote(j),true),/503/);
+  assert.equal(q.getJob(j.id).stage,'Check the saved result');
   assert.equal(acks,0);
   assert.equal(q.getGeneration(j.id),undefined);
   assert.equal(fs.existsSync(storage.stlPath(j.id)),false);
   mesh.fetchOriginalMesh=async()=>null;
-  await trellis.completeRemoteJob(j,remote(j));
+  await trellis.completeRemoteJob(j,remote(j),true);
   assert.equal(acks,1);
   assert.equal(q.getGeneration(j.id).original_sha256,null);
   assert.deepEqual(file(j.id),toPrintFrame(triangle()));
@@ -208,9 +209,113 @@ for(const operation of ['repair','smooth']) test(operation+' from original rotat
   const next=await edits.previewMeshOperation(p.id,owner,child.id,operation,'medium');
   assert.deepEqual(edits.previewBytes(p.id,next.id),changed);
   await assert.rejects(edits.previewMeshOperation(p.id,owner,child.id,operation,'medium',true));
-  for(const invalid of [{source_stl:triangle(30).toString('base64')},{stl:'bad'},{report:{...output().report,operation:'orient'}}]){
+  if(operation==='smooth'){
+    for (const maximum of [0, -1, null, NaN]) {
+      mesh.operateMesh=async()=>({...output(),report:{...output().report,max_displacement_mm:maximum}});
+      await assert.rejects(invoke(),/Smoothing/);
+    }
+  }
+  for(const invalid of [{stl:output().stl+'!'},{stl:triangle(6).toString('base64')},{source_stl:triangle(30).toString('base64')},{stl:'bad'},{report:{...output().report,operation:'orient'}}]){
     mesh.operateMesh=async()=>({...output(),...invalid});
     await assert.rejects(invoke());
   }
   assert.deepEqual(file(j.id),toPrintFrame(triangle()));
+});
+
+test('a held result survives restart, drain and transient retry without resubmission', async()=>{
+  const {p,j}=await start();
+  const retry=require('../.test-build/app/api/jobs/[id]/retry/route');
+  const control=require('../.test-build/app/api/internal/release/route');
+  const {setReleaseDrain}=require('../.test-build/lib/releaseControl');
+  const {COLLECTION_HELD}=require('../.test-build/lib/types');
+  const previous = {...mesh};
+  let downloads=0, acks=0, submits=0, polls=0;
+  process.env.RELEASE_CONTROL_TOKEN='x'.repeat(40);
+  const probe=new Request('http://local',{headers:{authorization:'Bearer '+process.env.RELEASE_CONTROL_TOKEN}});
+  const status=async()=> (await control.GET(probe)).json();
+  try {
+    mesh.submitTrellisJob=async()=>{submits++;throw Error('No new build')};
+    mesh.meshActivity=async()=>({active:0,uncollected:0,recovery_held:false});
+    mesh.getRemoteJob=async id=>{polls++;assert.equal(id,j.id);return remote(j)};
+    mesh.acknowledgeRemoteJob=async id=>{acks++;assert.equal(id,j.id)};
+    mesh.fetchJobStl=async()=>{downloads++;throw new InvalidFrame('oversize')};
+    await trellis.completeRemoteJob(j,remote(j));
+    assert.equal(q.getJob(j.id).stage,COLLECTION_HELD);
+    setReleaseDrain('recheck',true);
+    const check = require('node:child_process').spawnSync(process.execPath,['-e',`
+      const assert=require('node:assert/strict');
+      const lib=${JSON.stringify(path.join(build,'lib')+'/')};
+      const q=require(lib+'queries');
+      const mesh=require(lib+'mesh');
+      mesh.getRemoteJob=()=>{throw Error('unexpected poll')};
+      const j=q.getJob(${JSON.stringify(j.id)});
+      assert.equal(j.stage,require(lib+'types').COLLECTION_HELD);
+      assert.equal(j.mesh_acked,0);
+      require(lib+'meshCollection').collectTerminalMeshJobs().catch(e=>{console.error(e);process.exitCode=1});
+    `],{encoding:'utf8',timeout:10000});
+    assert.equal(check.status,0,check.stderr);
+    for(let i=0;i<3;i++) {
+      const s=await status();
+      assert.equal(s.held,1);
+      assert.equal(s.ready,false);
+    }
+    assert.equal((await retry.POST(request,ctx(j.id))).status,503);
+    setReleaseDrain('recheck',false);
+    await trellis.completeRemoteJob(j,remote(j));
+    assert.deepEqual([downloads,polls,acks,submits],[1,0,0,0]);
+    const other = new Request(request);
+    other.headers.set('X-Laminarauth-Identity','other@example.invalid');
+    assert.equal((await retry.POST(other,ctx(j.id))).status,404);
+    mesh.fetchJobStl=async()=>{downloads++;throw Error('503')};
+    assert.equal((await retry.POST(request,ctx(j.id))).status,409);
+    assert.equal((await status()).held,1);
+    assert.deepEqual([downloads,polls,acks,submits],[2,1,0,0]);
+    mesh.fetchJobStl=async()=>{downloads++;return triangle()};
+    mesh.fetchOriginalMesh=async()=>{throw new InvalidFrame('oversize')};
+    assert.equal((await retry.POST(request,ctx(j.id))).status,200);
+    assert.deepEqual(file(j.id),toPrintFrame(triangle()));
+    assert.equal(q.getGeneration(j.id).original_sha256,null);
+    assert.match(JSON.stringify(q.getMessages(p.id)),/too large to keep/);
+    setReleaseDrain('recheck',true);
+    const clear=await status();
+    assert.equal(clear.held,0);
+    assert.equal(clear.ready,true);
+    assert.deepEqual([downloads,polls,acks,submits],[3,2,1,0]);
+  } finally {
+    setReleaseDrain('recheck',false);
+    Object.assign(mesh,previous);
+    delete process.env.RELEASE_CONTROL_TOKEN;
+  }
+});
+
+test('overlapping collectors publish one matching set of files',async()=>{
+  const {j}=await start();
+  const first = Promise.withResolvers(), release = Promise.withResolvers();
+  let acks=0;
+  mesh.acknowledgeRemoteJob=async()=>{acks++};
+  renderer.renderStlThumbnail=async id=>{
+    fs.writeFileSync(storage.thumbnailPath(id),'first');
+    first.resolve();
+    await release.promise;
+    return true;
+  };
+  const slow=trellis.completeRemoteJob(j,remote(j));
+  await first.promise;
+  const second=Buffer.from('second GLB');
+  mesh.fetchJobStl=async()=>triangle(53);
+  mesh.fetchOriginalMesh=async()=>second;
+  renderer.renderStlThumbnail=async id=>{
+    fs.writeFileSync(storage.thumbnailPath(id),'second');
+    return true;
+  };
+  try { await trellis.completeRemoteJob(j,remote(j)); }
+  finally { release.resolve(); }
+  await slow;
+  assert.equal(acks,1);
+  assert.deepEqual(file(j.id),toPrintFrame(triangle(53)));
+  assert.deepEqual(fs.readFileSync(storage.originalPath(j.id)),second);
+  assert.equal(q.getGeneration(j.id).original_sha256,rawDigest(second));
+  assert.equal(fs.readFileSync(storage.thumbnailPath(j.id),'utf8'),'second');
+  for(const dir of [storage.RAW_DIR,storage.STL_DIR,storage.THUMB_DIR])
+    assert.equal(fs.readdirSync(dir).some(f=>f.startsWith('collect-')),false);
 });

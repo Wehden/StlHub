@@ -22,7 +22,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     try {
       if (job.stage === COLLECTION_HELD) {
         const remote = await getRemoteJob(job.remote_job_id);
-        if (remote.status === "done") await completeRemoteJob(job, remote);
+        if (remote.status === "done") await completeRemoteJob(job, remote, true);
         const saved = getOwnedJob(id, identity);
         return saved?.status === "done" ? privateJson({ job: saved }) : privateJson({
           error: "Couldn’t verify the STL. The saved result is still held for inspection.",
@@ -51,6 +51,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       headers.delete("content-type");
       return enqueueBuildRequest(new Request(request.url, { method: "POST", headers, body: form }), job.project_id, "image", `retry:${id}`);
     } catch {
+      if (job.stage === COLLECTION_HELD)
+        return privateJson({ error: "Download unavailable. Try again later. No new build started." }, { status: 409 });
       return privateJson({ error: "Cannot verify a safe retry or read the saved reference. No reconstruction was submitted." }, { status: 409 });
     }
   });

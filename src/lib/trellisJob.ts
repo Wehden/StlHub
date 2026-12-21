@@ -2,6 +2,7 @@ import { collectTerminalMeshJobs, COLLECTION_HELD, NOT_ADMITTED_STAGE } from "./
 import { trackAcceptedWork } from "./releaseControl";
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { InvalidFrame, printFrame, rawDigest, toPrintFrame } from "./trellisFrame";
 import { originalPath, RAW_DIR, REFERENCE_DIR, referencePath, stlPath, thumbnailPath } from "./storage";
 import { renderStlThumbnail } from "./openscad";
@@ -290,11 +291,12 @@ async function advance(job: JobRow): Promise<void> {
 }
 
 /** Also used when a locally timed-out job subsequently completes remotely. */
-export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): Promise<void> {
+export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus, retryDownload = false): Promise<void> {
   if (remote.status !== "done" || !job.remote_job_id) return;
   const currentJob = () => {
     const row = getJob(job.id);
-    return row && row.status !== "done" && !row.generation_id && row.created_at === job.created_at &&
+    return row && (retryDownload ? row.stage === COLLECTION_HELD : row.stage !== COLLECTION_HELD) &&
+      row.status !== "done" && !row.generation_id && row.created_at === job.created_at &&
       row.project_id === job.project_id &&
       row.remote_job_id === job.remote_job_id ? row : null;
   };
@@ -303,7 +305,7 @@ export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): P
   const frame = persisted.requested_frame;
   if (frame !== null && (frame !== printFrame || job.remote_job_id !== job.id || remote.job_id !== job.remote_job_id))
     throw new Error("Cannot verify the reconstruction identity or coordinate system.");
-  updateJob(job.id, { stage: "downloading mesh", progress: 0.9 });
+  if (!retryDownload) updateJob(job.id, { stage: "downloading mesh", progress: 0.9 });
 
   const generationId = job.id;
   let stl: Buffer;
@@ -331,13 +333,6 @@ export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): P
     skippedOriginal = true;
   }
   if (!currentJob()) return;
-  fs.writeFileSync(stlPath(generationId), stl);
-  if (original) {
-    fs.mkdirSync(RAW_DIR, { recursive: true });
-    fs.writeFileSync(originalPath(generationId), original);
-  }
-
-  const thumbnailOk = await renderStlThumbnail(generationId);
   const digest = frame && original ? rawDigest(original) : null;
   const report = remote.report;
 
@@ -346,38 +341,50 @@ export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): P
   // cannot: both routes end in a mesh.
   const method =
     job.reference_source === "generated" ? "generated-image" : "uploaded-image";
-  const committed = db.transaction(() => {
-    if (!currentJob()) return false;
-    addGeneration(job.project_id, "", true, thumbnailOk, null, generationId, "trellis", method);
-
-    if (frame) {
-      // Older readers know only raw_available. Leave it false so that a
-      // downgrade cannot offer a sideways GLB edit on a converted version.
-      db.prepare("UPDATE generations SET stl_frame = ?, original_sha256 = ? WHERE id = ?")
-        .run(frame, digest, generationId);
-    } else {
-      setMeshMetadata(generationId, { raw: Boolean(original) });
+  // The watcher, release status and an explicit download may overlap. Give
+  // each renderer its own files. Only the transaction that creates the row
+  // can publish those files, even across different Next server processes.
+  const stage = `collect-${generationId}-${randomUUID()}`;
+  try {
+    fs.writeFileSync(stlPath(stage), stl);
+    if (original) {
+      fs.mkdirSync(RAW_DIR, { recursive: true });
+      fs.writeFileSync(originalPath(stage), original);
     }
-    updateJob(job.id, {
-      status: "done",
-      error: null,
-      poll_failing_since: null,
-      stage: "done",
-      progress: 1,
-      generation_id: generationId,
-      report_json: report ? JSON.stringify(report) : null,
-    });
+    const thumbnailOk = await renderStlThumbnail(stage) && fs.existsSync(thumbnailPath(stage));
+    const committed = db.transaction(() => {
+      if (!currentJob()) return false;
+      addGeneration(job.project_id, "", true, thumbnailOk, null, generationId, "trellis", method);
 
-    const note = skippedOriginal ? " The original surface was too large to keep. Edit the saved STL instead." : "";
-    addMessage(job.project_id, "assistant", describeOutcome(report) + note);
-    return true;
-  }).immediate();
-  if (!committed) {
-    if (!getJob(job.id)) {
-      for (const file of [stlPath(generationId), originalPath(generationId), thumbnailPath(generationId)])
-        fs.rmSync(file, { force: true });
-    }
-    return;
+      fs.renameSync(stlPath(stage), stlPath(generationId));
+      if (thumbnailOk) fs.renameSync(thumbnailPath(stage), thumbnailPath(generationId));
+      if (original) fs.renameSync(originalPath(stage), originalPath(generationId));
+      if (frame) {
+        // Older readers know only raw_available. Leave it false so that a
+        // downgrade cannot offer a sideways GLB edit on a converted version.
+        db.prepare("UPDATE generations SET stl_frame = ?, original_sha256 = ? WHERE id = ?")
+          .run(frame, digest, generationId);
+      } else {
+        setMeshMetadata(generationId, { raw: Boolean(original) });
+      }
+      updateJob(job.id, {
+        status: "done",
+        error: null,
+        poll_failing_since: null,
+        stage: "done",
+        progress: 1,
+        generation_id: generationId,
+        report_json: report ? JSON.stringify(report) : null,
+      });
+
+      const note = skippedOriginal ? " The original surface was too large to keep. Edit the saved STL instead." : "";
+      addMessage(job.project_id, "assistant", describeOutcome(report) + note);
+      return true;
+    }).immediate();
+    if (!committed) return;
+  } finally {
+    for (const file of [stlPath(stage), originalPath(stage), thumbnailPath(stage)])
+      fs.rmSync(file, { force: true });
   }
   await acknowledgeRemoteJob(job.remote_job_id);
   db.prepare("UPDATE jobs SET mesh_acked = 1 WHERE id = ?").run(job.id);
