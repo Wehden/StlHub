@@ -345,3 +345,31 @@ the app outbox is empty. Never replace the app with a writer that ignores
 withdrawals or permits new unprotected deletions. Use a compatible forward fix
 if no such previous images exist. Preserve the [frame recovery requirements](trellis-frame.md)
 and the recorded export protocol for all outstanding work.
+
+### Restoring the source of an edit
+
+The installed `stlhub-backup-script` ConfigMap supplies both scheduled and
+pre-release backups. CD does **not** install script changes. Compare the
+installed script with the `backup.sh` block in `k8s/backup.yaml`. Apply the
+reviewed ConfigMap alone through the operator path. Preserve the live volume,
+placement, registry and retention settings. Before relying on the change,
+check that the CronJob and app mount the same data claim, that the staging and
+archive volumes have space for the originals and retention, and that a new
+archive passes an isolated restore. An old archive without `originals/` cannot
+recreate those GLBs. Preserve the live data volume.
+
+1. Verify the archive checksum. Extract into an empty, isolated directory
+   without starting the app or its worker. Run SQLite integrity and foreign
+   key checks. Review `reconcile.json` for missing or unstable files. A failed
+   job before registration can lack an image. Review these entries individually.
+2. Compare the snapshot rows to saved STLs, thumbnails and job images. Image
+   choices live inside SQLite. Check the original GLB for each legacy
+   `raw_available` row and each non-null `original_sha256`. Rehash the latter
+   against SQLite. Legacy originals have no stored hash for comparison.
+   A frame without a digest can be intentional. The script fails before
+   rotation for missing required sources, empty or unstable copies, or a
+   mismatched GLB digest. A stable copy alone cannot validate image content.
+3. With network access to production disabled, verify an original-based edit
+   and an STL-based edit on restored copies. Never start a restored worker or
+   replay outstanding requests without reconciling the live provider and
+   worker state. This archive excludes `/work`, including withdrawal markers.

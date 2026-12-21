@@ -77,7 +77,10 @@ data:
     # which no ordering can save; the archive records them rather than restoring
     # a version whose STL does not exist. Files whose project was deleted during
     # the copy stay in the archive unreferenced, which costs space and nothing else.
-    for directory in scad stl thumbnails references; do
+    # Originals and job images are published before their transaction commits.
+    # Only copy those named by the snapshot. Neither uncommitted GLBs nor
+    # uploaded drafts belong in the archive.
+    for directory in scad stl thumbnails; do
       if [ -d "/data/${directory}" ]; then
         cp -a "/data/${directory}" "${stage}/"
       fi
@@ -100,42 +103,41 @@ data:
     // past it lands in the stage truncated, and the snapshot taken afterwards
     // references the finished artifact. tar and sha256sum would then both pass
     // on an archive holding a corrupt STL. So every referenced artifact is
-    // recopied here rather than trusted — roughly 38MB today, against a 20GiB
-    // volume, which is a cheap price for not silently archiving a broken STL.
+    // recopied here rather than trusted.
     const fs = require("fs");
     const path = require("path");
-    const Database = require("better-sqlite3");
-
+    const {createHash} = require("crypto");
     const stage = process.env.BACKUP_STAGE;
+    const Database = require("better-sqlite3");
     const db = new Database(path.join(stage, "app.db"), {readonly: true, fileMustExist: true});
 
+    // The release backup runs before migrations. Both legacy and print-frame
+    // versions can own a GLB. Frame metadata alone doesn't imply a saved GLB.
+    const columns = new Set(db.pragma("table_info(generations)").map(c => c.name));
+    const raw = columns.has("raw_available") ? "raw_available" : "0";
+    const digest = columns.has("original_sha256") ? "original_sha256" : "NULL";
     const wanted = [];
-    for (const row of db.prepare("SELECT id, has_stl, has_thumbnail FROM generations").all()) {
-      // scad_code is a column, not a file, so a missing .scad restores fine.
+    for (const row of db.prepare(
+      `SELECT id, has_stl, has_thumbnail, ${raw} AS archived, ${digest} AS digest FROM generations`
+    ).iterate()) {
       if (row.has_stl) wanted.push(["stl", row.id + ".stl"]);
       if (row.has_thumbnail) wanted.push(["thumbnails", row.id + ".png"]);
+      if (row.archived || row.digest !== null) wanted.push(["originals", row.id + ".glb", row.digest]);
     }
-    for (const row of db.prepare("SELECT id FROM jobs").all()) {
-      wanted.push(["references", row.id + ".png"]);
+    const jobs = new Set(db.pragma("table_info(jobs)").map(c => c.name));
+    if (jobs.size) {
+      // A failed write can leave an error row before dispatch. All other
+      // references must be present, including jobs eligible for retry.
+      const optional = ["status", "remote_job_id", "generation_id"].every(c => jobs.has(c))
+        ? "status = 'error' AND remote_job_id IS NULL AND generation_id IS NULL" : "0";
+      for (const row of db.prepare(`SELECT id, ${optional} AS optional FROM jobs`).iterate()) {
+        wanted.push(["references", row.id + ".png", null, row.optional]);
+      }
     }
     db.close();
 
-    /**
-     * Copy, then check the source did not change across the copy, and retry if
-     * it did.
-     *
-     * What actually makes a referenced artifact safe to copy is ordering:
-     * renderScad and advance() finish writing before the row that references
-     * them is inserted, so by snapshot time the file is complete. The one
-     * exception is a job's reference image, which startTrellisJob writes AFTER
-     * creating the row.
-     *
-     * This is the backstop for that exception, and it is best-effort, not a
-     * proof: a writer that pauses between appends can still be caught mid-file
-     * by a copy that sees identical stats either side (measured — a writer
-     * yielding 1ms between 200KB appends slipped through). It catches a source
-     * under continuous write, which is the shape of the case it guards.
-     */
+    // Legacy writers can expose a reference before the final byte lands.
+    // Stat comparisons detect continuous writes, not a paused append.
     function copyStable(live, staged) {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const before = fs.statSync(live);
@@ -157,11 +159,31 @@ data:
     let recovered = 0;
     const missing = [];
     const unstable = [];
-    for (const [directory, name] of wanted) {
+    let originals = 0;
+    for (const [directory, name, expected, optional] of wanted) {
+      if (name !== path.basename(name)) throw new Error("Invalid backup filename");
       const staged = path.join(stage, directory, name);
       const live = path.join("/data", directory, name);
       const hadStaged = fs.existsSync(staged);
 
+      if (directory === "originals" || directory === "references") {
+        const label = directory + "/" + name;
+        // No first-pass copy to fall back to. Never publish or rotate away
+        // the previous archive if an expected source can't be verified.
+        if (!fs.existsSync(live) || !fs.lstatSync(live).isFile() ||
+            !copyStable(live, staged) || !fs.statSync(staged).size) {
+          if (!optional) throw new Error("Missing, empty or unstable source " + label);
+          fs.rmSync(staged, {force:true});
+          missing.push(label);
+          continue;
+        }
+        if (expected !== null && createHash("sha256").update(fs.readFileSync(staged)).digest("hex") !== expected) {
+          throw new Error("Original digest mismatch " + label);
+        }
+        if (directory === "originals") originals += 1;
+        else recovered += 1;
+        continue;
+      }
       if (!fs.existsSync(live)) {
         // Deleted since the copy. The staged copy, if any, is all there is.
         if (!hadStaged) missing.push(directory + "/" + name);
@@ -178,10 +200,11 @@ data:
 
     fs.writeFileSync(
       path.join(stage, "reconcile.json"),
-      JSON.stringify({checked: wanted.length, refreshed, recovered, missing, unstable}, null, 2) + "\n"
+      JSON.stringify({checked: wanted.length, originals, refreshed, recovered, missing, unstable}, null, 2) + "\n"
     );
     console.log(
       "reconcile: checked=" + wanted.length +
+      " originals=" + originals +
       " refreshed=" + refreshed +
       " recovered=" + recovered +
       " missing=" + missing.length +
