@@ -14,12 +14,13 @@ type Props = {
   onSelect: (id: string) => void;
   brief?: string | null;
   activeJob?: Job;
+  refreshing?: boolean;
   task?: BuildTask;
   submittingId?: string | null;
   onGenerate: (brief: string) => void;
 };
 
-export default function ReferenceChoices({ projectId, sets, brief, activeJob, task, submittingId, busy, canGenerate = true, onSelect, onGenerate }: Props) {
+export default function ReferenceChoices({ refreshing, projectId, sets, brief, activeJob, task, submittingId, busy, canGenerate = true, onSelect, onGenerate }: Props) {
   const [view, setView] = useState<{ latest: string; id: string } | null>(null);
   const [inspecting, setInspecting] = useState<{ setId: string; id: string } | null>(null);
   const [zoomError, setZoomError] = useState<string | null>(null);
@@ -146,8 +147,8 @@ export default function ReferenceChoices({ projectId, sets, brief, activeJob, ta
       {waiting}
       {selected && (pendingSet || activeSet) && (
         <p role="status" className="mb-2 text-sm font-medium text-accent">
-          Image {position} · {activeSet ? (activeJob?.status === "queued" ? "Queued" : "Building in 3D") : task?.status === "queued" ? "Selection queued" : "Submitting selection"}
-          {!activeSet && task && <RequestTiming createdAt={task.created_at} />}
+          Image {position} · {refreshing ? "Selected" : activeSet ? (activeJob?.status === "queued" ? "Queued" : "Building in 3D") : task?.status === "queued" ? "Selection queued" : "Submitting selection"}
+          {!refreshing && !activeSet && task && <RequestTiming createdAt={task.created_at} />}
         </p>
       )}
       {selected ? (
@@ -168,7 +169,7 @@ export default function ReferenceChoices({ projectId, sets, brief, activeJob, ta
           : <p role="alert" className="text-sm text-amber-300">No images were generated. Review the errors before trying again.</p>}
         {grid}
       </>}
-      {activeSet && activeJob && <div className="mt-2 text-sm">
+      {!refreshing && activeSet && activeJob && <div className="mt-2 text-sm">
         {activeJob.stage && activeJob.stage.toLowerCase() !== activeJob.status && <p>{activeJob.stage}</p>}
         {activeJob.status === "running" && <progress aria-label="Build progress" className="block h-1 w-full accent-accent"
           max={1} value={activeJob.progress || undefined} />}

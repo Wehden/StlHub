@@ -4,6 +4,7 @@ import ReferenceChoices from "@/components/ReferenceChoices";
 import type { ReferenceSet } from "@/lib/referenceChoices";
 import { JobTiming, RequestTiming } from "@/components/JobTiming";
 
+import { active, confirmsBuild, mergeProgress, projectSnapshot, taskResult, unconfirmedChoice, type ExpectedBuild, type ProjectSnapshot } from "@/lib/buildProgress";
 import type { BuildTask } from "@/lib/buildTasks";
 import { readApiResponse, requestFailure } from "@/lib/clientResponse";
 
@@ -56,7 +57,7 @@ const SEVERITY_COLOR: Record<string, string> = {
   low: "text-neutral-400",
 };
 
-type ProjectSnapshot = Record<string, unknown> & { sequence: number };
+type Refresh = { expected: ExpectedBuild; failures: number; checking: boolean; missing?: boolean };
 
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>();
@@ -81,7 +82,10 @@ function ProjectWorkspace({ id }: { id: string }) {
   const [receiptMessage, setReceiptMessage] = useState("");
   const [tasks, setTasks] = useState<BuildTask[]>([]);
   const completedTasks = useRef(new Set<string>());
-  const [refreshingSelection, setRefreshingSelection] = useState(false);
+  const [refresh, setRefresh] = useState<Refresh | null>(null);
+  const required = useRef<ExpectedBuild | null>(null);
+  const projectRead = useRef<AbortController | null>(null);
+  const appliedJobs = useRef(0);
   const [sending, setSending] = useState(false);
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [dismissedDraft, setDismissedDraft] = useState<string | null>(null);
@@ -93,7 +97,7 @@ function ProjectWorkspace({ id }: { id: string }) {
   const [showCode, setShowCode] = useState(false);
   const [viewEpoch, setViewEpoch] = useState(0);
   const [notFound, setNotFound] = useState(false);
-  const [access, setAccess] = useState<"ready" | "checking" | "retry">("ready");
+  const [access, setAccess] = useState<"ready" | "checking" | "retry">("checking");
   const verifiedOwner = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Hold the upload until the user explicitly submits reconstruction.
@@ -124,26 +128,39 @@ function ProjectWorkspace({ id }: { id: string }) {
   // touches no state, and setState happens only in its .then callback —
   // react-hooks/set-state-in-effect rejects a setState-calling function invoked
   // directly from an effect body.
-  const fetchProject = useCallback(async (): Promise<ProjectSnapshot | null | undefined> => {
+  const fetchProject = useCallback(async (optional = false): Promise<ProjectSnapshot | null | undefined> => {
+    if (optional && (projectRead.current || required.current)) return undefined;
     const version = accessVersion.current;
     const sequence = ++readSequence.current;
     latestProjectRead.current = sequence;
+    projectRead.current?.abort();
+    const controller = new AbortController();
+    projectRead.current = controller;
     const stale = () => version !== accessVersion.current || sequence !== latestProjectRead.current;
     try {
-      const res = await fetch(`/api/projects/${id}`, { cache: "no-store", redirect: "error" });
-      if (stale()) return undefined;
+      const res = await fetch(`/api/projects/${id}`, {
+        cache: "no-store", redirect: "error", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+      });
+      if (version !== accessVersion.current) return undefined;
       if ([401, 403, 404].includes(res.status)) return null;
-      if (!res.ok) throw new Error(`Could not refresh this model (HTTP ${res.status}).`);
-      const data = await res.json() as Record<string, unknown>;
-      return stale() ? undefined : { ...data, sequence };
-    } catch (error) {
       if (stale()) return undefined;
+      if (!res.ok) throw new Error("Couldn’t refresh this model.");
+      const data = projectSnapshot(await res.json(), id, sequence);
+      if (stale()) return undefined;
+      if (verifiedOwner.current && verifiedOwner.current !== data.project.owner_identity) return data;
+      if (required.current && !confirmsBuild(data, required.current)) throw new Error("Waiting for the build.");
+      return data;
+    } catch (error) {
+      if (stale() || controller.signal.aborted) return undefined;
       throw error;
+    } finally {
+      if (controller === projectRead.current) projectRead.current = null;
     }
   }, [id]);
 
   const apply = useCallback((data: ProjectSnapshot | null | undefined, checking = false) => {
     function forgetOwner() {
+      completedTasks.current.clear();
       verifiedOwner.current = null;
       setMeshPreview(null);
       setPinnedGenerationId(null);
@@ -153,8 +170,14 @@ function ProjectWorkspace({ id }: { id: string }) {
       setPendingImage(null);
       setError(null);
     }
-    if (data === undefined) return;
+    if (data === undefined || (data && data.sequence !== latestProjectRead.current)) return;
+    required.current = null;
+    setRefresh(null);
     if (data === null) {
+      projectRead.current?.abort();
+      latestProjectRead.current = ++readSequence.current;
+      setSending(false);
+      setChecking(false);
       setViewEpoch(++accessVersion.current);
       setProject(null);
       setMessages([]);
@@ -185,6 +208,12 @@ function ProjectWorkspace({ id }: { id: string }) {
       setViewEpoch(++accessVersion.current);
       forgetOwner();
       appliedProgress.current = 0;
+      appliedJobs.current = 0;
+      setSending(false);
+      setChecking(false);
+      setSubmittingId(null);
+      setResend(null);
+      setReceiptMessage("");
     }
     if (!snapshot.owner_identity) setMeshPreview(null);
     verifiedOwner.current = snapshot.owner_identity ?? null;
@@ -194,7 +223,12 @@ function ProjectWorkspace({ id }: { id: string }) {
       ? { ...snapshot, brief: previous.brief } : snapshot);
     setMessages(data.messages as Message[]);
     setGenerations(data.generations as Generation[]);
-    setJobs((data.jobs as Job[]) ?? []);
+    if (data.sequence > appliedJobs.current) {
+      appliedJobs.current = data.sequence;
+      setJobs(data.jobs);
+    } else {
+      setJobs(previous => mergeProgress(data.jobs, previous));
+    }
     if (data.sequence > appliedProgress.current) {
       appliedProgress.current = data.sequence;
       setTasks((data.tasks as BuildTask[]) ?? []);
@@ -204,9 +238,36 @@ function ProjectWorkspace({ id }: { id: string }) {
     setMethods((data.methods as MethodInfo[]) ?? []);
   }, [dismissalKey, id]);
 
-  const load = useCallback(async () => {
-    try { apply(await fetchProject()); } catch (error) { setError(requestFailure(error)); }
+  // A status read never authorizes another purchase or reconstruction. Carry
+  // its obligation across effect cleanup, background reads and slow responses.
+  const load = useCallback(async (expectation?: ExpectedBuild) => {
+    if (expectation && !required.current) required.current = expectation;
+    const expected = required.current;
+    if (expected) setRefresh(previous => ({ expected, failures: previous?.failures ?? 0, checking: true }));
+    const version = accessVersion.current;
+    try {
+      const data = await fetchProject();
+      if (version !== accessVersion.current) return;
+      if (data && expected && verifiedOwner.current === (data.project.owner_identity ?? null) && unconfirmedChoice(data, expected)) {
+        setRefresh(previous => ({ expected, failures: (previous?.failures ?? 0) + 1, checking: false, missing: true }));
+        return;
+      }
+      apply(data);
+    } catch (error) {
+      if (version !== accessVersion.current) return;
+      if (expected) {
+        setRefresh(previous => ({ expected, failures: (previous?.failures ?? 0) + 1, checking: false }));
+      } else setError(requestFailure(error));
+    }
   }, [fetchProject, apply]);
+
+  useEffect(() => {
+    if (!refresh || refresh.checking || refresh.failures > 3) return;
+    const timer = setTimeout(() => {
+      if (required.current === refresh.expected && !projectRead.current) void load();
+    }, 1000 * 2 ** refresh.failures);
+    return () => clearTimeout(timer);
+  }, [refresh, load]);
 
   useEffect(() => {
     let cancelled = false;
@@ -214,11 +275,12 @@ function ProjectWorkspace({ id }: { id: string }) {
       .then((data) => {
         if (!cancelled) apply(data);
       })
-      .catch((error) => {
-        if (!cancelled) setError(requestFailure(error));
+      .catch(() => {
+        if (!cancelled) setAccess("retry");
       });
     return () => {
       cancelled = true;
+      projectRead.current?.abort();
     };
   }, [fetchProject, apply]);
 
@@ -257,16 +319,16 @@ function ProjectWorkspace({ id }: { id: string }) {
     !generations.some(generation => generation.created_at > lastTask.created_at);
   const activeTask = tasks.find(t => t.status === "queued" || t.status === "running");
   const working = Boolean(activeTask);
-  const busy = sending || working || refreshingSelection;
+  const busy = sending || working || !!refresh;
   useEffect(() => {
-    if (!working) return;
+    if (!working || refresh) return;
     let cancelled = false;
     const controller = new AbortController();
     let polling = false;
     const epoch = accessVersion.current;
     const timer = setInterval(async () => {
       if (epoch !== accessVersion.current) return;
-      if (polling) return;
+      if (polling || required.current) return;
       polling = true;
       const sequence = ++readSequence.current;
       const version = accessVersion.current;
@@ -274,59 +336,44 @@ function ProjectWorkspace({ id }: { id: string }) {
         const response = await fetch(`/api/projects/${id}/tasks`, {
           cache: "no-store", redirect: "error", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
         });
-        if (cancelled || version !== accessVersion.current || sequence < appliedProgress.current) return;
+        if (cancelled || version !== accessVersion.current) return;
         if ([401, 403, 404].includes(response.status)) { apply(null); return; }
+        if (sequence < appliedProgress.current || required.current) return;
         const data = await readApiResponse(response);
         if (cancelled || version !== accessVersion.current || sequence < appliedProgress.current) return;
-        if (!Array.isArray(data.tasks)) throw new Error(data.error ?? "Could not refresh build status.");
+        if (required.current) return;
+        if (!Array.isArray(data.tasks)) throw new Error("No build status.");
+        // Keep the observed task (and selected image) until its replacement
+        // snapshot includes any job created by the worker.
+        for (const task of tasks.filter(active)) {
+          const next = data.tasks.find((t: BuildTask) => t.id === task.id);
+          if (!next || !active(next)) {
+            void load(next ? taskResult(next) : {});
+            return;
+          }
+        }
         appliedProgress.current = sequence;
         if (typeof data.brief === "string" || data.brief === null) {
           setProject(previous => previous && { ...previous, brief: data.brief });
         }
         if (Array.isArray(data.referenceSets)) setReferenceSets(data.referenceSets);
         setTasks(data.tasks);
-        for (const task of data.tasks as BuildTask[]) {
-          if (version !== accessVersion.current) return;
-          if (!["done", "error"].includes(task.status) || completedTasks.current.has(task.id)) continue;
-          completedTasks.current.add(task.id);
-          // Only deliver results from work observed as active on this page.
-          if (!tasks.some(t => t.id === task.id && ["queued", "running"].includes(t.status))) continue;
-          if (task.error) setError(task.error);
-          if (task.result && task.status === "done") {
-            const result = JSON.parse(task.result);
-            if (result.preview) setMeshPreview(result.preview);
-            if (result.generation) setPinnedGenerationId(null);
-            if (result.reviewPending && result.generation)
-              setReviewWatch({ id: result.generation.id, until: Date.now() + 7 * 60 * 1000 });
-          }
-          const selection = tasks.find(t => t.id === task.id)?.candidateId;
-          if (selection) {
-            setRefreshingSelection(true);
-            setSubmittingId(selection);
-          }
-          try {
-            await load();
-          } finally {
-            if (selection) {
-              setRefreshingSelection(false);
-              setSubmittingId(null);
-            }
-          }
-        }
-      } catch (error) {
-        if (!cancelled && version === accessVersion.current) setError(requestFailure(error));
+      } catch {
+        if (!cancelled && version === accessVersion.current && !required.current && sequence >= appliedProgress.current)
+          void load({});
       } finally {
         polling = false;
       }
     }, 2000);
     return () => { cancelled = true; controller.abort(); clearInterval(timer); };
-  }, [working, tasks, id, apply, load]);
+  }, [working, tasks, id, apply, load, refresh]);
 
   useEffect(() => {
     const task = tasks[0];
     if (!task || task.status !== "done" || !task.result || completedTasks.current.has(task.id)) return;
     completedTasks.current.add(task.id);
-    const result = JSON.parse(task.result);
+    const result = parseJson<{preview?: MeshPreview; generation?: Generation; reviewPending?: boolean}>(task.result);
+    if (!result) return;
     const version = accessVersion.current;
     Promise.resolve().then(() => {
       if (version !== accessVersion.current) return;
@@ -343,35 +390,54 @@ function ProjectWorkspace({ id }: { id: string }) {
     });
   }, [tasks, generations]);
 
-  // TRELLIS reconstructions take minutes on a single shared Jetson, so the page
-  // polls rather than holding a request open.
+  // Keep a stable cadence across progress updates. The job route also
+  // reattaches the watcher after an app restart.
+  const attempts = JSON.stringify(activeJobs.map(({ id, created_at }) => ({ id, created_at })));
   useEffect(() => {
-    if (activeJobs.length === 0) return;
+    const pending: Pick<Job, "id" | "created_at">[] = JSON.parse(attempts);
+    if (!pending.length || refresh || access !== "ready") return;
+    const controller = new AbortController();
     const epoch = accessVersion.current;
+    const stopped = () => controller.signal.aborted || epoch !== accessVersion.current;
+    let polling = false;
     const timer = setInterval(async () => {
-      if (epoch !== accessVersion.current) return;
-      const version = accessVersion.current;
-      let anyFinished = false;
-      for (const job of activeJobs) {
-        const res = await fetch(`/api/jobs/${job.id}`, { cache: "no-store", redirect: "error" }).catch(() => null);
-        if (version !== accessVersion.current) return;
-        if (!res?.ok) { if (res && [401, 403, 404].includes(res.status)) apply(null); return; }
-        const data = await readApiResponse(res).catch(() => null);
-        if (!data || version !== accessVersion.current) return;
-        setJobs((prev) => prev.map((j) => (j.id === data.job.id ? data.job : j)));
-        if (data.job.status === "done" || data.job.status === "error") anyFinished = true;
-      }
-      if (anyFinished) void load();
+      if (stopped() || polling || required.current) return;
+      polling = true;
+      const sequence = ++readSequence.current;
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+      try {
+        const updates = new Map<string, Job>();
+        for (const attempt of pending) {
+          const response = await fetch(`/api/jobs/${attempt.id}`, { cache: "no-store", redirect: "error", signal });
+          if (stopped()) return;
+          if ([401, 403, 404].includes(response.status)) { apply(null); return; }
+          const { job } = await readApiResponse(response) as { job: Job };
+          if (stopped() || required.current || sequence < appliedJobs.current) return;
+          if (job.id !== attempt.id || job.project_id !== id || job.created_at !== attempt.created_at)
+            throw new Error("Build changed.");
+          if (!active(job)) {
+            void load({ jobId: job.id, terminalAttempt: job.created_at, generationId: job.generation_id });
+            return;
+          }
+          updates.set(job.id, job);
+        }
+        appliedJobs.current = sequence;
+        setJobs(previous => previous.map(job => updates.get(job.id) ?? job));
+      } catch {
+        // A bad sibling must not prevent discovery of a finished build.
+        if (!stopped() && !required.current && sequence >= appliedJobs.current) void load({});
+      } finally { polling = false; }
     }, 4000);
-    return () => clearInterval(timer);
-  }, [activeJobs, load, apply]);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [attempts, refresh, access, viewEpoch, id, load, apply]);
 
   useEffect(() => {
     if (!reviewWatch || access !== "ready") return;
     const epoch = accessVersion.current;
     const timer = setInterval(async () => {
       if (epoch !== accessVersion.current) return;
-      const data = await fetchProject().catch(() => undefined);
+      if (Date.now() > reviewWatch.until) { setReviewWatch(null); return; }
+      const data = await fetchProject(true).catch(() => undefined);
       if (data === undefined) return;
       if (data === null) { apply(null); setReviewWatch(null); return; }
       apply(data);
@@ -389,7 +455,7 @@ function ProjectWorkspace({ id }: { id: string }) {
     const epoch = accessVersion.current;
     const timer = setInterval(() => {
       if (epoch !== accessVersion.current) return;
-      void fetchProject().then(data => {
+      void fetchProject(true).then(data => {
         if (data === undefined) return;
         if (data === null) { apply(null); return; }
         apply(data);
@@ -487,6 +553,7 @@ function ProjectWorkspace({ id }: { id: string }) {
       if (res.ok) {
         const outcome = await deletionReceipt(res);
         if (version !== accessVersion.current) return;
+        apply(null);
         if (outcome === "pending") {
           setCleanupFor(id);
           setNotFound(true);
@@ -522,7 +589,7 @@ function ProjectWorkspace({ id }: { id: string }) {
     } catch (error) {
       if (version === accessVersion.current) setError(error instanceof Error ? error.message : "Could not save model selection.");
     } finally {
-      setSending(false);
+      if (version === accessVersion.current) setSending(false);
     }
   }
 
@@ -583,7 +650,7 @@ function ProjectWorkspace({ id }: { id: string }) {
     } catch (error) {
       if (version === accessVersion.current) setError(requestFailure(error));
     } finally {
-      setSending(false);
+      if (version === accessVersion.current) setSending(false);
     }
   }
 
@@ -596,9 +663,12 @@ function ProjectWorkspace({ id }: { id: string }) {
     setResend(null);
     setReceiptMessage("");
     try {
-      const result = await readApiResponse(await fetch(`/api/projects/${id}/tasks?requestId=${intent.id}`, {
+      const response = await fetch(`/api/projects/${id}/tasks?requestId=${intent.id}`, {
         cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15_000),
-      }));
+      });
+      if (version !== accessVersion.current) return;
+      if ([401, 403, 404].includes(response.status)) { apply(null); return; }
+      const result = await readApiResponse(response);
       if (!current()) return;
       if (!Array.isArray(result.tasks) || !Array.isArray(result.referenceSets)) throw new Error();
       if (isImageReceipt(result.receipt, id)) {
@@ -607,6 +677,7 @@ function ProjectWorkspace({ id }: { id: string }) {
         appliedProgress.current = sequence;
         setTasks(result.tasks);
         setReferenceSets(result.referenceSets);
+        setProject(previous => previous && { ...previous, brief: result.brief });
         if (result.receipt.status === "error") setError(result.receipt.error || "The image request failed.");
         await load();
         return;
@@ -642,7 +713,7 @@ function ProjectWorkspace({ id }: { id: string }) {
     } catch {
       if (current()) setReceiptMessage("Status unavailable. Try checking again in a moment.");
     } finally {
-      setChecking(false);
+      if (version === accessVersion.current) setChecking(false);
     }
   }
 
@@ -674,37 +745,44 @@ function ProjectWorkspace({ id }: { id: string }) {
     } catch (error) {
       if (version === accessVersion.current) setError(requestFailure(error));
     } finally {
-      setSending(false);
+      if (version === accessVersion.current) setSending(false);
     }
   }
 
   async function selectReference(candidateId: string) {
     if (busy || activeJobs.length) return;
     const version = accessVersion.current;
+    const uncertain = { candidateId, beforeSelection: lastTask?.id ?? null };
     setSubmittingId(candidateId);
     setSending(true);
     setError(null);
     try {
       const res = await fetch(`/api/projects/${id}/generate`, {
-        method: "POST",
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(60_000),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ method: "generated-image", candidateId }),
       });
-      const data = await readApiResponse(res);
       if (version !== accessVersion.current) return;
-      if (data.task) {
+      if (res.status === 401 || res.status === 403) { apply(null); return; }
+      const data = await res.json();
+      if (version !== accessVersion.current) return;
+      if (res.ok && data?.task?.id) {
         appliedProgress.current = ++readSequence.current;
         setTasks(prev => [{ ...data.task, candidateId }, ...prev.filter(t => t.id !== data.task.id)]);
+      } else if (res.status >= 400 && res.status < 500) {
+        setError(data?.error || "Couldn’t use that image.");
       }
-      await load();
-    } catch (error) {
-      if (version === accessVersion.current) {
-        setError(requestFailure(error));
-        await load();
-      }
+      await load(res.ok && data?.task?.id || (res.status >= 400 && res.status < 500)
+        ? { candidateId } : uncertain);
+    } catch {
+      // An accepted selection may have lost its acknowledgement. Reconcile
+      // via GET even after the original submitting state is released.
+      if (version === accessVersion.current) await load(uncertain);
     } finally {
-      setSubmittingId(null);
-      setSending(false);
+      if (version === accessVersion.current) {
+        setSubmittingId(null);
+        setSending(false);
+      }
     }
   }
 
@@ -739,7 +817,7 @@ function ProjectWorkspace({ id }: { id: string }) {
     } catch (error) {
       if (version === accessVersion.current) setError(requestFailure(error));
     } finally {
-      setSending(false);
+      if (version === accessVersion.current) setSending(false);
       if (fileRef.current) fileRef.current.value = "";
     }
   }
@@ -839,7 +917,19 @@ function ProjectWorkspace({ id }: { id: string }) {
             className="min-h-11 underline disabled:opacity-50" onClick={() => void generateImages(resend.message, resend.draftTaskId, unconfirmed)}>Resend same paid request</button>}
         </div>
       </section>}
-      <ReferenceChoices projectId={id} brief={project?.brief} task={activeTask} submittingId={submittingId} activeJob={chosenJob} sets={referenceSets} busy={busy || activeJobs.length > 0} canGenerate={canGenerate && !showDraft && !unconfirmed} onSelect={candidateId=>void selectReference(candidateId)} onGenerate={brief=>void generateImages(brief)} />
+      {refresh && <div role="status" className="mb-2 flex flex-wrap items-center gap-x-3 text-sm">
+        {refresh.checking ? "Checking build status…" :
+          refresh.missing ? "No selection confirmed yet." :
+          refresh.expected.generationId ? "Build finished. Couldn’t load the version." : "Can’t confirm progress."}
+        {!refresh.checking && <button type="button" className="min-h-11 text-accent underline"
+          onClick={() => void load()}>Check build status</button>}
+        {refresh.missing && refresh.failures > 3 && <button type="button"
+          className="min-h-11 underline" onClick={() => {
+            required.current = null;
+            setRefresh(null);
+          }}>Back to images</button>}
+      </div>}
+      <ReferenceChoices refreshing={!!refresh} projectId={id} brief={project?.brief} task={activeTask} submittingId={submittingId ?? refresh?.expected.candidateId} activeJob={chosenJob} sets={referenceSets} busy={busy || activeJobs.length > 0} canGenerate={canGenerate && !showDraft && !unconfirmed && !refresh} onSelect={candidateId=>void selectReference(candidateId)} onGenerate={brief=>void generateImages(brief)} />
 
       <div className={showViewer ? "grid flex-1 grid-cols-1 content-start gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]" : "mx-auto w-full max-w-3xl"}>
         {showViewer && (
@@ -941,6 +1031,7 @@ function ProjectWorkspace({ id }: { id: string }) {
           {editReport && <div className="px-4 pb-2"><OperationReportView key={latestGeneration?.id} report={editReport} saved/></div>}
           <EngineeringReview key={latestGeneration?.id} projectId={id} generation={latestGeneration} busy={busy} onQueued={task => {
             if (viewEpoch !== accessVersion.current) return;
+            appliedProgress.current = ++readSequence.current;
             setTasks(previous => [task, ...previous.filter(t => t.id !== task.id)]);
           }} />
           </GuidedInspection>
@@ -1129,17 +1220,24 @@ function ProjectWorkspace({ id }: { id: string }) {
                       </div>
                     )}
                     <JobTiming job={job} />
-                    {job.status === "error" && <button type="button" className="mt-2 rounded border border-border px-3 py-2" onClick={async () => {
+                    {job.status === "error" && <button type="button" disabled={busy} className="mt-2 rounded border border-border px-3 py-2" onClick={async () => {
                       const version = accessVersion.current;
                       setError(null);
+                      setSending(true);
                       try {
-                        const response = await fetch(`/api/jobs/${job.id}/retry`, { method: "POST" });
+                        const response = await fetch(`/api/jobs/${job.id}/retry`, {
+                          method: "POST", redirect: "error", signal: AbortSignal.timeout(60_000),
+                        });
+                        if (version !== accessVersion.current) return;
+                        if ([401, 403, 404].includes(response.status)) { apply(null); return; }
                         const result = await response.json();
                         if (version !== accessVersion.current) return;
-                        if (!response.ok) throw new Error(result.error || "Retry unavailable");
-                        await load();
-                      } catch (error) {
-                        if (version === accessVersion.current) setError(requestFailure(error));
+                        if (!response.ok) setError(result?.error || "Retry unavailable.");
+                        await load(result.job ? { jobId: result.job.id, generationId: result.job.generation_id } : {});
+                      } catch {
+                        if (version === accessVersion.current) await load({});
+                      } finally {
+                        if (version === accessVersion.current) setSending(false);
                       }
                     }}>{job.stage === COLLECTION_HELD ? "Retry download" : "Retry saved reference"}</button>}
                     {job.error && <p className="mt-1 text-red-400">{job.error}</p>}
@@ -1150,7 +1248,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                 );
               })}
 
-            {busy && !activeTask?.candidateId && !submittingId && <div role="status" className="text-sm text-neutral-300">
+            {busy && !refresh && !activeTask?.candidateId && !submittingId && <div role="status" className="text-sm text-neutral-300">
               {activeTask ? <>
                 {activeTask.status === "queued" ? "Queued" : "Processing"} · You can leave and return
                 <RequestTiming createdAt={activeTask.created_at} />
