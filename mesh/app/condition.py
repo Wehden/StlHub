@@ -1,4 +1,4 @@
-"""Turn a TRELLIS reconstruction into a printable, watertight STL.
+"""Condition a TRELLIS surface for STL export and flag unresolved defects.
 
 Modelled on ~/projects/CFDPlayground/app/condition, which is measured against
 real TRELLIS2 hulls. The findings that shape this module, all from that work:
@@ -28,13 +28,18 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import trimesh
+from rtree.exceptions import RTreeError
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
+
+from .fidelity import MAX_PAIRS, Refusal, check_surface, check_time
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 """Directory containing the `app` package.
@@ -72,6 +77,8 @@ failed rung — the whole point is that one body failing is survivable and an
 OOM-killed service is not."""
 
 MEND_TIMEOUT_S = 300
+_PROPOSAL_FAILURES = (ValueError, RuntimeError, ArithmeticError, OSError, MemoryError, RTreeError, subprocess.SubprocessError)
+_repair_deadline = ContextVar("repair_deadline", default=None)
 VOLUME_DRIFT_TOLERANCE_PCT = 0.5
 
 VOLUME_COLLAPSE_PCT = 25.0
@@ -99,8 +106,7 @@ means the body was rebuilt rather than mended, so the original is kept."""
 given; ManifoldPlus-style reconstruction leaked to -43%, -99.8% and -100%."""
 
 MIN_BODY_VOLUME_FRACTION = 1e-4
-"""Bodies below this share of the largest body's volume are reconstruction
-speckle, not part of the model."""
+"""One of several checks for a small, disjoint, closed speck."""
 
 MAX_REPAIR_BODIES = 24
 """Ceiling on individually-repaired bodies.
@@ -109,13 +115,13 @@ The mender runs one forked process per body, so this is a wall-clock guard, not 
 quality one. A well-formed reconstruction has a handful of bodies; if hundreds
 survive triage something upstream is wrong (see the merge_vertices note in
 `load_mesh`) and spawning hundreds of processes would turn a slow job into a
-stuck one. Bodies past the ceiling are kept as they are and the report says so."""
+stuck one. Above the limit we retain the full input."""
 
 
 @dataclass
 class Rung:
     name: str
-    result: str  # "applied" | "not_needed" | "refused" | "failed"
+    result: str  # "passed" | "applied" | "not_needed" | "refused" | "failed"
     detail: str = ""
 
     def as_dict(self) -> dict:
@@ -209,16 +215,15 @@ def load_mesh(path: Path) -> trimesh.Trimesh:
 
 
 CANDIDATE_BODIES = 64
-"""How many components to materialise before ranking by volume.
+"""Maximum number of components to materialise for repair.
 
 `trimesh.split()` builds a full Trimesh per component — arrays, caches, and a
 `fill_holes()` call each. Measured 2026-09-18 on a 189,793-face TRELLIS owl with
 2,027 components, that took the parent from 0.24 GiB to **15.60 GiB** resident and
 OOM-killed the service before any mender ran.
 
-So components are labelled first and only the largest few are built. This is the
-ceiling on that: comfortably above MAX_REPAIR_BODIES so volume ranking still has
-choices, far below the thousands of specks a fragmented reconstruction produces."""
+Label components first. If they cannot all be examined within budget,
+return the full surface without trying a partial repair."""
 
 
 def component_labels(mesh: trimesh.Trimesh) -> tuple[np.ndarray, int]:
@@ -250,40 +255,41 @@ def count_components(mesh: trimesh.Trimesh) -> int:
 
 
 def significant_bodies(mesh: trimesh.Trimesh) -> tuple[list[trimesh.Trimesh], int]:
-    """The bodies worth repairing, and how many were discarded.
+    """Select candidates without implicitly closing any holes.
 
-    Two-stage on purpose, for the memory reason in CANDIDATE_BODIES:
-
-    1. Label components and rank them by FACE COUNT, which is free — it is just a
-       bincount over the labels. Take the largest `CANDIDATE_BODIES`.
-    2. Materialise only those, then rank by volume, which is what actually decides
-       significance but needs a real mesh to compute.
-
-    Face count is a proxy in stage 1, so a physically large but coarsely
-    tessellated body could in principle lose to a small dense one. On
-    reconstruction output the two correlate closely, and the alternative is
-    building every component to find out — which is the crash this avoids.
+    The caller screens the full input against the joined result, including
+    any omitted faces. A work cap never grants permission to delete patches.
     """
     labels, count = component_labels(mesh)
     if count <= 1:
-        return [mesh], 0
-
-    face_counts = np.bincount(labels, minlength=count)
-    ranked = np.argsort(-face_counts)[:CANDIDATE_BODIES]
-
-    # append=False returns one mesh per face group rather than a single merge.
-    groups = [np.flatnonzero(labels == label) for label in ranked]
-    candidates = list(mesh.submesh(groups, only_watertight=False, append=False))
-
-    volumes = [abs(float(b.volume)) for b in candidates]
-    largest = max(volumes) if volumes else 0.0
-    if largest <= 0:
-        return candidates, count - len(candidates)
-
-    keep = [b for b, v in zip(candidates, volumes) if v / largest >= MIN_BODY_VOLUME_FRACTION]
-    if not keep:
-        keep = [candidates[int(np.argmax(volumes))]]
-    return keep, count - len(keep)
+        return [mesh.copy()], 0
+    if count > CANDIDATE_BODIES:
+        raise Refusal(f"{count} surface groups exceed the {CANDIDATE_BODIES}-group inspection limit")
+    groups = [np.flatnonzero(labels == label) for label in range(count)]
+    candidates = list(mesh.submesh(groups, only_watertight=False, append=False, repair=False))
+    largest = max(candidates, key=lambda body: body.area)
+    keep, omitted = [], []
+    # The standalone closed-model selector may identify isolated specks.
+    # Publication preserves closed assemblies verbatim and never removes a
+    # positive-volume part to repair an open sibling.
+    closed = mesh.is_watertight and mesh.is_winding_consistent
+    for body in candidates:
+        # Zero-volume, exactly coincident opposite pairs sometimes share
+        # vertices with real faces. Never discard an arbitrary open patch.
+        duplicate = (len(body.faces) == 2 and len(body.vertices) == 3
+                     and body.is_watertight and body.is_winding_consistent)
+        speck = (closed and largest.is_volume and body.is_volume
+                 and body.volume < largest.volume * MIN_BODY_VOLUME_FRACTION
+                 and all(np.any((body.bounds[1] < other.bounds[0]) | (body.bounds[0] > other.bounds[1]))
+                         for other in candidates if other is not body))
+        if (body is not largest and (duplicate or speck)
+                and max(body.extents) <= 0.01 * max(largest.extents) * (1 + 1e-9)):
+            omitted.append(body)
+        else:
+            keep.append(body)
+    if sum(body.area for body in omitted) > 0.001 * largest.area:
+        return candidates, 0
+    return keep, len(omitted)
 
 
 def rung_orient(body: trimesh.Trimesh) -> tuple[trimesh.Trimesh, Rung]:
@@ -309,7 +315,8 @@ def rung_orient(body: trimesh.Trimesh) -> tuple[trimesh.Trimesh, Rung]:
     detail = "re-wound faces"
     if flipped:
         detail += "; flipped a negative-volume closed body"
-    detail += f" (volume {before_volume:.6g} -> {float(oriented.volume):.6g})"
+    if body.is_watertight and body.is_winding_consistent:
+        detail += f" (volume {before_volume:.6g} -> {float(oriented.volume):.6g})"
     return oriented, Rung("orient", "applied", detail)
 
 
@@ -320,6 +327,10 @@ def _mend(body: trimesh.Trimesh) -> tuple[trimesh.Trimesh | None, str]:
         out_ply = Path(tmp) / "out.ply"
         body.export(str(in_ply))
 
+        deadline = _repair_deadline.get()
+        timeout = MEND_TIMEOUT_S if deadline is None else min(MEND_TIMEOUT_S, deadline - time.monotonic())
+        if timeout <= 0:
+            raise Refusal("automatic repair exceeded its time budget")
         proc = subprocess.run(
             [
                 sys.executable,
@@ -331,7 +342,7 @@ def _mend(body: trimesh.Trimesh) -> tuple[trimesh.Trimesh | None, str]:
             ],
             capture_output=True,
             text=True,
-            timeout=MEND_TIMEOUT_S,
+            timeout=timeout,
             check=False,
             cwd=PACKAGE_ROOT,
         )
@@ -366,17 +377,15 @@ def rung_mend(body: trimesh.Trimesh) -> tuple[trimesh.Trimesh, Rung]:
     # volume, so closing that hole correctly moves "volume" by 33%, and a drift
     # guard applied there refuses the very repair it was asked for.
     #
-    # So the guard runs ONLY when the input was already watertight (a structural
-    # defect, which is the real TRELLIS case: 81 four-face edges, 0-3 open
-    # edges). For a holed input, the acceptance rules are one-body-out-for-one-in
-    # and watertight-after, and the volume change is reported, not judged.
+    # Retain the conservative collapse veto on an open input, but do not
+    # report its pseudo-volume as real volume or use it to prove fidelity.
     was_watertight = bool(body.is_watertight)
     before_volume = abs(float(body.volume))
 
     try:
         mended, detail = _mend(body)
     except subprocess.TimeoutExpired:
-        return body, Rung("pymeshfix", "failed", f"timed out after {MEND_TIMEOUT_S}s")
+        return body, Rung("pymeshfix", "failed", "repair timed out")
 
     if mended is None:
         return body, Rung("pymeshfix", "failed", detail)
@@ -417,10 +426,9 @@ def rung_mend(body: trimesh.Trimesh) -> tuple[trimesh.Trimesh, Rung]:
                 return body, Rung(
                     "pymeshfix",
                     "refused",
-                    f"volume collapsed {change:.1f}% closing an open body, past the "
-                    f"-{VOLUME_COLLAPSE_PCT}% limit; the shell was not capped but crushed",
+                    "closing an open surface triggered the estimated volume loss screen",
                 )
-            detail += f", volume {change:+.2f}% (input was open)"
+            detail += ", closed an open input (source volume undefined)"
 
     # A failed repair is not evidence of better geometry. Sea Donkey lost
     # ~24k faces here while remaining open, then was voxelized again. Roll back.
@@ -566,210 +574,159 @@ def scale_to_print(mesh: trimesh.Trimesh, target_max_mm: float) -> float:
     return factor
 
 
+def _propose(source, report, deadline, factor, budget):
+    bodies, dropped = significant_bodies(source)
+    report.dropped_bodies = dropped
+    if dropped:
+        omitted_area = max(0.0, source.area - sum(body.area for body in bodies)) * factor**2
+        report.rungs.append(Rung("triage", "applied",
+                                 f"removed {dropped} small opposite-face pairs ({omitted_area:.6g} mm²)"))
+    if sum(not b.is_watertight for b in bodies) > MAX_REPAIR_BODIES:
+        raise Refusal("too many open surface groups to repair within the work limit")
+    for index, body in enumerate(bodies):
+        check_time(deadline)
+        # Inward faces can bound a cavity. Never flip a closed component
+        # of a multi-surface object just to give it positive volume.
+        if len(bodies) > 1:
+            if not body.is_winding_consistent:
+                raise Refusal("could not determine winding on an assembly surface")
+            if body.is_watertight:
+                continue
+        oriented, orientation = rung_orient(body)
+        result, mend = rung_mend(oriented)
+        for step in (orientation, mend):
+            step.name = f"body {index+1}/{len(bodies)}: {step.name}"
+            report.rungs.append(step)
+        if not result.is_watertight or not result.is_winding_consistent:
+            if mend.result == "refused" or mend.detail == "repair timed out":
+                raise Refusal(mend.detail)
+            raise Refusal("repair left open or inconsistently wound faces")
+        if mend.result == "applied":
+            check_surface(body.copy().apply_scale(factor), result.copy().apply_scale(factor),
+                          deadline, budget, preserve_winding=len(bodies) > 1)
+        bodies[index] = result
+    joined = bodies[0] if len(bodies) == 1 else trimesh.util.concatenate(bodies)
+    return joined.apply_scale(factor)
+
+
+def _serialize(mesh, path):
+    mesh.export(str(path))
+    # Use the binary STL itself for all acceptance claims. The input loader
+    # also handles GLB scenes and must not be invoked on the source again.
+    result = trimesh.load_mesh(path, process=False)
+    result.merge_vertices(merge_tex=True, merge_norm=True)
+    if (not np.isfinite(result.vertices).all() or len(result.faces) != len(mesh.faces)
+            or not np.allclose(result.bounds, mesh.bounds, rtol=0, atol=0.0005)):
+        raise Refusal("STL rounding changed the mesh")
+    # Guard float32 loss even in the middle of an open model. A conversion
+    # that collapses distinct source vertices can change connectivity.
+    if (len(result.vertices) != len(mesh.referenced_vertices.nonzero()[0])
+            or result.is_watertight != mesh.is_watertight
+            or result.is_winding_consistent != mesh.is_winding_consistent
+            or not np.array_equal(result.triangles, mesh.triangles.astype(np.float32))
+            or not np.allclose(result.triangles, mesh.triangles, atol=0.0005, rtol=0)):
+        raise Refusal("STL rounding changed surface topology or coordinates")
+    # A near-collinear triangle may turn over after rounding even when
+    # all three corners and connectivity survive the conversion.
+    active = np.any(mesh.face_normals != 0, axis=1)
+    if np.any(np.einsum("ij,ij->i", result.face_normals, mesh.face_normals)[active] <= 0):
+        raise Refusal("STL rounding changed triangle orientation")
+    return result
+
+
+def _check_candidate(mesh, deadline):
+    """Screen the reloaded proposal. A refusal still permits the full baseline."""
+    from .quality import assess
+
+    check_time(deadline)
+    if not mesh.is_volume:
+        raise Refusal("the saved candidate failed topology checks")
+    quality = assess(mesh)
+    check_time(deadline)
+    if quality["degenerate_faces"]:
+        raise Refusal("the saved candidate has collapsed triangles")
+    contacts = quality.get("singular_vertices")
+    if type(contacts) is not int or contacts < 0:
+        raise Refusal("could not check the saved candidate for point contacts")
+    if contacts:
+        raise Refusal("surfaces on the saved candidate touch only at a point")
+    return quality
+
+
 def condition(
     glb_path: Path, stl_path: Path, target_max_mm: float = 60.0,
     *, allow_voxel_remesh: bool = False,
 ) -> ConditionReport:
-    """Full pipeline: load, split, repair per body, join, scale, export STL."""
+    """Publish one complete screened repair or the full scaled input."""
     from .quality import assess
 
-    report = ConditionReport()
-
-    def finish_surface(surface: trimesh.Trimesh) -> tuple[trimesh.Trimesh, Rung]:
-        if surface.is_watertight:
-            return surface, Rung("voxel remesh", "not_needed", "already watertight")
-        if allow_voxel_remesh:
-            return rung_voxel_remesh(surface, target_max_mm)
-        return surface, Rung(
-            "voxel remesh", "refused",
-            "surface repair could not close the mesh; original surface detail retained. "
-            "Voxel rebuilding can erase detail and bridge gaps and requires explicit opt-in",
-        )
-
-    mesh = load_mesh(glb_path)
-    report.faces_in = len(mesh.faces)
-    volume_in = abs(float(mesh.volume))
-    # Only a closed input gives a meaningful volume to compare against; see the
-    # note in rung_mend. For an open input the figure is reported as unavailable
-    # rather than as a large fake drift.
-    volume_baseline_valid = bool(mesh.is_watertight)
-
-    # A closed multi-shell object can include intentionally inward-facing cavity
-    # boundaries. Per-body orientation/drop-small-body triage destroys that meaning.
-    if mesh.is_watertight and mesh.is_winding_consistent and count_components(mesh) > 1:
-        report.bodies_in = report.bodies_out = count_components(mesh)
-        report.faces_out = len(mesh.faces)
-        report.watertight = True
-        report.scale_factor = scale_to_print(mesh, target_max_mm)
-        report.quality = assess(mesh)
-        report.rungs.append(Rung("closed shells", "not_needed", "Preserved shell winding and geometry; cavity/overlap review required"))
-        stl_path.parent.mkdir(parents=True, exist_ok=True)
-        mesh.export(str(stl_path))
-        return report
-
-    bodies, dropped = significant_bodies(mesh)
-    report.bodies_in = len(bodies)
-    report.dropped_bodies = dropped
-    # Kept + discarded: what the reconstruction actually produced, which is the
-    # number the fidelity caveat turns on.
-    total_components = len(bodies) + dropped
-
-    # Is this a coherent object with defects, or a pile of fragments?
-    #
-    # The two need opposite responses and "not watertight" cannot tell them
-    # apart. A coherent shell with holes is what a repair ladder is for; many
-    # comparable shells cannot be joined by any rung.
-    #
-    # NB the counts this reads are only meaningful because `load_mesh` welds with
-    # merge_tex/merge_norm. Without those it reports one body per UV island —
-    # measured 2026-09-19, a TRELLIS cable guide read as 249 bodies when it is
-    # actually 1, and every "fragmented reconstruction" conclusion drawn from
-    # those numbers was wrong. In practice TRELLIS output so far has been
-    # coherent: one dominant body that pymeshfix repairs to watertight.
-    volumes = sorted((abs(float(b.volume)) for b in bodies), reverse=True)
-    body_total = sum(volumes)
-    if body_total > 0 and volumes:
-        report.largest_body_volume_pct = volumes[0] / body_total * 100
-        running = 0.0
-        for rank, v in enumerate(volumes, start=1):
-            running += v
-            if running >= 0.8 * body_total:
-                report.bodies_for_80pct_volume = rank
-                break
-        if report.largest_body_volume_pct < 50 and len(bodies) > 8:
-            report.diagnosis = (
-                f"fragmented reconstruction: {len(bodies)} comparable bodies, the largest "
-                f"holding only {report.largest_body_volume_pct:.0f}% of the volume and "
-                f"{report.bodies_for_80pct_volume} needed to reach 80%. No repair rung can "
-                "reassemble this — the reconstruction itself did not converge on one solid. "
-                "For a hard-edged mechanical part, the parametric method will give a "
-                "watertight result by construction."
-            )
-        else:
-            report.diagnosis = (
-                f"coherent reconstruction: one dominant body holding "
-                f"{report.largest_body_volume_pct:.0f}% of the volume. Defects here are the "
-                "kind the repair ladder will attempt; inspect its result before printing."
-            )
-    if dropped:
-        report.rungs.append(
-            Rung("triage", "applied", f"dropped {dropped} speckle bodies below volume threshold")
-        )
-
-    # A fragmented reconstruction goes straight to the voxel rung on the FULL
-    # mesh. Per-body repair exists to fix shells individually and cannot join
-    # them, and the triage it needs discards hundreds of small patches that are
-    # real surface — measured 2026-09-18, remeshing after triage enclosed
-    # 3,244mm3 where remeshing the whole mesh gave 8,155mm3 of the same part.
-    # When the plan is to rebuild the surface anyway, throwing surface away first
-    # is exactly wrong.
-    if report.diagnosis and report.diagnosis.startswith("fragmented"):
-        report.rungs.append(
-            Rung(
-                "per-body repair",
-                "not_needed",
-                "skipped: fragmented reconstruction goes straight to the voxel rung, "
-                "which needs all the surface, not a filtered subset",
-            )
-        )
-        whole = mesh
-        report.scale_factor = scale_to_print(whole, target_max_mm)
-        whole, voxel_rung = finish_surface(whole)
-        report.rungs.append(voxel_rung)
-        report.bodies_out = count_components(whole)
-        report.faces_out = len(whole.faces)
-        report.watertight = bool(whole.is_watertight)
-        if not report.watertight:
-            report.refused = report.diagnosis
-        elif total_components > VOXEL_FIDELITY_WARN_BODIES:
-            report.refused = (
-                f"watertight, but rebuilt by filling across {total_components} scattered "
-                "shells — "
-                "the surface is unlikely to match what you asked for, and printability is unverified. "
-                "A part that can be described geometrically will come out far better "
-                "from the parametric method."
-            )
-        stl_path.parent.mkdir(parents=True, exist_ok=True)
-        report.quality = assess(whole)
-        whole.export(str(stl_path))
-        return report
-
-    # Largest first, so the ceiling keeps what matters most.
-    bodies.sort(key=lambda b: abs(float(b.volume)), reverse=True)
-    over_cap = bodies[MAX_REPAIR_BODIES:]
-    bodies = bodies[:MAX_REPAIR_BODIES]
-    if over_cap:
-        report.rungs.append(
-            Rung(
-                "repair ceiling",
-                "refused",
-                f"{len(over_cap)} further bodies kept unrepaired; only the largest "
-                f"{MAX_REPAIR_BODIES} are mended (see MAX_REPAIR_BODIES)",
-            )
-        )
-
-    # Consume `bodies` as we go rather than holding originals and repairs at the
-    # same time: on a large reconstruction that doubling is what pushes the
-    # parent's footprint into the mender's headroom (see MEND_MEMORY_BYTES).
-    repaired: list[trimesh.Trimesh] = []
-    total = len(bodies)
-    for index in range(total):
-        body = bodies[index]
-        bodies[index] = None  # type: ignore[call-overload]
-        prefix = f"body {index + 1}/{total}"
-
-        body, rung = rung_orient(body)
-        rung.name = f"{prefix}: {rung.name}"
-        report.rungs.append(rung)
-
-        body, rung = rung_mend(body)
-        rung.name = f"{prefix}: {rung.name}"
-        report.rungs.append(rung)
-
-        repaired.append(body)
-
-    repaired.extend(over_cap)
-    joined = repaired[0] if len(repaired) == 1 else trimesh.util.concatenate(repaired)
-
-    report.scale_factor = scale_to_print(joined, target_max_mm)
-
-    # Final rung: close the topology if the per-body work could not.
-    joined, voxel_rung = finish_surface(joined)
-    report.rungs.append(voxel_rung)
-
-    report.bodies_out = count_components(joined)
-    report.faces_out = len(joined.faces)
-    report.watertight = bool(joined.is_watertight)
-
-    # Drift is measured against the PRE-scale input so the deliberate scaling
-    # does not read as repair damage, and only when the input was closed enough
-    # for its volume to mean anything.
-    if volume_baseline_valid and volume_in > 0 and report.scale_factor:
-        volume_out = abs(float(joined.volume)) / (report.scale_factor**3)
-        report.volume_drift_pct = (volume_out - volume_in) / volume_in * 100
-    elif not volume_baseline_valid:
-        report.rungs.append(
-            Rung(
-                "volume baseline",
-                "not_needed",
-                "input was not watertight, so no volume drift could be measured",
-            )
-        )
-
-    if not report.watertight:
-        if report.diagnosis and report.diagnosis.startswith("fragmented"):
-            # Say what actually went wrong. Blaming the missing heavy rungs here
-            # would send someone off to vendor pymeshlab for a problem it cannot
-            # solve.
-            report.refused = report.diagnosis
-        else:
-            report.refused = (
-                "surface repair could not make every body watertight. "
-                "Automatic voxel rebuilding is disabled to preserve detail; "
-                "this mesh needs further repair before printing"
-            )
-
+    source = load_mesh(glb_path)
+    if not np.isfinite(target_max_mm) or target_max_mm <= 0 or not np.isfinite(source.vertices).all():
+        raise ValueError("Expected finite source geometry and a positive print size")
+    source.remove_unreferenced_vertices()
+    groups = count_components(source)
+    report = ConditionReport(faces_in=len(source.faces), bodies_in=groups)
+    report.diagnosis = ("coherent single surface group" if groups == 1
+                        else f"{groups} face-connected surface groups before repair")
+    # Use ONE factor for all comparisons and the final export. Scaling a
+    # candidate independently could hide material loss or shift cavities.
+    baseline = source.copy()
+    report.scale_factor = scale_to_print(baseline, target_max_mm)
+    if not np.isclose(max(baseline.extents), target_max_mm, atol=0.0005, rtol=0):
+        raise ValueError("Could not scale the original surface")
     stl_path.parent.mkdir(parents=True, exist_ok=True)
-    report.quality = assess(joined)
-    joined.export(str(stl_path))
+    with tempfile.TemporaryDirectory(dir=stl_path.parent) as directory:
+        path = Path(directory) / "candidate.stl"
+        candidate_quality = None
+        if source.is_watertight and source.is_winding_consistent and (groups > 1 or source.is_volume):
+            result = _serialize(baseline, path)
+            report.rungs.append(Rung("closed shells", "not_needed", "Preserved geometry and shell winding"))
+        else:
+            deadline = time.monotonic() + MEND_TIMEOUT_S
+            token = _repair_deadline.set(deadline)
+            try:
+                budget = [MAX_PAIRS]
+                candidate = _propose(source, report, deadline, report.scale_factor, budget)
+                check_time(deadline)
+                result = _serialize(candidate, path)
+                if not result.is_volume or count_components(result) != groups - report.dropped_bodies:
+                    raise Refusal("the saved candidate failed topology checks")
+                check_surface(baseline, result, deadline, budget)
+                candidate_quality = _check_candidate(result, deadline)
+                report.rungs.append(Rung("surface comparison", "passed",
+                    "Both directions passed 0.15 mm at 95% of samples and 0.5 mm maximum including changed-face centers and vertices"))
+                report.rungs.append(Rung("voxel remesh", "not_needed", "already watertight"))
+            except _PROPOSAL_FAILURES as error:
+                reason = str(error) if isinstance(error, Refusal) else "automatic repair could not be verified"
+                report.rungs = [Rung("surface repair", "refused", reason)]
+                report.dropped_bodies = 0
+                result = None
+                voxel = Rung("voxel remesh", "refused", "Requires explicit opt-in")
+                if allow_voxel_remesh and time.monotonic() >= deadline:
+                    voxel = Rung("voxel remesh", "refused", "Repair time budget exhausted")
+                elif allow_voxel_remesh:
+                    try:
+                        rebuilt, voxel = rung_voxel_remesh(baseline.copy(), target_max_mm)
+                        if voxel.result == "applied":
+                            rebuilt = _serialize(rebuilt, path)
+                            candidate_quality = _check_candidate(rebuilt, deadline)
+                            result = rebuilt
+                    except _PROPOSAL_FAILURES:
+                        voxel = Rung("voxel remesh", "failed", "Could not verify the rebuilt mesh")
+                report.rungs.append(voxel)
+                if result is None:
+                    result = _serialize(baseline, path)
+                    report.refused = f"{reason}. Exported the full scaled source for inspection"
+                elif groups > VOXEL_FIDELITY_WARN_BODIES:
+                    report.refused = f"Voxel rebuilding across {groups} surface groups may have bridged gaps"
+            finally:
+                _repair_deadline.reset(token)
+
+        report.faces_out = len(result.faces)
+        report.bodies_out = count_components(result)
+        report.watertight = bool(result.is_watertight)
+        if baseline.is_volume and result.is_volume and not report.refused:
+            report.volume_drift_pct = float((result.volume / baseline.volume - 1) * 100)
+        report.quality = candidate_quality if candidate_quality is not None else assess(result)
+        path.replace(stl_path)
     return report
