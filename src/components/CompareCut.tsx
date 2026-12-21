@@ -45,11 +45,18 @@ function Cut({ before, after, original }: Props) {
     const limit = zoom === 1 ? 0 : 0.5;
     setView({ zoom, x: clamp(view.x + dx / zoom, -limit, limit), y: clamp(view.y + dy / zoom, -limit, limit) });
   }
+  function focusAt(x: number, y: number) {
+    setView({
+      zoom: Math.min(view.zoom * 2, 32),
+      x: clamp(view.x + (x - 0.5) / (0.9 * view.zoom), -0.5, 0.5),
+      y: clamp(view.y - (y - 0.5) / (0.9 * view.zoom), -0.5, 0.5),
+    });
+  }
   return <>
     {original && <p className="mb-1 text-xs text-neutral-300">Before uses the original shape without automatic repairs.</p>}
     <div className="grid items-start gap-2 min-[530px]:grid-cols-[minmax(0,1fr)_17rem]">
       <div className="mx-auto w-full max-w-[min(42dvh,26rem)] min-[530px]:max-w-none">
-        {valid ? <Drawing key={height} frame={frame} height={height} view={view} mode={mode} /> :
+        {valid ? <Drawing key={height} frame={frame} height={height} view={view} mode={mode} focusAt={focusAt} /> :
           <p role="alert" className="mb-5 grid aspect-square place-items-center rounded bg-background p-3">Enter a height from {mm(frame.min)} to {mm(frame.max)} mm.</p>}
       </div>
       <div className="min-w-0 space-y-2">
@@ -86,17 +93,17 @@ function Cut({ before, after, original }: Props) {
           <button type="button" className={button} aria-label="Pan down" onClick={() => changeView(view.zoom, 0, -0.25)}>↓</button>
           <button type="button" className={button} aria-label="Pan right" onClick={() => changeView(view.zoom, 0.25)}>→</button>
         </div>}
-        <p className="text-xs text-neutral-300">Lines show the shape. Check printed layers in your slicer.</p>
+        <p className="text-xs text-neutral-300">Tap an outline to zoom in. Check printed layers in your slicer.</p>
       </div>
     </div>
   </>;
 }
 
-type DrawingProps = { frame: CutFrame; height: number; view: View; mode: Mode };
+type DrawingProps = { frame: CutFrame; height: number; view: View; mode: Mode; focusAt: (x: number, y: number) => void };
 type Pair = { before: SectionBuffer; after: SectionBuffer };
 const pixels = 800;
 
-function Drawing({ frame, height, view, mode }: DrawingProps) {
+function Drawing({ frame, height, view, mode, focusAt }: DrawingProps) {
   const [result, setResult] = useState<Pair | string | null>(null);
   useEffect(() => {
     const work = cutPair(frame, height);
@@ -116,14 +123,15 @@ function Drawing({ frame, height, view, mode }: DrawingProps) {
   }, [frame, height]);
   return <div className="relative min-h-32 rounded-lg bg-[#101722]">
     {result && typeof result !== "string" ?
-      <Traces key={[mode, view.zoom, view.x, view.y].join("/")} frame={frame} height={height} view={view} mode={mode} pair={result} /> :
+      <Traces key={[mode, view.zoom, view.x, view.y].join("/")} frame={frame} height={height} view={view} mode={mode} focusAt={focusAt} pair={result} /> :
       <div className="pb-5"><p role="status" className="grid aspect-square place-items-center p-3">{result ?? "Comparing…"}</p></div>}
   </div>;
 }
 
-function Traces({ frame, height, view, mode, pair }: DrawingProps & { pair: Pair }) {
+function Traces({ frame, height, view, mode, pair, focusAt }: DrawingProps & { pair: Pair }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [status, setStatus] = useState("Drawing…");
+  const [outside, setOutside] = useState(false);
   const scale = 720 * view.zoom / frame.span;
   const bar = 10 ** Math.floor(Math.log10(240 / scale));
   useEffect(() => {
@@ -134,7 +142,7 @@ function Traces({ frame, height, view, mode, pair }: DrawingProps & { pair: Pair
     const ctx = canvas.current?.getContext("2d");
     const x = (n: number) => pixels / 2 + (n - frame.x - view.x * frame.span) * scale;
     const y = (n: number) => pixels / 2 - (n - frame.y - view.y * frame.span) * scale;
-    let handle: number, layer = 0, line = 0;
+    let handle: number, layer = 0, line = 0, inView = false;
     function draw() {
       if (!ctx) { setStatus("Drawing unavailable."); return; }
       const end = performance.now() + 4;
@@ -155,6 +163,7 @@ function Traces({ frame, height, view, mode, pair }: DrawingProps & { pair: Pair
               let x1 = x(s[i]), y1 = y(s[i + 1]), x2 = x(s[i + 2]), y2 = y(s[i + 3]);
               if (Math.max(x1, x2) < -3 || Math.min(x1, x2) > pixels + 3 ||
                   Math.max(y1, y2) < -3 || Math.min(y1, y2) > pixels + 3) continue;
+              inView = true;
               if (dashed) {
                 // STL edges arrive in arbitrary order. Anchor the dashes to
                 // the dominant axis so even tiny collinear edges form gaps.
@@ -181,6 +190,7 @@ function Traces({ frame, height, view, mode, pair }: DrawingProps & { pair: Pair
           layer++;
           line = 0;
         }
+        setOutside(!inView && layers.some(({ cut }) => cut.count > 0));
         setStatus("");
       } catch { setStatus("Drawing unavailable."); }
     }
@@ -190,13 +200,20 @@ function Traces({ frame, height, view, mode, pair }: DrawingProps & { pair: Pair
   const missing = [!pair.before.count && "Before", !pair.after.count && "After"].filter(Boolean).join(" and ");
   const uncertain = pair.before.contacts > 0 || pair.after.contacts > 0;
   return <>
-    <canvas ref={canvas} width={pixels} height={pixels} className={status ? "invisible block w-full" : "block w-full"}
+    <canvas ref={canvas} width={pixels} height={pixels} className={status ? "invisible block w-full" : "block w-full cursor-zoom-in"}
+      onClick={event => {
+        const rect = event.currentTarget.getBoundingClientRect();
+        focusAt((event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
+      }}
       role="img" aria-label={`${mode} at ${mm(height)} mm above original base.${mode === "Both" ? " Before dashed, After solid." : ""}`} />
     {status ? <div className="h-5"><p role="status" className="absolute inset-0 grid place-items-center">{status}</p></div> : <>
       <div aria-hidden className="flex h-5 items-center gap-2 text-xs">
         <span className="shrink-0 border-b-2" style={{ width: bar * scale / pixels * 100 + "%" }} />
         {mm(bar)} mm · {view.zoom}×
       </div>
+      {outside && <p role="status" className="pointer-events-none absolute inset-0 grid place-items-center p-3 text-center text-sm">
+        Outlines outside this view. Pan or choose Fit.
+      </p>}
       <p role="status" className={missing || uncertain ? "px-2 pb-1 text-xs text-amber-200" : "sr-only"}>
         {missing ? `No outline at this height for ${missing}. ` : "Both shapes cross this height. "}
         {uncertain && "This cut touches an edge. Try a nearby height."}

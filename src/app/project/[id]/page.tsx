@@ -361,8 +361,8 @@ function ProjectWorkspace({ id }: { id: string }) {
 
   const latestGeneration = useMemo(() => {
     if (pinnedGenerationId) {
-      const pinned = generations.find((g) => g.id === pinnedGenerationId);
-      if (pinned) return pinned;
+      // A missing selection must never make another STL the edit or download target.
+      return generations.find(g => g.id === pinnedGenerationId) ?? null;
     }
     for (let i = generations.length - 1; i >= 0; i--) {
       if (generations[i].has_stl) return generations[i];
@@ -376,7 +376,8 @@ function ProjectWorkspace({ id }: { id: string }) {
     [generations]
   );
 
-  const showViewer = Boolean(latestGeneration || guided || (!referenceSets.length && !showDraft && !working));
+  const selectionMissing = !!pinnedGenerationId && !latestGeneration;
+  const showViewer = Boolean(latestGeneration || selectionMissing || guided || (!referenceSets.length && !showDraft && !working));
   const canGenerate = methods.some(m => m.available && m.value === "generated-image");
 
   const lastGeneration = generations[generations.length - 1] ?? null;
@@ -392,10 +393,16 @@ function ProjectWorkspace({ id }: { id: string }) {
   const sourceReport = parseJson<MeshReport>(sourceJob?.report_json ?? null);
 
   const selectedReport = editReport ?? sourceReport;
-  const editor = useMeshEditor(id, latestGeneration, meshPreview, setMeshPreview, async generationId => {
-    await load();
-    setPinnedGenerationId(generationId);
-  });
+  const editor = useMeshEditor(id, latestGeneration, meshPreview, setMeshPreview, child => {
+    // The save receipt already includes the complete version. Invalidate older
+    // reads and select it before refreshing optional project data.
+    latestProjectRead.current = ++readSequence.current;
+    setGenerations(previous => previous.some(item => item.id === child.id)
+      ? previous.map(item => item.id === child.id ? child : item)
+      : [...previous, child]);
+    setPinnedGenerationId(child.id);
+    void load();
+  }, accessVersion);
   const version = latestGeneration ? generations.indexOf(latestGeneration) + 1 : 0;
   const review = parseJson<RenderReview>(latestGeneration?.review_json ?? null);
   const printability = parseJson<PrintabilityCritique>(
@@ -454,7 +461,7 @@ function ProjectWorkspace({ id }: { id: string }) {
 
   function sendMessage() {
     const text = input.trim();
-    if (!text || busy) return;
+    if (!text || busy || selectionMissing || editor.busy) return;
     setInput("");
     void refine(text);
   }
@@ -686,17 +693,22 @@ function ProjectWorkspace({ id }: { id: string }) {
         {showViewer && (
         <section className="flex min-w-0 flex-col self-start rounded-xl border border-border bg-surface lg:sticky lg:top-4">
           <div className="shrink-0 overflow-hidden rounded-t-xl">
-            <ModelViewer
+            {selectionMissing ? (
+              <div role="alert" className="p-4 text-sm">
+                <p>The selected version is unavailable. Refresh or select a saved version.</p>
+                <button type="button" className="min-h-11 underline" onClick={() => void load()}>Refresh versions</button>
+              </div>
+            ) : <ModelViewer
               layerVersion={layers && latestGeneration ? { id: latestGeneration.id, version } : undefined}
               report={selectedReport ?? undefined}
               repair={editor.repair}
               showMeasurements
               url={latestGeneration ? `/api/files/${latestGeneration.id}/stl?private=1` : null}
               colorUrl={latestGeneration?.scad_code ? `/api/files/${latestGeneration.id}/preview` : undefined}
-            />
+            />}
           </div>
           <div className="min-w-0">
-          {versions.length > 1 && (
+          {(versions.length > 1 || selectionMissing) && (
             <div className="border-t border-border px-4 py-2">
               <p className="mb-1.5 text-[10px] uppercase tracking-wide text-neutral-500">
                 Versions · {versions.length}
@@ -1086,7 +1098,7 @@ function ProjectWorkspace({ id }: { id: string }) {
             />
             <button
               type="submit"
-              disabled={busy || !input.trim()}
+              disabled={busy || selectionMissing || editor.busy || !input.trim()}
               className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
             >
               Send

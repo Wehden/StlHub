@@ -1,5 +1,5 @@
 "use client";
-import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Component, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { previewSaveBlocked } from "@/lib/guidedInspection";
 import { readApiResponse, requestFailure } from "@/lib/clientResponse";
 import { PrintCheck } from "./PrintCheck";
@@ -181,14 +181,16 @@ function EditFailure({ message }: { message: string }) {
 }
 
 export function useMeshEditor(projectId: string, generation: Generation | null, preview: MeshPreview | null,
-  onPreview: (preview: MeshPreview | null) => void, onSaved: (generationId: string) => Promise<void>) {
+  onPreview: (preview: MeshPreview | null) => void, onSaved: (child: Generation) => void, accessVersion: RefObject<number>) {
   const [active, setActive] = useState<string | null>(null);
   const lock = useRef(false);
   const [failure, setFailure] = useState<{source: string; message: string; quick: boolean} | null>(null);
   const error = failure?.source === generation?.id ? failure?.message : null;
   async function request(body: object, quick = false) {
     if (lock.current || !generation || (!("previewId" in body) && preview)) return;
-    if ("previewId" in body && preview && previewSaveBlocked(preview.parent, generation?.id ?? null, preview.created, Date.now())) return;
+    if ("previewId" in body && (!preview || preview.id !== body.previewId ||
+        previewSaveBlocked(preview.parent, generation.id, preview.created, Date.now()))) return;
+    const access = accessVersion.current;
     lock.current = true;
     setActive(quick ? generation.id : "control");
     setFailure(null);
@@ -199,13 +201,21 @@ export function useMeshEditor(projectId: string, generation: Generation | null, 
         body: JSON.stringify(body),
       });
       const data = await readApiResponse(response);
-      if (data.preview) onPreview(data.preview);
-      else {
+      if (access !== accessVersion.current) return;
+      if ("previewId" in body) {
+        const child = data.generation as Generation | undefined;
+        if (!child?.has_stl || !child.id || child.project_id !== projectId || child.id === generation.id ||
+            child.parent_generation_id !== generation.id)
+          throw new Error("Couldn’t confirm the saved version. Reload this project to check it.");
+        onSaved(child);
         onPreview(null);
-        await onSaved(data.generation.id);
+      } else {
+        if (!data.preview?.id || data.preview.parent !== generation.id)
+          throw new Error("Couldn’t match this preview to the selected version.");
+        onPreview(data.preview);
       }
     } catch (error) {
-      if (generation) setFailure({
+      if (access === accessVersion.current) setFailure({
         source: generation.id, quick, message: requestFailure(error),
       });
     } finally {
