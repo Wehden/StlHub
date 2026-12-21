@@ -600,6 +600,7 @@ test("an absent pinned version offers refresh without substituting another downl
   await page.evaluate(()=>window.dispatchEvent(new Event("pageshow")));
   const refresh=page.getByRole("button",{name:"Refresh versions"});
   await expect(refresh).toBeVisible();
+  await expect(page.getByText("No successful render yet")).toHaveCount(0);
   const link=page.getByRole("link",{name:"Download STL",exact:true});
   await expect(link).toHaveCount(0);
   await expect(page.getByRole("button",{name:"Fix holes"})).toHaveCount(0);
