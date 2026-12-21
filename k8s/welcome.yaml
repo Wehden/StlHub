@@ -7,6 +7,7 @@ metadata:
   namespace: stlhub
 spec:
   replicas: 1
+  minReadySeconds: 5
   selector:
     matchLabels:
       app.kubernetes.io/name: stlhub-welcome
@@ -31,6 +32,10 @@ spec:
           resources:
             requests: {cpu: 10m, memory: 32Mi}
             limits: {cpu: 100m, memory: 64Mi}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           readinessProbe:
             httpGet: {path: /, port: http}
           livenessProbe:
