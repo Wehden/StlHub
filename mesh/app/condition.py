@@ -634,6 +634,25 @@ def _serialize(mesh, path):
     return result
 
 
+def _check_candidate(mesh, deadline):
+    """Screen the reloaded proposal. A refusal still permits the full baseline."""
+    from .quality import assess
+
+    check_time(deadline)
+    if not mesh.is_volume:
+        raise Refusal("the saved candidate failed topology checks")
+    quality = assess(mesh)
+    check_time(deadline)
+    if quality["degenerate_faces"]:
+        raise Refusal("the saved candidate has collapsed triangles")
+    contacts = quality.get("singular_vertices")
+    if type(contacts) is not int or contacts < 0:
+        raise Refusal("could not check the saved candidate for point contacts")
+    if contacts:
+        raise Refusal("surfaces on the saved candidate touch only at a point")
+    return quality
+
+
 def condition(
     glb_path: Path, stl_path: Path, target_max_mm: float = 60.0,
     *, allow_voxel_remesh: bool = False,
@@ -658,6 +677,7 @@ def condition(
     stl_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=stl_path.parent) as directory:
         path = Path(directory) / "candidate.stl"
+        candidate_quality = None
         if source.is_watertight and source.is_winding_consistent and (groups > 1 or source.is_volume):
             result = _serialize(baseline, path)
             report.rungs.append(Rung("closed shells", "not_needed", "Preserved geometry and shell winding"))
@@ -669,10 +689,10 @@ def condition(
                 candidate = _propose(source, report, deadline, report.scale_factor, budget)
                 check_time(deadline)
                 result = _serialize(candidate, path)
-                if (not result.is_volume or not result.nondegenerate_faces().all()
-                        or count_components(result) != groups - report.dropped_bodies):
+                if not result.is_volume or count_components(result) != groups - report.dropped_bodies:
                     raise Refusal("the saved candidate failed topology checks")
                 check_surface(baseline, result, deadline, budget)
+                candidate_quality = _check_candidate(result, deadline)
                 report.rungs.append(Rung("surface comparison", "passed",
                     "Both directions passed 0.15 mm at 95% of samples and 0.5 mm maximum including changed-face centers and vertices"))
                 report.rungs.append(Rung("voxel remesh", "not_needed", "already watertight"))
@@ -689,9 +709,7 @@ def condition(
                         rebuilt, voxel = rung_voxel_remesh(baseline.copy(), target_max_mm)
                         if voxel.result == "applied":
                             rebuilt = _serialize(rebuilt, path)
-                            check_time(deadline)
-                            if not rebuilt.is_volume or not rebuilt.nondegenerate_faces().all():
-                                raise Refusal("voxel result failed topology checks")
+                            candidate_quality = _check_candidate(rebuilt, deadline)
                             result = rebuilt
                     except _PROPOSAL_FAILURES:
                         voxel = Rung("voxel remesh", "failed", "Could not verify the rebuilt mesh")
@@ -709,6 +727,6 @@ def condition(
         report.watertight = bool(result.is_watertight)
         if baseline.is_volume and result.is_volume and not report.refused:
             report.volume_drift_pct = float((result.volume / baseline.volume - 1) * 100)
-        report.quality = assess(result)
+        report.quality = candidate_quality if candidate_quality is not None else assess(result)
         path.replace(stl_path)
     return report
