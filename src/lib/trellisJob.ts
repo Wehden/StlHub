@@ -2,16 +2,15 @@ import { collectTerminalMeshJobs, NOT_ADMITTED_STAGE } from "./meshCollection";
 import { trackAcceptedWork } from "./releaseControl";
 import fs from "node:fs";
 import path from "node:path";
-import { originalPath, RAW_DIR } from "./storage";
-import { fetchOriginalMesh } from "./mesh";
-import { setMeshMetadata } from "./queries";
-import { REFERENCE_DIR, referencePath, stlPath } from "./storage";
+import { printFrame, rawDigest, toPrintFrame } from "./trellisFrame";
+import { originalPath, RAW_DIR, REFERENCE_DIR, referencePath, stlPath, thumbnailPath } from "./storage";
 import { renderStlThumbnail } from "./openscad";
 import {
   acknowledgeRemoteJob,
   MeshTerminalError,
   ExportAdmissionError,
   fetchJobStl,
+  fetchOriginalMesh,
   getRemoteJob,
   submitTrellisJob,
   type TrellisOptions,
@@ -24,6 +23,7 @@ import {
   failJob,
   getJob,
   listActiveJobs,
+  setMeshMetadata,
   touchProject,
   updateJob,
 } from "./queries";
@@ -73,6 +73,7 @@ export async function startTrellisJob(
   options: StartTrellisOptions = {}
 ): Promise<JobRow> {
   const job = createJob(projectId, "trellis", {
+    requestedFrame: process.env.STL_TRELLIS_LEGACY_AXES === "1" ? null : printFrame,
     prompt: options.prompt ?? null,
     referenceSource: options.referenceSource ?? "upload",
     referenceModel: options.referenceModel ?? null,
@@ -290,15 +291,26 @@ async function advance(job: JobRow): Promise<void> {
 
 /** Also used when a locally timed-out job subsequently completes remotely. */
 export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): Promise<void> {
-  if (remote.status !== "done" || !job.remote_job_id || !getJob(job.id)) return;
+  if (remote.status !== "done" || !job.remote_job_id) return;
+  const currentJob = () => {
+    const row = getJob(job.id);
+    return row && row.status !== "done" && row.project_id === job.project_id &&
+      row.remote_job_id === job.remote_job_id ? row : null;
+  };
+  const persisted = currentJob();
+  if (!persisted) return;
+  const frame = persisted.requested_frame;
+  if (frame !== null && (frame !== printFrame || remote.job_id !== job.remote_job_id))
+    throw new Error("Cannot verify the reconstruction identity or coordinate system.");
   updateJob(job.id, { stage: "downloading mesh", progress: 0.9 });
 
   const generationId = job.id;
-  const stl = await fetchJobStl(job.remote_job_id);
+  const downloaded = await fetchJobStl(job.remote_job_id);
   // Transient archive failures use the existing polling retry/grace period.
   const original = await fetchOriginalMesh(job.remote_job_id);
   // A project can be deleted while the remote download is in flight.
-  if (!getJob(job.id)) return;
+  if (!currentJob()) return;
+  const stl = frame ? toPrintFrame(downloaded) : downloaded;
   fs.writeFileSync(stlPath(generationId), stl);
   if (original) {
     fs.mkdirSync(RAW_DIR, { recursive: true });
@@ -306,6 +318,7 @@ export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): P
   }
 
   const thumbnailOk = await renderStlThumbnail(generationId);
+  const digest = frame && original ? rawDigest(original) : null;
   const report = remote.report;
 
   // TRELLIS generations carry no OpenSCAD source; `source` is the discriminator.
@@ -314,11 +327,17 @@ export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): P
   const method =
     job.reference_source === "generated" ? "generated-image" : "uploaded-image";
   const committed = db.transaction(() => {
-    const current = getJob(job.id);
-    if (!current || current.status === "done") return false;
+    if (!currentJob()) return false;
     addGeneration(job.project_id, "", true, thumbnailOk, null, generationId, "trellis", method);
 
-    setMeshMetadata(generationId, { raw: Boolean(original) });
+    if (frame) {
+      // Older readers know only raw_available. Leave it false so that a
+      // downgrade cannot offer a sideways GLB edit on a converted version.
+      db.prepare("UPDATE generations SET stl_frame = ?, original_sha256 = ? WHERE id = ?")
+        .run(frame, digest, generationId);
+    } else {
+      setMeshMetadata(generationId, { raw: Boolean(original) });
+    }
     updateJob(job.id, {
       status: "done",
       error: null,
@@ -332,7 +351,13 @@ export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): P
     addMessage(job.project_id, "assistant", describeOutcome(report));
     return true;
   }).immediate();
-  if (!committed) return;
+  if (!committed) {
+    if (!getJob(job.id)) {
+      for (const file of [stlPath(generationId), originalPath(generationId), thumbnailPath(generationId)])
+        fs.rmSync(file, { force: true });
+    }
+    return;
+  }
   await acknowledgeRemoteJob(job.remote_job_id);
   db.prepare("UPDATE jobs SET mesh_acked = 1 WHERE id = ?").run(job.id);
   touchProject(job.project_id);

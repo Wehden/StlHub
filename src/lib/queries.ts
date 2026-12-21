@@ -231,6 +231,7 @@ export function createJob(
   options: {
     id?: string;
     prompt?: string | null;
+    requestedFrame?: string | null;
     referenceSource?: ReferenceSource;
     referenceModel?: string | null;
   } = {}
@@ -240,8 +241,8 @@ export function createJob(
   db.prepare(
     `INSERT INTO jobs
        (id, project_id, kind, status, stage, progress, created_at, updated_at,
-        prompt, reference_source, reference_model)
-     VALUES (?, ?, ?, 'queued', 'queued', 0, ?, ?, ?, ?, ?)`
+        prompt, reference_source, reference_model, requested_frame)
+     VALUES (?, ?, ?, 'queued', 'queued', 0, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     projectId,
@@ -250,7 +251,8 @@ export function createJob(
     now,
     options.prompt ?? null,
     options.referenceSource ?? "upload",
-    options.referenceModel ?? null
+    options.referenceModel ?? null,
+    options.requestedFrame ?? null
   );
   return getJob(id)!;
 }

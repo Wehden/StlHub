@@ -15,6 +15,8 @@
  * See docs/cluster-integration.md.
  */
 
+import { maxFrameBytes } from "./trellisFrame";
+
 const BASE_URL = (
   process.env.MESH_SERVICE_URL ?? "http://stlhub-mesh.stlhub.svc.cluster.local:8000"
 ).replace(/\/+$/, "");
@@ -132,7 +134,30 @@ export async function getRemoteJob(remoteJobId: string): Promise<RemoteJobStatus
   return job;
 }
 
-/** The conditioned, printable STL. Only valid once the job reports `done`. */
+/** Bound the actual response even if the transfer is chunked or compressed. */
+async function readMeshBytes(response: Response, limit: number): Promise<Buffer> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Missing mesh service response.");
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    if (Number(response.headers.get("content-length")) <= limit) {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return Buffer.concat(chunks, size);
+        size += value.byteLength;
+        if (size > limit) break;
+        chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      }
+    }
+    await reader.cancel();
+    throw new Error("Mesh service response exceeds the file size limit.");
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+/** The conditioned STL. Only valid once the job reports `done`. */
 export async function fetchJobStl(remoteJobId: string): Promise<Buffer> {
   const controller = new AbortController();
   // Mesh transfers are larger than the JSON calls and get their own budget.
@@ -146,7 +171,7 @@ export async function fetchJobStl(remoteJobId: string): Promise<Buffer> {
       if (res.status === 404 || res.status === 410) throw new MeshTerminalError(message);
       throw new Error(message);
     }
-    return Buffer.from(await res.arrayBuffer());
+    return await readMeshBytes(res, maxFrameBytes);
   } finally {
     clearTimeout(timer);
   }
@@ -172,7 +197,7 @@ export async function fetchOriginalMesh(remoteJobId: string): Promise<Buffer | n
   const res = await fetch(`${BASE_URL}/jobs/${encodeURIComponent(remoteJobId)}/original`, { signal: AbortSignal.timeout(120_000) });
   if (res.status === 404 || res.status === 410) return null;
   if (!res.ok) throw new Error(`Original mesh unavailable (${res.status})`);
-  return Buffer.from(await res.arrayBuffer());
+  return readMeshBytes(res, maxFrameBytes);
 }
 
 export async function operateMesh(bytes: Buffer, filename: string, operation: string, strength: string, rotation?: import("./meshOperations").Rotation): Promise<{ stl: string; source_stl: string; report: import("./meshOperations").OperationReport }> {
@@ -185,7 +210,9 @@ export async function operateMesh(bytes: Buffer, filename: string, operation: st
     const body = await response.json().catch(() => ({}));
     throw new Error(typeof body.detail === "string" ? body.detail : `Mesh service returned ${response.status}`);
   }
-  return response.json();
+  // Two base64 STLs and the diagnostic report.
+  const body = await readMeshBytes(response, 8 * Math.ceil(maxFrameBytes / 3) + 1024 * 1024);
+  return JSON.parse(body.toString("utf8"));
 }
 
 export async function acknowledgeRemoteJob(id: string) {

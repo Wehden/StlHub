@@ -1,3 +1,4 @@
+import { hasFramedSource } from "@/lib/trellisFrame";
 import { listReferenceSets } from "@/lib/referenceChoices";
 import { recoverMissingPreview } from "@/lib/previewRecovery";
 import { withAuthenticatedAdmission } from "@/lib/releaseControl";
@@ -31,7 +32,12 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   return privateJson({
     project,
     messages: getMessages(id),
-    generations: getGenerations(id),
+    generations: getGenerations(id).map(row => ({
+      ...row,
+      // Only readers that understand this frame may offer the archived GLB.
+      raw_available: row.stl_frame === null ? row.raw_available : Number(hasFramedSource(row)),
+      original_sha256: undefined,
+    })),
     jobs: listJobs(id),
     tasks: listBuildTasks(id),
     referenceSets: listReferenceSets(id),

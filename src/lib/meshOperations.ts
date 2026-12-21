@@ -2,6 +2,7 @@ import { db } from "./db";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { hasFramedSource, rawDigest, toPrintFrame } from "./trellisFrame";
 import { operateMesh } from "./mesh";
 import { editDirectory, originalPath, stlPath, thumbnailPath } from "./storage";
 import {
@@ -72,13 +73,21 @@ export async function previewMeshOperation(
   const parent = getGeneration(parentId);
   if (!parent || parent.project_id !== projectId || !parent.has_stl)
     throw new Error("Version not found");
-  if (original && !parent.raw_available)
+  const framed = original && hasFramedSource(parent);
+  if (original && !framed && (!parent.raw_available || parent.stl_frame !== null || parent.original_sha256 !== null))
     throw new Error(
       "Original reconstruction is not available for this version",
     );
   const source = original ? originalPath(parent.id) : stlPath(parent.id);
+  if (framed && (rotation !== undefined || !["repair", "smooth"].includes(operation)))
+    throw new Error("Choose repair or smoothing to use the original model.");
+  if (framed && !fs.existsSync(source))
+    throw new Error("The original model is unavailable. Use the saved STL.");
+  const bytes = fs.readFileSync(source);
+  if (framed && rawDigest(bytes) !== parent.original_sha256)
+    throw new Error("The original model changed. Use the saved STL.");
   const result = await operateMesh(
-    fs.readFileSync(source),
+    bytes,
     original ? "original.glb" : "version.stl",
     operation,
     strength,
@@ -89,6 +98,13 @@ export async function previewMeshOperation(
   // No asynchronous gap between this check and publication: deletion wins.
   if (!getOwnedProject(projectId, identity) || !getGeneration(parentId))
     throw new Error("Project or version was deleted");
+  const baseline = Buffer.from(result.source_stl, "base64");
+  const edited = Buffer.from(result.stl, "base64");
+  if (framed && (operation !== result.report.operation || result.report.rotation != null ||
+      (operation === "smooth" && result.report.strength !== strength)))
+    throw new Error("The edit does not match the requested operation.");
+  const before = framed ? toPrintFrame(baseline, true) : baseline;
+  const after = framed ? toPrintFrame(edited) : edited;
   const directory = editDirectory(projectId);
   fs.mkdirSync(directory, { recursive: true });
   for (const name of fs.readdirSync(directory)) {
@@ -103,14 +119,8 @@ export async function previewMeshOperation(
     report: result.report,
     created: Date.now(),
   };
-  fs.writeFileSync(
-    file(projectId, preview.id, "stl"),
-    Buffer.from(result.stl, "base64"),
-  );
-  fs.writeFileSync(
-    file(projectId, preview.id, "original.stl"),
-    Buffer.from(result.source_stl, "base64"),
-  );
+  fs.writeFileSync(file(projectId, preview.id, "stl"), after);
+  fs.writeFileSync(file(projectId, preview.id, "original.stl"), before);
   fs.writeFileSync(
     file(projectId, preview.id, "json"),
     JSON.stringify(preview),
