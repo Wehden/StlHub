@@ -13,9 +13,10 @@ import { ModelSelector, ModelProvenance } from "@/components/ModelSelector";
 import { MessageContent } from "@/components/MessageContent";
 import EngineeringReview from "@/components/EngineeringReview";
 import GuidedInspection from "@/components/GuidedInspection";
-import { MeshTools, MeshReport as OperationReportView } from "@/components/MeshTools";
+import { MeshTools, useMeshEditor, MeshReport as OperationReportView } from "@/components/MeshTools";
 import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
 import { ModelViewer } from "@/components/ModelViewer";
+import { COLLECTION_HELD } from "@/lib/types";
 import type {
   BuildMethod,
   Generation,
@@ -83,7 +84,10 @@ function ProjectWorkspace({ id }: { id: string }) {
     try { sessionStorage.setItem(dismissalKey, taskId); } catch { /* Keep the in-memory dismissal. */ }
   }
   const [showCode, setShowCode] = useState(false);
+  const [viewEpoch, setViewEpoch] = useState(0);
   const [notFound, setNotFound] = useState(false);
+  const [access, setAccess] = useState<"ready" | "checking" | "retry">("ready");
+  const verifiedOwner = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Hold the upload until the user explicitly submits reconstruction.
   const [pendingImage, setPendingImage] = useState<File | null>(null);
@@ -130,10 +134,20 @@ function ProjectWorkspace({ id }: { id: string }) {
     }
   }, [id]);
 
-  const apply = useCallback((data: ProjectSnapshot | null | undefined) => {
+  const apply = useCallback((data: ProjectSnapshot | null | undefined, checking = false) => {
+    function forgetOwner() {
+      verifiedOwner.current = null;
+      setMeshPreview(null);
+      setPinnedGenerationId(null);
+      setReviewWatch(null);
+      setConfirmDelete(false);
+      setInput("");
+      setPendingImage(null);
+      setError(null);
+    }
     if (data === undefined) return;
     if (data === null) {
-      accessVersion.current++;
+      setViewEpoch(++accessVersion.current);
       setProject(null);
       setMessages([]);
       setGenerations([]);
@@ -141,7 +155,11 @@ function ProjectWorkspace({ id }: { id: string }) {
       setTasks([]);
       setSubmittingId(null);
       setReferenceSets([]);
-      setNotFound(true);
+      // Returning to the tab unmounts private views while we check access.
+      // A confirmed denial also forgets the pending edit.
+      if (!checking) forgetOwner();
+      setNotFound(!checking);
+      setAccess(checking ? "checking" : "ready");
       return;
     }
     try {
@@ -151,6 +169,14 @@ function ProjectWorkspace({ id }: { id: string }) {
     setNotFound(false);
     setLayers(data.layerPreview === true);
     const snapshot = data.project as Project;
+    if (verifiedOwner.current && verifiedOwner.current !== snapshot.owner_identity) {
+      setViewEpoch(++accessVersion.current);
+      forgetOwner();
+      appliedProgress.current = 0;
+    }
+    if (!snapshot.owner_identity) setMeshPreview(null);
+    verifiedOwner.current = snapshot.owner_identity ?? null;
+    setAccess("ready");
     const staleProgress = data.sequence < appliedProgress.current;
     setProject(previous => previous && staleProgress
       ? { ...snapshot, brief: previous.brief } : snapshot);
@@ -184,21 +210,23 @@ function ProjectWorkspace({ id }: { id: string }) {
     };
   }, [fetchProject, apply]);
 
+  const revalidate = useCallback(() => {
+    apply(null, true);
+    const version = accessVersion.current;
+    fetchProject().then(data => apply(data)).catch(() => {
+      if (version === accessVersion.current) setAccess("retry");
+    });
+  }, [fetchProject, apply]);
+
   useEffect(() => {
-    let active = true;
-    const visible = () => {
-      if (document.hidden) return;
-      apply(null);
-      fetchProject().then((data) => { if (active) apply(data); }).catch(() => {});
-    };
+    const visible = () => { if (!document.hidden) revalidate(); };
     window.addEventListener("pageshow", visible);
     document.addEventListener("visibilitychange", visible);
     return () => {
-      active = false;
       window.removeEventListener("pageshow", visible);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [fetchProject, apply]);
+  }, [revalidate]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
@@ -223,7 +251,9 @@ function ProjectWorkspace({ id }: { id: string }) {
     let cancelled = false;
     const controller = new AbortController();
     let polling = false;
+    const epoch = accessVersion.current;
     const timer = setInterval(async () => {
+      if (epoch !== accessVersion.current) return;
       if (polling) return;
       polling = true;
       const sequence = ++readSequence.current;
@@ -244,6 +274,7 @@ function ProjectWorkspace({ id }: { id: string }) {
         if (Array.isArray(data.referenceSets)) setReferenceSets(data.referenceSets);
         setTasks(data.tasks);
         for (const task of data.tasks as BuildTask[]) {
+          if (version !== accessVersion.current) return;
           if (!["done", "error"].includes(task.status) || completedTasks.current.has(task.id)) continue;
           completedTasks.current.add(task.id);
           // Only deliver results from work observed as active on this page.
@@ -284,7 +315,9 @@ function ProjectWorkspace({ id }: { id: string }) {
     if (!task || task.status !== "done" || !task.result || completedTasks.current.has(task.id)) return;
     completedTasks.current.add(task.id);
     const result = JSON.parse(task.result);
+    const version = accessVersion.current;
     Promise.resolve().then(() => {
+      if (version !== accessVersion.current) return;
       const preview = result.preview as MeshPreview | undefined;
       // Task results are immutable. A direct mesh save can supersede a preview
       // without adding a later chat task, including after a page reload.
@@ -302,7 +335,9 @@ function ProjectWorkspace({ id }: { id: string }) {
   // polls rather than holding a request open.
   useEffect(() => {
     if (activeJobs.length === 0) return;
+    const epoch = accessVersion.current;
     const timer = setInterval(async () => {
+      if (epoch !== accessVersion.current) return;
       const version = accessVersion.current;
       let anyFinished = false;
       for (const job of activeJobs) {
@@ -320,8 +355,10 @@ function ProjectWorkspace({ id }: { id: string }) {
   }, [activeJobs, load, apply]);
 
   useEffect(() => {
-    if (!reviewWatch) return;
+    if (!reviewWatch || access !== "ready") return;
+    const epoch = accessVersion.current;
     const timer = setInterval(async () => {
+      if (epoch !== accessVersion.current) return;
       const data = await fetchProject().catch(() => undefined);
       if (data === undefined) return;
       if (data === null) { apply(null); setReviewWatch(null); return; }
@@ -332,12 +369,14 @@ function ProjectWorkspace({ id }: { id: string }) {
       }
     }, 8000);
     return () => clearInterval(timer);
-  }, [reviewWatch, fetchProject, apply]);
+  }, [reviewWatch, access, fetchProject, apply]);
 
   const missingPreviews = generations.some(g => g.has_stl && !g.has_thumbnail);
   useEffect(() => {
-    if (!missingPreviews) return;
+    if (!missingPreviews || access !== "ready") return;
+    const epoch = accessVersion.current;
     const timer = setInterval(() => {
+      if (epoch !== accessVersion.current) return;
       void fetchProject().then(data => {
         if (data === undefined) return;
         if (data === null) { apply(null); return; }
@@ -349,7 +388,7 @@ function ProjectWorkspace({ id }: { id: string }) {
       }).catch(() => {});
     }, 10000);
     return () => clearInterval(timer);
-  }, [missingPreviews, fetchProject, apply]);
+  }, [missingPreviews, access, fetchProject, apply]);
 
   /** Seven minutes covers the vision client's worst case: three endpoints at 120s. */
   function watchForReview(data: { reviewPending?: boolean; generation?: Generation | null }) {
@@ -360,8 +399,8 @@ function ProjectWorkspace({ id }: { id: string }) {
 
   const latestGeneration = useMemo(() => {
     if (pinnedGenerationId) {
-      const pinned = generations.find((g) => g.id === pinnedGenerationId);
-      if (pinned) return pinned;
+      // A missing selection must never make another STL the edit or download target.
+      return generations.find(g => g.id === pinnedGenerationId) ?? null;
     }
     for (let i = generations.length - 1; i >= 0; i--) {
       if (generations[i].has_stl) return generations[i];
@@ -375,7 +414,8 @@ function ProjectWorkspace({ id }: { id: string }) {
     [generations]
   );
 
-  const showViewer = Boolean(latestGeneration || guided || (!referenceSets.length && !showDraft && !working));
+  const selectionMissing = !!pinnedGenerationId && !latestGeneration;
+  const showViewer = Boolean(latestGeneration || selectionMissing || guided || (!referenceSets.length && !showDraft && !working));
   const canGenerate = methods.some(m => m.available && m.value === "generated-image");
 
   const lastGeneration = generations[generations.length - 1] ?? null;
@@ -391,6 +431,16 @@ function ProjectWorkspace({ id }: { id: string }) {
   const sourceReport = parseJson<MeshReport>(sourceJob?.report_json ?? null);
 
   const selectedReport = editReport ?? sourceReport;
+  const editor = useMeshEditor(id, latestGeneration, meshPreview, setMeshPreview, child => {
+    // The save receipt already includes the complete version. Invalidate older
+    // reads and select it before refreshing optional project data.
+    latestProjectRead.current = ++readSequence.current;
+    setGenerations(previous => previous.some(item => item.id === child.id)
+      ? previous.map(item => item.id === child.id ? child : item)
+      : [...previous, child]);
+    setPinnedGenerationId(child.id);
+    void load();
+  }, accessVersion);
   const version = latestGeneration ? generations.indexOf(latestGeneration) + 1 : 0;
   const review = parseJson<RenderReview>(latestGeneration?.review_json ?? null);
   const printability = parseJson<PrintabilityCritique>(
@@ -399,6 +449,7 @@ function ProjectWorkspace({ id }: { id: string }) {
 
   function renameIfFirstTurn(text: string) {
     if (!project || messages.length > 0) return;
+    const version = accessVersion.current;
     const autoName = text.length > 40 ? `${text.slice(0, 40)}…` : text;
     fetch(`/api/projects/${id}`, {
       method: "PATCH",
@@ -406,21 +457,23 @@ function ProjectWorkspace({ id }: { id: string }) {
       body: JSON.stringify({ name: autoName }),
     })
       .then((r) => r.json())
-      .then((d) => setProject(d.project))
+      .then((d) => { if (version === accessVersion.current && d.project) setProject(d.project); })
       .catch(() => {});
   }
 
   async function deleteProject() {
+    const version = accessVersion.current;
     setDeleting(true);
     try {
       const res = await fetch(`/api/projects/${id}`, { method: "DELETE" });
+      if (version !== accessVersion.current) return;
       if (res.ok) {
         router.push("/app");
         return;
       }
       setError("Could not delete this model.");
     } catch {
-      setError("Could not delete this model.");
+      if (version === accessVersion.current) setError("Could not delete this model.");
     } finally {
       setDeleting(false);
       setConfirmDelete(false);
@@ -428,6 +481,7 @@ function ProjectWorkspace({ id }: { id: string }) {
   }
 
   async function changeModel(model: ModelChoice) {
+    const version = accessVersion.current;
     if (busy) return;
     setSending(true);
     setError(null);
@@ -438,10 +492,11 @@ function ProjectWorkspace({ id }: { id: string }) {
         body: JSON.stringify({ model }),
       });
       const data = await response.json();
+      if (version !== accessVersion.current) return;
       if (!response.ok) throw new Error(data.error ?? "Could not save model selection.");
       setProject(data.project);
     } catch (error) {
-      setError(error instanceof Error ? error.message : "Could not save model selection.");
+      if (version === accessVersion.current) setError(error instanceof Error ? error.message : "Could not save model selection.");
     } finally {
       setSending(false);
     }
@@ -449,7 +504,7 @@ function ProjectWorkspace({ id }: { id: string }) {
 
   function sendMessage() {
     const text = input.trim();
-    if (!text || busy) return;
+    if (!text || busy || selectionMissing || editor.busy) return;
     setInput("");
     void refine(text);
   }
@@ -457,6 +512,7 @@ function ProjectWorkspace({ id }: { id: string }) {
   /** A follow-up in the thread: carries history and previous-attempt feedback. */
   async function refine(text: string) {
     if (!text) return;
+    const version = accessVersion.current;
     setError(null);
     setSending(true);
     setMessages((prev) => [
@@ -477,6 +533,7 @@ function ProjectWorkspace({ id }: { id: string }) {
         body: JSON.stringify({ message: text, generationId: latestGeneration?.id }),
       });
       const data = await readApiResponse(res);
+      if (version !== accessVersion.current) return;
       if (!res.ok) {
         setError(data.error ?? "Something went wrong.");
         await load();
@@ -500,7 +557,7 @@ function ProjectWorkspace({ id }: { id: string }) {
       if (data.generation?.has_stl) setPinnedGenerationId(null);
       renameIfFirstTurn(text);
     } catch (error) {
-      setError(requestFailure(error));
+      if (version === accessVersion.current) setError(requestFailure(error));
     } finally {
       setSending(false);
     }
@@ -574,6 +631,7 @@ function ProjectWorkspace({ id }: { id: string }) {
   }
 
   async function uploadImage(file: File, mode: "auto" | "trellis") {
+    const version = accessVersion.current;
     setError(null);
     setSending(true);
     const instruction = input.trim();
@@ -587,6 +645,7 @@ function ProjectWorkspace({ id }: { id: string }) {
 
       const res = await fetch(`/api/projects/${id}/image`, { method: "POST", body: form });
       const data = await readApiResponse(res);
+      if (version !== accessVersion.current) return;
       if (!res.ok) {
         setError(data.error ?? "The image could not be processed.");
         return;
@@ -598,13 +657,20 @@ function ProjectWorkspace({ id }: { id: string }) {
       // Either path may have added messages, a generation, or a job.
       watchForReview(data);
       await load();
-      renameIfFirstTurn(instruction || file.name);
+      if (version === accessVersion.current) renameIfFirstTurn(instruction || file.name);
     } catch (error) {
-      setError(requestFailure(error));
+      if (version === accessVersion.current) setError(requestFailure(error));
     } finally {
       setSending(false);
       if (fileRef.current) fileRef.current.value = "";
     }
+  }
+
+  if (access === "checking" || access === "retry") {
+    return <main className="m-auto p-6 text-center">
+      <p role="status">{access === "checking" ? "Checking access…" : "Couldn’t refresh this model."}</p>
+      {access === "retry" && <button type="button" className="mt-3 min-h-11 rounded-md border border-border px-4" onClick={revalidate}>Try again</button>}
+    </main>;
   }
 
   if (notFound) {
@@ -681,16 +747,22 @@ function ProjectWorkspace({ id }: { id: string }) {
         {showViewer && (
         <section className="flex min-w-0 flex-col self-start rounded-xl border border-border bg-surface lg:sticky lg:top-4">
           <div className="shrink-0 overflow-hidden rounded-t-xl">
-            <ModelViewer
+            {selectionMissing ? (
+              <div role="alert" className="p-4 text-sm">
+                <p>The selected version is unavailable. Refresh or select a saved version.</p>
+                <button type="button" className="min-h-11 underline" onClick={() => void load()}>Refresh versions</button>
+              </div>
+            ) : <ModelViewer
               layerVersion={layers && latestGeneration ? { id: latestGeneration.id, version } : undefined}
               report={selectedReport ?? undefined}
+              repair={editor.repair}
               showMeasurements
               url={latestGeneration ? `/api/files/${latestGeneration.id}/stl?private=1` : null}
               colorUrl={latestGeneration?.scad_code ? `/api/files/${latestGeneration.id}/preview` : undefined}
-            />
+            />}
           </div>
           <div className="min-w-0">
-          {versions.length > 1 && (
+          {(versions.length > 1 || selectionMissing) && (
             <div className="border-t border-border px-4 py-2">
               <p className="mb-1.5 text-[10px] uppercase tracking-wide text-neutral-500">
                 Versions · {versions.length}
@@ -736,7 +808,7 @@ function ProjectWorkspace({ id }: { id: string }) {
             <span className="text-xs text-neutral-500">
               {latestGeneration
                 ? `Version ${version}`
-                : lastGeneration?.error ? "Last generation failed to compile" : "No successful render yet"}
+                : selectionMissing ? "Choose a saved version" : lastGeneration?.error ? "Last generation failed to compile" : "No successful render yet"}
             </span>
             <div className="flex gap-3">
               {latestGeneration?.scad_code && <button
@@ -759,12 +831,15 @@ function ProjectWorkspace({ id }: { id: string }) {
           </div>
         </section>
         )}
-        <div className="min-w-0 space-y-3">
+        <div key={viewEpoch} className="min-w-0 space-y-3">
         {showViewer && <section className="overflow-hidden rounded-xl border border-border bg-surface">
           <GuidedInspection active={guided} project={project} generation={latestGeneration} version={version} sourceReport={sourceReport} preview={meshPreview}>
-          <MeshTools version={version} quality={selectedReport?.quality} alternateView={guided ? "Expert" : "Guided inspection"} onToggleView={() => setGuided(value => !value)} onSelectSource={setPinnedGenerationId} projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} onSaved={async (generationId) => { await load(); setPinnedGenerationId(generationId); }} />
-          {editReport && <div className="px-4 pb-2"><OperationReportView key={latestGeneration?.id} report={editReport}/></div>}
-          <EngineeringReview projectId={id} generation={latestGeneration} busy={busy} onQueued={task => setTasks(previous => [task, ...previous.filter(t => t.id !== task.id)])} />
+          <MeshTools version={version} quality={selectedReport?.quality} alternateView={guided ? "Expert" : "Guided inspection"} onToggleView={() => setGuided(value => !value)} onSelectSource={setPinnedGenerationId} projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} editor={editor} />
+          {editReport && <div className="px-4 pb-2"><OperationReportView key={latestGeneration?.id} report={editReport} saved/></div>}
+          <EngineeringReview key={latestGeneration?.id} projectId={id} generation={latestGeneration} busy={busy} onQueued={task => {
+            if (viewEpoch !== accessVersion.current) return;
+            setTasks(previous => [task, ...previous.filter(t => t.id !== task.id)]);
+          }} />
           </GuidedInspection>
           {latestGeneration && <details key={latestGeneration.id} className="border-t border-border px-4 py-3 text-xs text-neutral-300">
             <summary className="cursor-pointer text-sm">Version details</summary>
@@ -951,14 +1026,18 @@ function ProjectWorkspace({ id }: { id: string }) {
                     )}
                     <JobTiming job={job} />
                     {job.status === "error" && <button type="button" className="mt-2 rounded border border-border px-3 py-2" onClick={async () => {
+                      const version = accessVersion.current;
                       setError(null);
                       try {
                         const response = await fetch(`/api/jobs/${job.id}/retry`, { method: "POST" });
                         const result = await response.json();
+                        if (version !== accessVersion.current) return;
                         if (!response.ok) throw new Error(result.error || "Retry unavailable");
                         await load();
-                      } catch (error) { setError(requestFailure(error)); }
-                    }}>Retry saved reference</button>}
+                      } catch (error) {
+                        if (version === accessVersion.current) setError(requestFailure(error));
+                      }
+                    }}>{job.stage === COLLECTION_HELD ? "Retry download" : "Retry saved reference"}</button>}
                     {job.error && <p className="mt-1 text-red-400">{job.error}</p>}
                     {report?.refused && (
                       <p className="mt-1 text-amber-400">Ladder refused: {report.refused}</p>
@@ -1080,7 +1159,7 @@ function ProjectWorkspace({ id }: { id: string }) {
             />
             <button
               type="submit"
-              disabled={busy || !input.trim()}
+              disabled={busy || selectionMissing || editor.busy || !input.trim()}
               className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
             >
               Send

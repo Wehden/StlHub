@@ -12,11 +12,15 @@ const report = { operation: "orient", rotation: { axis: "x", degrees: 90 }, stre
 function generation(id: string, source = "imported") {
   return { id, project_id: "qa-guided", created_at: 1000, has_stl: 1, has_thumbnail: 1, scad_code: "", error: null, source, method: source === "imported" ? "imported-stl" : "uploaded-image", caption: null, caption_tags: null, review_matches: null, review_json: null, printability_json: null, vlm_endpoint: null, model_attribution: null, raw_available: 0, operation_report: null as string | null, engineering_review: null, parent_generation_id: null as string | null };
 }
-async function fixture(page: Page, options: { delayed?: boolean; expired?: boolean; empty?: boolean; fail?: boolean; material?: boolean; colored?: boolean; invalid?: boolean; thin?: boolean; stalePreview?: boolean; proposals?: boolean } = {}) {
+async function fixture(page: Page, options: { delayed?: boolean; expired?: boolean; empty?: boolean; fail?: boolean; material?: boolean; colored?: boolean; invalid?: boolean; thin?: boolean; broken?: boolean; stalePreview?: boolean; proposals?: boolean } = {}) {
   let owner = "qa@example.invalid";
   const versions = options.empty ? [] : [generation("version-a"), generation("version-b", "trellis")];
   if (options.thin) versions[1].operation_report = JSON.stringify({
     ...report, quality: { thin_region_screen: { samples: 256, below_screening_distance: 230, screening_distance_mm: 0.4 } },
+  });
+  if (options.broken) versions[1].operation_report = JSON.stringify({
+    ...report, watertight: false, quality: { boundary_edges: 182, nonmanifold_edges: 116,
+      surface_components: 130, warnings: [], unchecked: [], thin_region_screen: null },
   });
   if (options.colored) versions[1].scad_code = "cube(1);";
   const created = Date.now() - 10000;
@@ -29,6 +33,7 @@ async function fixture(page: Page, options: { delayed?: boolean; expired?: boole
   let colorLoaded = false;
   let release: (() => void) | undefined;
   let previewRequested = false;
+  let previewNumber = 0;
   let saved = false;
   await page.route("**/api/**", async route => {
     const request = route.request();
@@ -52,7 +57,7 @@ async function fixture(page: Page, options: { delayed?: boolean; expired?: boole
       if (options.fail) return route.fulfill({ status: 503, json: { error: "Mesh service is unavailable. Retry later." } });
       previewRequested = true;
       if (options.delayed) await new Promise<void>(resolve => { release = resolve; });
-      return route.fulfill({ json: { preview: { id: "preview-a", parent: body.generationId, original: false, created: Date.now() - (options.expired ? 31 * 60_000 : 0), report: { ...report, material_change: Boolean(options.material) } } } });
+      return route.fulfill({ json: { preview: { id: "preview-" + ++previewNumber, parent: body.generationId, original: false, created: Date.now() - (options.expired ? 31 * 60_000 : 0), report: { ...report, material_change: Boolean(options.material) } } } });
     }
     if (url.pathname === "/api/files/version-b/stl") return route.fulfill({ contentType: "model/stl", body: options.thin ? stl.replaceAll("vertex 0 0 1", "vertex 0 0 0.15") : binaryTriangle(options.invalid ? NaN : 3) });
     if (url.pathname === "/api/files/version-b/preview") {
@@ -285,6 +290,159 @@ test("a watertight thin shell shows the risk only on the affected version", asyn
   await expect(inspect).toHaveCount(0);
 });
 
+test("returning to a tab restores the same unsaved preview only after revalidation",async ({page})=>{
+  await fixture(page,{material:true});
+  await select(page,1);
+  const posts: unknown[] = [];
+  await page.route("**/qa-guided/mesh**", route=>{
+    if(route.request().method()==="POST") posts.push(route.request().postDataJSON());
+    return route.fallback();
+  });
+  await page.getByRole("button",{name:"Rotate",exact:true}).click();
+  await page.getByRole("button",{name:"Preview change"}).click();
+  const dialog=page.getByRole("dialog",{name:"Mesh operation preview"});
+  const check=dialog.getByRole("checkbox");
+  const save=dialog.getByRole("button",{name:"Save as new version"});
+  await check.check();
+  await expect(save).toBeEnabled();
+  let release!:()=>void;
+  const waiting=new Promise<void>(resolve=>{release=resolve});
+  let reads=0;
+  await page.route("**/api/projects/qa-guided",async route=>{
+    if(++reads===1) await waiting;
+    if(reads===2) return route.fulfill({status:503});
+    return route.fallback();
+  });
+  try {
+    await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+    await expect.poll(()=>reads).toBe(1);
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText("Guided QA")).toHaveCount(0);
+  } finally {release();}
+  await expect(check).toBeEnabled();
+  await expect(check).not.toBeChecked();
+  await expect(save).toBeDisabled();
+  await page.evaluate(()=>window.dispatchEvent(new Event("pageshow")));
+  await expect(page.getByRole("button",{name:"Try again"})).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button",{name:"Try again"}).click();
+  await check.check();
+  await save.click();
+  await expect(page.getByRole("link",{name:"Download STL",exact:true})).toHaveAttribute("href",/version-c/);
+  expect(posts).toHaveLength(2);
+  expect(posts[1]).toMatchObject({previewId:"preview-1"});
+});
+
+for(const change of ["denied","new owner"]) test("unsaved preview is forgotten after access changes · "+change,async ({page})=>{
+  const state=await fixture(page);
+  await page.getByRole("button",{name:"Rotate",exact:true}).click();
+  await page.getByRole("button",{name:"Preview change"}).click();
+  const dialog=page.getByRole("dialog",{name:"Mesh operation preview"});
+  await expect(dialog).toBeVisible();
+  let reads=0;
+  await page.route("**/api/projects/qa-guided",route=>{
+    if(++reads===1 && change==="denied") return route.fulfill({status:403});
+    return route.fallback();
+  });
+  if(change==="new owner") state.owner("new@example.invalid");
+  await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await expect.poll(()=>reads).toBe(1);
+  if(change==="denied") {
+    await expect(page.getByText(/model is unavailable/i)).toBeVisible();
+    await page.evaluate(()=>window.dispatchEvent(new Event("pageshow")));
+  }
+  await expect(page.getByRole("heading",{name:"Guided QA"})).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Rotate",exact:true})).toBeEnabled();
+});
+
+test("a late rename cannot replace a newly verified owner's project",async ({page})=>{
+  const state=await fixture(page);
+  let started=false, finish!:()=>void;
+  const delayed=new Promise<void>(resolve=>{finish=resolve});
+  await page.route("**/api/projects/qa-guided/chat",route=>route.fulfill({json:{
+    assistantMessage:{id:"reply",role:"assistant",content:"Done"},
+  }}));
+  await page.route("**/api/projects/qa-guided",async route=>{
+    if(route.request().method()!=="PATCH") return route.fallback();
+    started=true;
+    await delayed;
+    return route.fulfill({json:{project:{id:"qa-guided",name:"Private draft",owner_identity:"qa@example.invalid"}}});
+  });
+  const response=page.waitForResponse(r=>r.request().method()==="PATCH");
+  try {
+    await page.getByRole("textbox").fill("Private draft");
+    await page.getByRole("button",{name:"Send",exact:true}).click();
+    await expect.poll(()=>started).toBe(true);
+    state.owner("new@example.invalid");
+    await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByText("Done",{exact:true})).toHaveCount(0);
+    await expect(page.getByRole("heading",{name:"Guided QA"})).toBeVisible();
+  } finally {finish();}
+  await (await response).finished();
+  await page.evaluate(()=>window.dispatchEvent(new Event("resize")));
+  await page.getByRole("button",{name:"Rotate",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Guided QA"})).toBeVisible();
+});
+
+test("review polling cannot supersede a tab's access check", async ({page})=>{
+  await page.clock.install();
+  await fixture(page);
+  await page.route("**/api/projects/qa-guided/chat",route=>route.fulfill({json:{
+    assistantMessage:{id:"reply",role:"assistant",content:"Done"},
+    reviewPending:true, generation:generation("version-d"),
+  }}));
+  let reads=0, release!:()=>void;
+  const delay=new Promise<void>(resolve=>{release=resolve});
+  await page.route("**/api/projects/qa-guided",async route=>{
+    if(route.request().method()==="PATCH") return route.fallback();
+    if(++reads===1) await delay;
+    return route.fulfill({status:503});
+  });
+  await page.getByRole("textbox").fill("Test");
+  await page.getByRole("button",{name:"Send",exact:true}).click();
+  await expect(page.getByText("Done",{exact:true})).toBeVisible();
+  try {
+    await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByText("Checking access…")).toBeVisible();
+    await page.clock.fastForward(8500);
+  } finally {release();}
+  await expect(page.getByRole("button",{name:"Try again"})).toBeVisible();
+  expect(reads).toBe(1);
+});
+
+test("a previous owner's delayed review cannot start polling in a new session",async ({page})=>{
+  await page.clock.install();
+  const state=await fixture(page);
+  await page.getByText("Paid design review",{exact:true}).click();
+  let started=false, finish!:()=>void, polls=0;
+  const delayed=new Promise<void>(resolve=>{finish=resolve});
+  await page.route("**/api/projects/qa-guided/tasks",route=>{
+    polls++;
+    return route.fulfill({json:{tasks:[]}});
+  });
+  await page.route("**/api/projects/qa-guided/engineering-review",async route=>{
+    started=true;
+    await delayed;
+    return route.fulfill({json:{task:{id:"old",kind:"review",status:"queued"}}});
+  });
+  const response=page.waitForResponse(r=>r.url().endsWith("/engineering-review"));
+  try {
+    await page.getByRole("button",{name:"Paid review",exact:true}).click();
+    await expect.poll(()=>started).toBe(true);
+    state.owner("new@example.invalid");
+    const snapshot=page.waitForResponse(r=>r.url().endsWith("/qa-guided"));
+    await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+    await snapshot;
+    await expect(page.getByRole("heading",{name:"Guided QA"})).toBeVisible();
+  } finally {finish();}
+  await (await response).finished();
+  await page.getByRole("button",{name:"Rotate",exact:true}).click();
+  await page.clock.fastForward(2500);
+  await page.getByRole("button",{name:"Smooth surface",exact:true}).click();
+  expect(polls).toBe(0);
+});
+
 test("a later saved version supersedes the last chat preview on reload", async ({ page }) => {
   await fixture(page, { stalePreview: true });
   await page.reload();
@@ -331,8 +489,275 @@ test("shell preview explains changes and requires explicit acceptance", async ({
     await expect(dialog).toBeVisible();
   }
   await expect(dialog.getByText(/Saved STL ·/)).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Reset view" }).first().click();
   const save=dialog.getByRole("button",{name:"Save as new version"});
   await expect(save).toBeDisabled();
   await dialog.getByRole("checkbox",{name:/narrower openings/}).check();
   await expect(save).toBeEnabled();
+});
+
+test("a failed view requires a successful retry and fresh acknowledgement on a phone", async ({ page }) => {
+  await page.setViewportSize({width: 320, height: 568});
+  const state = await fixture(page, {material: true});
+  let before = 0, after = 0, edits = 0;
+  await page.route("**/qa-guided/mesh**", route => {
+    const request = route.request();
+    if (request.method() === "POST") {
+      if (!request.postDataJSON().previewId) edits++;
+      return route.fallback();
+    }
+    if (request.url().includes("original=1")) {
+      before++;
+      return route.fallback();
+    }
+    after++;
+    if (after === 1) return route.fulfill({status: 503});
+    if (after === 2) return route.fulfill({body: Buffer.alloc(84)});
+    if (after === 3) return route.fulfill({body: binaryTriangle(NaN)});
+    if (after === 4) return route.fulfill({body: binaryTriangle(0).fill(0, 96)});
+    return route.fallback();
+  });
+  await page.getByRole("button", {name: "Rotate", exact: true}).click();
+  await page.getByRole("button", {name: "Preview change"}).click();
+  const dialog = page.getByRole("dialog", {name: "Mesh operation preview"});
+  const check = dialog.getByRole("checkbox");
+  const save = dialog.getByRole("button", {name: "Save as new version"});
+  const retry = dialog.getByRole("button", {name: "Retry after view"});
+  for (let i = 1; i <= 4; i++) {
+    await expect.poll(() => after).toBe(i);
+    await expect(retry).toBeVisible();
+    await expect(check).toBeDisabled();
+    await expect(save).toBeDisabled();
+    await retry.press("Enter");
+  }
+  await expect(check).toBeEnabled();
+  await check.check();
+  await expect(save).toBeEnabled();
+  await dialog.locator("canvas").first().dispatchEvent("webglcontextlost");
+  await expect(dialog.getByRole("button", {name: "Retry before view"})).toBeVisible();
+  await expect(check).not.toBeChecked();
+  await expect(save).toBeDisabled();
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect({before, after, edits}).toEqual({before: 1, after: 5, edits: 1});
+  expect(state.saved()).toBe(false);
+  await dialog.getByRole("button", {name: "Discard preview"}).press("Enter");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("late preview data cannot enable a replacement comparison without both views", async ({page}) => {
+  const state = await fixture(page);
+  const releases: (() => void)[] = [];
+  await page.route("**/qa-guided/mesh?preview=*&original=1", async route => {
+    await new Promise<void>(resolve => releases.push(resolve));
+    await route.fallback();
+  });
+  await page.getByRole("button", {name: "Rotate", exact: true}).click();
+  const preview = page.getByRole("button", {name: "Preview change"});
+  const dialog = page.getByRole("dialog", {name: "Mesh operation preview"});
+  const save = dialog.getByRole("button", {name: "Save as new version"});
+  await preview.click();
+  await expect.poll(() => releases.length).toBe(1);
+  await expect(save).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await preview.click();
+  await expect.poll(() => releases.length).toBe(2);
+  releases[0]();
+  await expect(save).toBeDisabled();
+  expect(state.saved()).toBe(false);
+  releases[1]();
+  await expect(save).toBeEnabled();
+});
+
+test("open surfaces have no wall reading and repair is explicit, local and version-specific", async ({page}) => {
+  await fixture(page, {broken:true});
+  const warning = page.getByRole("region", {name:"Print check"});
+  const start = warning.getByRole("button", {name:"Preview fixing holes"});
+  let attempts = 0;
+  await page.route("**/api/projects/qa-guided/mesh", async route => {
+    expect(route.request().postDataJSON()).toEqual({operation:"repair",generationId:"version-b",original:false});
+    attempts++;
+    if (attempts === 1) return route.fulfill({status:422,json:{error:"Repair rejected: failed shape check"}});
+    return route.fulfill({json:{preview:{id:"repaired",parent:"version-b",original:false,created:Date.now(),
+      report:{...report,operation:"repair",input_watertight:false}}}});
+  });
+  await expect(warning.getByText(/Wall thickness is unknown/)).toBeVisible();
+  await expect(page.getByText("Show thin spots")).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Paid review"})).toHaveCount(0);
+  expect(attempts).toBe(0);
+  await start.click();
+  await expect(warning.getByText(/This version is unchanged/)).toBeVisible();
+  await expect(warning.getByText(/Repair rejected:/)).not.toBeVisible();
+  await warning.getByText("Why repair stopped").click();
+  await expect(warning.getByText(/Repair rejected:/)).toBeVisible();
+  await select(page, 1);
+  await expect(start).toHaveCount(0);
+  await expect(page.getByText(/Repair rejected:/)).toHaveCount(0);
+  await select(page, 2);
+  await start.click();
+  const dialog = page.getByRole("dialog", {name:"Mesh operation preview"});
+  await expect(dialog.getByText(/Repair closed the surface/)).toBeVisible();
+  await expect(dialog.getByRole("button",{name:"Save as new version"})).toBeEnabled();
+  await dialog.getByRole("button",{name:"Discard preview"}).click();
+  expect(attempts).toBe(2);
+});
+
+test("compare a smoothing cut at the same height without another edit or download", async ({page}) => {
+  await page.setViewportSize({width:320,height:568});
+  await fixture(page,{broken:true});
+  let edits=0, reads=0;
+  await page.route("**/qa-guided/mesh**", async route => {
+    if (route.request().method() === "GET") { reads++; return route.fallback(); }
+    edits++;
+    return route.fulfill({json:{preview:{id:"smoothed",parent:"version-b",original:false,created:Date.now(),
+      report:{...report,operation:"smooth",material_change:true,max_displacement_mm:.593,
+        input_watertight:false,watertight:false,quality:{boundary_edges:182,warnings:[]}}}}});
+  });
+  await page.getByRole("button",{name:"Smooth surface"}).click();
+  await page.getByRole("button",{name:"Preview change"}).click();
+  const preview=page.getByRole("dialog",{name:"Mesh operation preview"});
+  await expect(preview.getByText(/Smoothing moved the surface up to 0.59 mm/)).toBeVisible();
+  await expect(preview.getByText(/Gaps remain/)).toBeVisible();
+  await expect(preview.getByRole("button",{name:"Preview fixing holes"})).toHaveCount(0);
+  const compare=preview.getByRole("button",{name:"Compare a cut"});
+  await compare.press("Enter");
+  const cut=page.getByRole("dialog",{name:"Compare a cut"});
+  await expect(cut.getByRole("img",{name:/Both at 0.5 mm/})).toBeVisible();
+  const height=cut.getByRole("spinbutton",{name:/Height above original base/});
+  await height.fill("0.25");
+  await cut.getByRole("button",{name:"Before",exact:true}).click();
+  await expect(cut.getByRole("img",{name:/Before at 0.25 mm/})).toBeVisible();
+  await cut.getByRole("img").click({position: {x: 3, y: 4}});
+  await expect(cut.getByText(/2×/)).toBeVisible();
+  await cut.getByRole("button",{name:"Zoom in"}).click();
+  await expect(cut.getByText(/Outlines outside this view/)).toBeVisible();
+  await cut.getByRole("button",{name:"Fit"}).click();
+  await cut.getByRole("button",{name:"Zoom in"}).click();
+  await cut.getByRole("button",{name:"Pan right"}).click();
+  await cut.getByRole("button",{name:"After",exact:true}).click();
+  await expect(cut.getByRole("img",{name:/After at 0.25 mm/})).toBeVisible();
+  await height.fill("20");
+  await expect(height).toHaveAttribute("aria-invalid","true");
+  await expect(cut.getByRole("img")).toHaveCount(0);
+  await height.fill("0.25");
+  await cut.getByRole("slider").press("ArrowRight");
+  await expect(cut.getByRole("img",{name:/After at 0.251 mm/})).toBeVisible();
+  expect(await cut.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await page.setViewportSize({width:568,height:320});
+  await cut.getByRole("button",{name:"Fit"}).click();
+  expect(await cut.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(cut).toHaveCount(0);
+  await expect(compare).toBeFocused();
+  await expect(preview).toBeVisible();
+  await expect(preview.getByRole("checkbox")).not.toBeChecked();
+  await compare.click();
+  await expect(cut.getByRole("img")).toBeVisible();
+  await preview.locator("canvas").last().dispatchEvent("webglcontextlost");
+  await expect(cut).toHaveCount(0);
+  await expect(preview.getByRole("button",{name:/Retry after view/})).toBeVisible();
+  await expect(preview.getByRole("checkbox")).toBeDisabled();
+  await preview.getByRole("button",{name:"Discard preview"}).click();
+  expect({edits,reads}).toEqual({edits:1,reads:2});
+});
+
+test("a saved child stays selected even when the project refresh fails", async ({page}) => {
+  const state = await fixture(page);
+  await select(page,1);
+  const button = (name:string) => page.getByRole("button",{name,exact:true});
+  await button("Rotate").click();
+  await button("Preview change").click();
+  const save = button("Save as new version");
+  await expect(save).toBeEnabled();
+  let reads = 0, writes = 0;
+  await page.route("**/api/projects/qa-guided", route => {
+    reads++;
+    return route.fulfill({status:503});
+  });
+  await page.route("**/qa-guided/mesh", async route => {
+    if (route.request().postDataJSON().previewId) writes++;
+    else expect(route.request().postDataJSON().generationId).toBe("version-c");
+    await route.fallback();
+  });
+  await save.click();
+  await expect.poll(state.saved).toBe(true);
+  await expect.poll(()=>reads).toBeGreaterThan(0);
+  const link = page.getByRole("link",{name:"Download STL",exact:true});
+  await expect(link).toHaveAttribute("href", /version-c/);
+  await expect(page.getByText(/1 × 1 × 2 mm/)).toBeVisible();
+  await button("Rotate").click();
+  await button("Preview change").click();
+  await button("Discard preview").click();
+  expect(writes).toBe(1);
+  await page.unroute("**/api/projects/qa-guided");
+  await page.reload();
+  await expect(link).toHaveAttribute("href",/version-c/);
+});
+
+test("a delayed refresh cannot substitute a different version for the saved child", async ({page}) => {
+  await fixture(page);
+  await select(page,1);
+  await page.getByRole("button",{name:"Rotate",exact:true}).click();
+  await page.getByRole("button",{name:"Preview change"}).click();
+  const save=page.getByRole("button",{name:"Save as new version"});
+  await expect(save).toBeEnabled();
+  let finish!:()=>void;
+  const delayed = new Promise<void>(resolve => {finish=resolve});
+  let reads=0;
+  await page.route("**/api/projects/qa-guided", async route => {
+    if (++reads === 1) {
+      await delayed;
+      return route.fulfill({json:{project:{id:"qa-guided",owner_identity:"qa@example.invalid"},generations:[generation("version-b")],tasks:[],messages:[],jobs:[]}});
+    }
+    if (reads===2) return route.fallback();
+    return route.fulfill({status:403});
+  });
+  const link=page.getByRole("link",{name:"Download STL",exact:true});
+  try {
+    await save.click();
+    await expect.poll(()=>reads).toBe(1);
+    await expect(link).toHaveAttribute("href",/version-c/);
+    await page.evaluate(()=>window.dispatchEvent(new Event("pageshow")));
+    await expect.poll(()=>reads).toBe(2);
+    await expect(link).toHaveAttribute("href",/version-c/);
+  } finally {finish();}
+  await expect(page.getByRole("button",{name:/^Version 3,/})).toHaveAttribute("aria-pressed","true");
+  await page.evaluate(()=>window.dispatchEvent(new Event("pageshow")));
+  await expect.poll(()=>reads).toBe(3);
+  await expect(link).toHaveCount(0);
+  await expect(page.getByText(/model is unavailable/i)).toBeVisible();
+});
+
+test("a receipt for another parent cannot select its child", async ({page}) => {
+  await fixture(page);
+  await select(page,1);
+  await page.getByRole("button",{name:"Rotate",exact:true}).click();
+  await page.getByRole("button",{name:"Preview change"}).click();
+  const save=page.getByRole("button",{name:"Save as new version"});
+  await expect(save).toBeEnabled();
+  await page.route("**/qa-guided/mesh",route=>route.fulfill({json:{generation:{
+    ...generation("wrong"),parent_generation_id:"version-b",
+  }}}));
+  await save.click();
+  await expect(page.getByRole("alert").filter({hasText:/confirm the saved version/})).toBeVisible();
+  await page.getByRole("button",{name:"Discard preview"}).click();
+  await expect(page.getByRole("link",{name:"Download STL",exact:true})).toHaveAttribute("href",/version-a/);
+});
+
+test("an absent pinned version offers refresh without substituting another download or edit", async ({page}) => {
+  await fixture(page);
+  await select(page,1);
+  let reads=0;
+  await page.route("**/api/projects/qa-guided", route => ++reads === 1
+    ? route.fulfill({json:{project:{id:"qa-guided",owner_identity:"qa@example.invalid"},generations:[generation("version-b")],tasks:[],jobs:[],messages:[]}})
+    : route.fallback());
+  await page.evaluate(()=>window.dispatchEvent(new Event("pageshow")));
+  const refresh=page.getByRole("button",{name:"Refresh versions"});
+  await expect(refresh).toBeVisible();
+  await expect(page.getByText("No successful render yet")).toHaveCount(0);
+  const link=page.getByRole("link",{name:"Download STL",exact:true});
+  await expect(link).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Fix holes"})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:/^Version 1,/})).toHaveAttribute("aria-pressed","false");
+  await refresh.click();
+  await expect(link).toHaveAttribute("href",/version-a/);
 });

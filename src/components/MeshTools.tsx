@@ -1,8 +1,11 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { previewSaveBlocked } from "@/lib/guidedInspection";
+import { readApiResponse, requestFailure } from "@/lib/clientResponse";
 import { PrintCheck } from "./PrintCheck";
-import { ModelViewer } from "./ModelViewer";
+import { CompareCut } from "./CompareCut";
+import type { BufferGeometry } from "three";
+import { ModelViewer, type PreviewStatus } from "./ModelViewer";
 import type { Generation, MeshQuality } from "@/lib/types";
 import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
 
@@ -85,22 +88,43 @@ function dimensions(values: number[]) {
   return values.map(value => Number(value.toPrecision(6))).join(" × ");
 }
 
-export function MeshReport({ report }: { report: OperationReport }) {
+function EditSize({ values }: { values: { before_mm: number[]; after_mm: number[] } }) {
+  return <div className="space-y-1 text-sm">
+    <p>Before (X × Y × Z) · {dimensions(values.before_mm)} mm</p>
+    <p>After (X × Y × Z) · {dimensions(values.after_mm)} mm</p>
+  </div>;
+}
+
+function EditOutcome({ report }: { report: OperationReport }) {
+  const movement = report.max_displacement_mm;
+  const smooth = report.operation === "smooth";
+  return <div className="space-y-1 text-sm">
+    {!report.can_save && <p role="alert" className="text-amber-200">This edit failed the shape checks. Your version is unchanged.</p>}
+    {report.resize && <>
+      <EditSize values={report.resize} />
+      <p>Uniform scale · {Number(report.resize.factor.toPrecision(6))}×</p>
+      <p className="text-neutral-300">Each view fits its model independently. Compare the dimensions above.</p>
+    </>}
+    {report.thicken && <>
+      <EditSize values={report.thicken} />
+      {report.thicken.genus_before !== report.thicken.genus_after &&
+        <p className="text-amber-200">Some openings may have closed. Compare a cut through them.</p>}
+    </>}
+    {smooth && report.can_save && <p>{movement === 0 ? "Smoothing left the shape unchanged."
+      : `Smoothing moved the surface up to ${movement < 0.01 ? movement.toPrecision(2) : movement.toFixed(2)} mm.`}</p>}
+    {report.material_change && report.can_save && !smooth && !report.resize &&
+      <p className="text-amber-200">Largest sampled change · {movement.toFixed(2)} mm</p>}
+    {report.operation === "repair" && report.can_save && !report.input_watertight && report.watertight &&
+      <p>Repair closed the surface. Check that the openings you need are still there.</p>}
+    <PrintCheck report={report} preview />
+  </div>;
+}
+
+export function MeshReport({ report, saved = false }: { report: OperationReport; saved?: boolean }) {
   return (
     <div className="space-y-1 text-xs text-neutral-300">
-      {report.resize && (
-        <div className="space-y-1 text-sm">
-          <p>Before (X × Y × Z) · {dimensions(report.resize.before_mm)} mm</p>
-          <p>After (X × Y × Z) · {dimensions(report.resize.after_mm)} mm</p>
-          <p>Uniform scale · {Number(report.resize.factor.toPrecision(6))}×</p>
-        </div>
-      )}
-      {!report.can_save && <p role="alert" className="text-amber-200">This edit failed the shape checks. The original is unchanged.</p>}
-      {report.material_change && report.can_save && report.operation !== "resize" &&
-        <p className="text-amber-200">{report.operation === "smooth" ? "Largest vertex movement" : "Largest sampled change"} · {report.max_displacement_mm.toFixed(2)} mm</p>}
-      {report.thicken && report.thicken.genus_before !== report.thicken.genus_after && (
-        <p className="text-sm text-amber-200">Some openings may have closed. Compare both cross-sections.</p>
-      )}
+      {saved && report.thicken && report.thicken.genus_before !== report.thicken.genus_after &&
+        <p className="text-amber-200">Some openings may have closed. Check a cross-section.</p>}
       <details>
       <summary className="cursor-pointer py-2">Edit details</summary>
       <p>
@@ -108,6 +132,7 @@ export function MeshReport({ report }: { report: OperationReport }) {
         {report.faces_in.toLocaleString()} → {report.faces_out.toLocaleString()}{" "}
         triangles
       </p>
+      {saved && report.resize && <EditSize values={report.resize} />}
       {report.thicken && (
         <div className="space-y-1 text-sm">
           <p className="font-medium text-amber-300">
@@ -115,8 +140,7 @@ export function MeshReport({ report }: { report: OperationReport }) {
             {report.thicken.genus_before !== report.thicken.genus_after ? " · Fewer surface tunnels. Check for closed passages." : ""}
           </p>
           <p>Genus counts surface tunnels. Check critical openings in both cross-sections, even if the count stayed the same.</p>
-          <p>Before (X × Y × Z) · {dimensions(report.thicken.before_mm)} mm</p>
-          <p>After (X × Y × Z) · {dimensions(report.thicken.after_mm)} mm</p>
+          {saved && <EditSize values={report.thicken} />}
         </div>
       )}
       {!report.resize && (
@@ -124,7 +148,7 @@ export function MeshReport({ report }: { report: OperationReport }) {
           {(report.operation === "repair" || report.operation === "solidify" || report.operation === "thicken")
             ? "Sampled surface change"
             : report.operation === "orient" ? "Shape deformation (rigid movement excluded)" : "Vertex movement"}
-          : 95% ≤ {report.p95_displacement_mm.toFixed(3)} mm; maximum{" "}
+          · 95% ≤ {report.p95_displacement_mm.toFixed(3)} mm · Maximum{" "}
           {report.max_displacement_mm.toFixed(3)} mm (
           {report.displacement_measure}).
         </p>
@@ -144,6 +168,77 @@ export function MeshReport({ report }: { report: OperationReport }) {
     </div>
   );
 }
+function EditFailure({ message }: { message: string }) {
+  if (!message.startsWith("Repair rejected:")) return <p role="alert" className="text-sm text-red-300">{message}</p>;
+  return <div role="alert" className="space-y-1 text-sm text-amber-200">
+    <p>Repair couldn’t keep the shape intact. This version is unchanged.</p>
+    <p>Inspect a cross-section for missing walls before trying a different edit.</p>
+    <details className="text-xs text-neutral-300">
+      <summary className="cursor-pointer py-1">Why repair stopped</summary>
+      <p>{message}</p>
+    </details>
+  </div>;
+}
+
+export function useMeshEditor(projectId: string, generation: Generation | null, preview: MeshPreview | null,
+  onPreview: (preview: MeshPreview | null) => void, onSaved: (child: Generation) => void, accessVersion: RefObject<number>) {
+  const [active, setActive] = useState<string | null>(null);
+  const lock = useRef(false);
+  const [failure, setFailure] = useState<{source: string; message: string; quick: boolean} | null>(null);
+  const error = failure?.source === generation?.id ? failure?.message : null;
+  async function request(body: object, quick = false) {
+    if (lock.current || !generation || (!("previewId" in body) && preview)) return;
+    if ("previewId" in body && (!preview || preview.id !== body.previewId ||
+        previewSaveBlocked(preview.parent, generation.id, preview.created, Date.now()))) return;
+    const access = accessVersion.current;
+    lock.current = true;
+    setActive(quick ? generation.id : "control");
+    setFailure(null);
+    try {
+      const response = await fetch(`/api/projects/${projectId}/mesh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await readApiResponse(response);
+      if (access !== accessVersion.current) return;
+      if ("previewId" in body) {
+        const child = data.generation as Generation | undefined;
+        if (!child?.has_stl || !child.id || child.project_id !== projectId || child.id === generation.id ||
+            child.parent_generation_id !== generation.id)
+          throw new Error("Couldn’t confirm the saved version. Reload this project to check it.");
+        onSaved(child);
+        onPreview(null);
+      } else {
+        if (!data.preview?.id || data.preview.parent !== generation.id)
+          throw new Error("Couldn’t match this preview to the selected version.");
+        onPreview(data.preview);
+      }
+    } catch (error) {
+      if (access === accessVersion.current) setFailure({
+        source: generation.id, quick, message: requestFailure(error),
+      });
+    } finally {
+      lock.current = false;
+      setActive(null);
+    }
+  }
+  const busy = active !== null;
+  const quick = active === generation?.id;
+  return {
+    busy, quick, request, clearError: () => setFailure(null),
+    error: failure?.quick ? null : error,
+    repair: generation?.has_stl && <>
+      <button type="button" className="min-h-11 rounded-md border border-amber-300/60 px-3 text-amber-100 disabled:opacity-50"
+        disabled={busy || !!preview} onClick={() => void request({ generationId: generation.id, operation: "repair", original: false }, true)}>
+        Preview fixing holes
+      </button>
+      {quick && <p role="status">Trying a repair…</p>}
+      {error && failure?.quick && !preview && <EditFailure message={error} />}
+    </>,
+  };
+}
+
 export function MeshTools({
   projectId,
   version,
@@ -151,7 +246,7 @@ export function MeshTools({
   generation,
   preview,
   onPreview,
-  onSaved,
+  editor,
   onSelectSource,
   alternateView,
   onToggleView,
@@ -165,7 +260,7 @@ export function MeshTools({
   alternateView?: string;
   onToggleView?: () => void;
   onSelectSource?: (generationId: string) => void;
-  onSaved: (generationId: string) => Promise<void>;
+  editor: ReturnType<typeof useMeshEditor>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -177,141 +272,155 @@ export function MeshTools({
     return () => clearInterval(timer);
   }, []);
   const blocked = preview ? previewSaveBlocked(preview.parent, generation?.id ?? null, preview.created, now) : null;
-  const needsAcceptance = preview?.report.material_change || preview?.report.operation === "resize";
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<{source: string; message: string} | null>(null);
-  const error = failure?.source === generation?.id ? failure?.message : null;
-  const [acceptedId, setAcceptedId] = useState<string | null>(null);
-  async function request(body: object) {
-    if ("previewId" in body && preview && previewSaveBlocked(preview.parent, generation?.id ?? null, preview.created, Date.now())) return;
-    setBusy(true);
-    setFailure(null);
-    try {
-      const response = await fetch(`/api/projects/${projectId}/mesh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error ?? "Mesh operation failed");
-      if (data.preview) onPreview(data.preview);
-      else {
-        onPreview(null);
-        await onSaved(data.generation.id);
-      }
-    } catch (error) {
-      if (generation) setFailure({
-        source: generation.id,
-        message: error instanceof Error ? error.message : "Mesh operation failed",
-      });
-    } finally {
-      setBusy(false);
-    }
-  }
+  const { busy, request, clearError, error } = editor;
   if (!generation?.has_stl) return null;
   return (
     <section className="space-y-3 border-t border-border p-4">
       <h2 className="font-medium">Edit version {version}</h2>
-      <EditControls clearError={() => setFailure(null)} key={generation.id} generation={generation} quality={quality} busy={busy} request={request}/>
-      {busy && (
-        <p role="status" className="text-xs">
-          Working on your model…
-        </p>
-      )}
-      {error && !preview && (
-        <p role="alert" className="text-xs text-red-400">
-          {error}
-        </p>
-      )}
+      <EditControls clearError={clearError} key={generation.id} generation={generation} quality={quality} busy={busy} request={request}/>
+      {busy && !editor.quick && <p role="status" className="text-sm">Working on your model…</p>}
+      {error && !preview && <EditFailure message={error} />}
       {preview && (
         <dialog
           ref={dialog}
           aria-label="Mesh operation preview"
-          onCancel={event => { if (busy) event.preventDefault(); else { setFailure(null); onPreview(null); } }}
-          className="m-auto max-h-[90vh] w-[calc(100%-2rem)] max-w-6xl overflow-y-auto rounded-xl border border-border bg-surface p-6 text-neutral-100 backdrop:bg-black/70 space-y-3"
+          onCancel={event => {
+            // React propagates cancellation from nested section and comparison dialogs.
+            if (event.target !== event.currentTarget) return;
+            if (busy) event.preventDefault();
+            else { clearError(); onPreview(null); }
+          }}
+          className="m-auto max-h-[96dvh] w-[96vw] max-w-6xl overflow-y-auto rounded-xl border border-border bg-surface p-3 sm:p-5 text-neutral-100 backdrop:bg-black/70 space-y-2"
         >
           <h2 className="font-medium">{edits[preview.report.operation]?.[0] ?? "Edit"} preview
             {preview.parent === generation.id ? " · Version " + version : ""}
             {preview.original ? " · Before automatic repairs" : ""}
           </h2>
-          {onToggleView && <button className="rounded border border-border px-3 py-2 text-xs" onClick={onToggleView}>Switch to {alternateView}</button>}
           {blocked && <p role="alert" className="text-amber-300">{blocked}</p>}
           {preview.parent !== generation.id && onSelectSource && <button className="rounded border border-accent px-3 py-2 text-sm" onClick={() => onSelectSource(preview.parent)}>Return to source version</button>}
-          <PrintCheck report={preview.report} />
-          {preview.report.operation === "resize" && (
-            <div className="space-y-2">
-              <MeshReport report={preview.report} />
-              <p className="text-sm text-amber-300">Each view fits its model independently, so the two may look identical. Compare the dimensions above.</p>
-            </div>
-          )}
-          <div className="grid gap-2 md:grid-cols-2">
-            <div>
-              <p className="mb-1 text-xs">Before</p>
-              <div className="h-80">
-                <ModelViewer
-                  previewSide={preview.report.operation === "thicken" ? "Before" : undefined}
-                  url={`/api/projects/${projectId}/mesh?preview=${preview.id}&original=1`}
-                />
-              </div>
-            </div>
-            <div>
-              <p className="mb-1 text-xs">After</p>
-              <div className="h-80">
-                <ModelViewer
-                  previewSide={preview.report.operation === "thicken" ? "After" : undefined}
-                  url={`/api/projects/${projectId}/mesh?preview=${preview.id}`}
-                />
-              </div>
-            </div>
-          </div>
-          {error && (
-            <p role="alert" className="text-sm text-red-400">
-              {error}
-            </p>
-          )}
-          {preview.report.operation !== "resize" && <MeshReport report={preview.report} />}
-          {needsAcceptance && (
-            <label className="flex gap-2 text-xs text-amber-300">
-              <input
-                type="checkbox"
-                checked={acceptedId === preview.id}
-                onChange={(e) =>
-                  setAcceptedId(e.target.checked ? preview.id : null)
-                }
-              />
-              {preview.report.operation === "resize" ? "I accept the new size, including the scaled holes, clearances and wall thickness." :
-                preview.report.operation === "thicken" ? "I accept changed dimensions, narrower openings or full closures, and fused details." :
-                preview.report.operation === "solidify" ? "I inspected the preview and accept filling cavities and the reported surface changes." : "I inspected and accept the reported surface change."}
-            </label>
-          )}
-          <div className="flex flex-wrap gap-3">
-            <button
-              disabled={
-                busy ||
-                Boolean(blocked) ||
-                !preview.report.can_save ||
-                (needsAcceptance && acceptedId !== preview.id)
-              }
-              onClick={() =>
-                void request({
-                  previewId: preview.id,
-                  acceptMaterialChange: acceptedId === preview.id,
-                })
-              }
-              className="rounded bg-accent px-3 py-2 text-xs disabled:opacity-40"
-            >
-              Save as new version
-            </button>
-            <button
-              disabled={busy}
-              onClick={() => {setFailure(null); onPreview(null);}}
-              className="text-xs text-neutral-400"
-            >
-              Discard preview
-            </button>
-          </div>
+          <EditOutcome report={preview.report} />
+          <PreviewComparison
+            key={JSON.stringify([projectId, generation.id, preview.parent, preview.id, preview.created])}
+            projectId={projectId} preview={preview} busy={busy} blocked={!!blocked} error={error ?? null}
+            discard={() => { clearError(); onPreview(null); }}
+            save={acceptMaterialChange => void request({ previewId: preview.id, acceptMaterialChange })}
+          />
+          {onToggleView && <button className="py-2 text-xs text-neutral-400 underline" onClick={onToggleView}>Switch to {alternateView}</button>}
         </dialog>
       )}
     </section>
   );
+}
+
+// A renderer error belongs to one pane. Keep the dialog and discard action usable.
+class PreviewBoundary extends Component<{ children: ReactNode; onFailure: () => void }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch() { this.props.onFailure(); }
+  render() { return this.state.failed ? null : this.props.children; }
+}
+
+type Side = "Before" | "After";
+type Pane = { attempt: number; status: PreviewStatus; geometry?: BufferGeometry };
+const initialPane: Pane = { attempt: 0, status: "loading" };
+
+function PreviewPane({ side, url, sections, pane, update }: {
+  side: Side; url: string; sections: boolean; pane: Pane;
+  update: (side: Side, attempt: number, status: PreviewStatus, geometry?: BufferGeometry) => void;
+}) {
+  const { attempt, status } = pane;
+  const report = useCallback((next: PreviewStatus, geometry?: BufferGeometry) => update(side, attempt, next, geometry), [update, side, attempt]);
+  useEffect(() => {
+    if (status !== "loading") return;
+    const timeout = setTimeout(() => report("failed"), 30_000);
+    return () => clearTimeout(timeout);
+  }, [report, status]);
+  return <div className="min-w-0">
+    <p className="mb-1 text-xs">{side}</p>
+    <div className={sections ? "h-80" : "h-[clamp(10rem,30dvh,20rem)] md:h-80"}>
+      {status === "failed" ? (
+        <div className="flex h-full flex-col items-center justify-center gap-3 bg-background p-3 text-center">
+          <p role="alert">Couldn’t show the {side.toLowerCase()} view.</p>
+          <button type="button" className={field} onClick={() => report("loading")}>Retry {side.toLowerCase()} view</button>
+        </div>
+      ) : (
+        <PreviewBoundary key={attempt} onFailure={() => report("failed")}>
+          <ModelViewer url={url} previewSide={sections ? side : undefined} onPreviewStatus={report} />
+        </PreviewBoundary>
+      )}
+    </div>
+  </div>;
+}
+
+// Remount for each preview and source. A late draw from an older attempt
+// cannot unlock the current comparison or restore a previous acknowledgement.
+function PreviewComparison({ projectId, preview, busy, blocked, error, discard, save }: {
+  projectId: string; preview: MeshPreview; busy: boolean; blocked: boolean; error: string | null;
+  discard: () => void; save: (accepted: boolean) => void;
+}) {
+  const [state, setState] = useState({ Before: initialPane, After: initialPane, accepted: false });
+  const update = useCallback((side: Side, attempt: number, status: PreviewStatus, geometry?: BufferGeometry) => {
+    setState(previous => {
+      const pane = previous[side];
+      if (pane.attempt !== attempt || (pane.status === "failed" && status !== "loading")) return previous;
+      return { ...previous, [side]: { status, geometry, attempt: pane.status === "failed" ? attempt + 1 : attempt }, accepted: false };
+    });
+  }, []);
+  const ready = state.Before.status === "ready" && state.After.status === "ready";
+  const failed = state.Before.status === "failed" || state.After.status === "failed";
+  const needsAcceptance = preview.report.material_change || preview.report.operation === "resize";
+  const url = `/api/projects/${projectId}/mesh?preview=${preview.id}`;
+  return <>
+    {ready && !blocked && state.Before.geometry && state.After.geometry &&
+      ["repair", "smooth", "thicken", "solidify"].includes(preview.report.operation) &&
+      <CompareCut before={state.Before.geometry} after={state.After.geometry} original={preview.original} />}
+    <div className="grid gap-2 md:grid-cols-2">
+      {(["Before", "After"] as const).map(side => (
+        <PreviewPane key={side} pane={state[side]} side={side} update={update}
+          sections={preview.report.operation === "thicken"} url={side === "Before" ? url + "&original=1" : url} />
+      ))}
+    </div>
+    {!ready && <p role="status" className="text-sm text-neutral-200">
+      {failed ? "Retry the missing view or discard this preview." : "Loading both views before you can save…"}
+    </p>}
+    {error && (
+      <p role="alert" className="text-sm text-red-400">
+        {error}
+      </p>
+    )}
+    <MeshReport report={preview.report} />
+    {needsAcceptance && preview.report.can_save && (
+      <label className="flex min-h-11 items-center gap-2 text-sm text-amber-200">
+        <input
+          type="checkbox" className="size-5 shrink-0"
+          disabled={!ready || blocked || busy}
+          checked={state.accepted}
+          onChange={e => {
+            const accepted = e.target.checked;
+            setState(previous => previous.Before.status === "ready" && previous.After.status === "ready"
+              ? { ...previous, accepted } : previous);
+          }}
+        />
+        {preview.report.operation === "resize" ? "I accept the new size, including the scaled holes, clearances and wall thickness." :
+          preview.report.operation === "thicken" ? "I accept changed dimensions, narrower openings or full closures, and fused details." :
+          preview.report.operation === "solidify" ? "I inspected the preview and accept filling cavities and the reported surface changes." : "I inspected and accept the reported surface change."}
+      </label>
+    )}
+    <div className="flex flex-wrap gap-3">
+      <button
+        disabled={busy || blocked || !ready || !preview.report.can_save || (needsAcceptance && !state.accepted)}
+        onClick={() => save(state.accepted)}
+        className="min-h-11 rounded bg-accent px-3 py-2 text-sm text-background disabled:opacity-40"
+      >
+        Save as new version
+      </button>
+      <button
+        disabled={busy}
+        onClick={discard}
+        className="min-h-11 text-sm text-neutral-300"
+      >
+        Discard preview
+      </button>
+    </div>
+  </>;
 }
