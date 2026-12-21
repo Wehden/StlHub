@@ -36,7 +36,7 @@ function EditControls({generation, busy, request, quality, clearError}: {
   const mm = Number(target);
   const valid = Number.isFinite(mm) && mm >= 1 && mm <= 2000;
   const pinched = (quality?.singular_vertices ?? 0) > 0;
-  const incompatible = quality && (quality.surface_components > 1 || quality.boundary_edges > 0 || quality.nonmanifold_edges > 0);
+  const broken = quality && (quality.boundary_edges > 0 || quality.nonmanifold_edges > 0);
   function preview() {
     if (!edit || busy || (edit === "resize" && !valid)) return;
     const params = edit === "resize" ? {targetLongestMm:mm}
@@ -93,8 +93,10 @@ function EditControls({generation, busy, request, quality, clearError}: {
       {edit === "solidify" && !sealed && pinched && <p className="text-amber-200">Filling may fuse parts that only touch at a point.</p>}
       {edit === "thicken" && pinched
         ? <p className="text-amber-200">Separate or join the touching surfaces before thickening.</p>
-        : edit === "thicken" && incompatible
-        ? <p className="text-amber-200">This version needs a single closed surface. Inspect the gaps first.</p>
+        : edit === "thicken" && broken
+        ? <p className="text-amber-200">Thickening needs a closed surface. Try Fix holes first.</p>
+        : edit === "thicken" && (quality?.surface_components ?? 0) > 1
+        ? <p className="text-amber-200">These may be separate parts or hollow spaces. Check a cross-section. To fill every enclosed space, choose Fill interior → Fill sealed spaces only.</p>
         : <button type="button" disabled={busy || (edit === "resize" && !valid)} onClick={preview} className={primary}>Preview change</button>}
     </div>}
   </>;
@@ -282,6 +284,7 @@ export function useMeshEditor(projectId: string, generation: Generation | null, 
     lock.current = true;
     setActive({ source: generation.id, quick });
     let temporary = false;
+    let saveUnconfirmed = "previewId" in body;
     setFailure(null);
     try {
       const response = await fetch(`/api/projects/${projectId}/mesh`, {
@@ -290,9 +293,14 @@ export function useMeshEditor(projectId: string, generation: Generation | null, 
         body: JSON.stringify(body),
       });
       temporary = response.status === 429 || response.status >= 500;
+      // A gateway can lose the response after the server commits. Keep
+      // explicit refusals and sign-in guidance intact.
+      saveUnconfirmed = saveUnconfirmed && !response.redirected &&
+        (response.ok || response.status === 408 || response.status >= 500);
       const data = await readApiResponse(response);
       if (access !== accessVersion.current) return;
       if ("previewId" in body) {
+        saveUnconfirmed = false;
         const child = data.generation as Generation | undefined;
         if (!child?.has_stl || !child.id || child.project_id !== projectId || child.id === generation.id ||
             child.parent_generation_id !== generation.id)
@@ -311,7 +319,10 @@ export function useMeshEditor(projectId: string, generation: Generation | null, 
       }
     } catch (error) {
       if (access === accessVersion.current) setFailure({
-        source: generation.id, quick, suggestion, temporary: temporary || error instanceof TypeError, message: requestFailure(error),
+        source: generation.id, quick, suggestion, temporary: temporary || error instanceof TypeError,
+        message: saveUnconfirmed
+          ? "Couldn’t confirm the save. Retry this preview or check Versions before starting another edit."
+          : requestFailure(error),
       });
     } finally {
       lock.current = false;

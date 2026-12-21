@@ -1398,3 +1398,43 @@ test("identify the filled version when the outside looks the same", async ({ pag
   await expect(selected).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
 });
+
+test("a closed model with multiple surfaces points to the fill choice without claiming holes",async({page})=>{
+  await fixture(page);
+  await select(page,1);
+  await page.route("**/api/files/version-a/check",route=>route.fulfill({json:{
+    generation:"version-a",result:{...inspection,quality:{...inspection.quality,status:"needs_review",surface_components:3,
+      thin_region_screen:{...inspection.quality.thin_region_screen,below_screening_distance:256,p05_mm:.12,median_mm:.13}}}
+  }}));
+  await page.getByRole("button",{name:"Check this STL"}).click();
+  await expect(page.getByText("Walls may disappear in print")).toBeVisible();
+  await page.getByRole("button",{name:"Thicken walls"}).click();
+  await expect(page.getByText(/separate parts or hollow spaces.*Fill sealed spaces only/)).toBeVisible();
+  await expect(page.getByText(/Inspect the gaps first/)).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Preview change"})).toHaveCount(0);
+  await page.getByRole("button",{name:"Fill interior"}).click();
+  await expect(page.getByRole("combobox",{name:"Method"})).toHaveValue("rebuild");
+});
+
+test("a lost save response keeps the preview and retry uses the same preview id",async({page})=>{
+  await fixture(page);
+  await select(page,1);
+  const button=(name:string)=>page.getByRole("button",{name,exact:true});
+  await button("Rotate").click();
+  await button("Preview change").click();
+  const save=button("Save as new version");
+  await expect(save).toBeEnabled();
+  const requests: string[]=[];
+  await page.route("**/api/projects/qa-guided/mesh",route=>{
+    requests.push(route.request().postDataJSON().previewId);
+    return requests.length===1?route.abort("connectionreset"):route.fallback();
+  });
+  await save.click();
+  await expect(page.getByRole("alert").filter({hasText:/Couldn’t confirm the save/})).toBeVisible();
+  await expect(page.getByText(/build may still be running/)).toHaveCount(0);
+  await expect(save).toBeEnabled();
+  expect(requests).toEqual(["preview-1"]);
+  await save.click();
+  await expect(page.getByRole("link",{name:/Download STL · Version 3/})).toHaveAttribute("href",/version-c/);
+  expect(requests).toEqual(["preview-1","preview-1"]);
+});

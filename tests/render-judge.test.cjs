@@ -136,3 +136,11 @@ test("router and discussion prompts direct scale changes to explicit resize cont
   assert.match(prompt, /Size changes.*\nand rotation always use \{"route":"discussion"\}/);
   assert.match(systemPromptFor({ meshInfo: "{}" }), /Resize.*Preview change.*holes, clearances and walls/);
 });
+
+test("chat describes the manual choices before a fill or rotation preview", () => {
+  const prompt = systemPromptFor({ meshInfo: "{}" });
+  assert.match(prompt, /Rotate.*axis.*angle.*before.*Preview change/);
+  assert.match(prompt, /Fill sealed spaces only.*outside.*every enclosed space/);
+  assert.match(prompt, /Rebuild and fill.*gaps/);
+  assert.doesNotMatch(prompt, /choose an axis.*in the preview/);
+});
