@@ -15,17 +15,19 @@ async function admittedDELETE(request: Request, targetIdentity: string) {
   }
 
   const projectIds = listProjectIdsForIdentity(targetIdentity);
-  const deleted: string[] = [];
+  let deleted = 0, pending = 0, unavailable = 0;
   const failed: { id: string; error: string }[] = [];
   for (const id of projectIds) {
     try {
-      await deleteProjectCompletely(id);
-      deleted.push(id);
+      const { removed, cleanupPending } = await deleteProjectCompletely(id);
+      if (!removed) unavailable++;
+      else if (cleanupPending) pending++;
+      else deleted++;
     } catch (error) {
       failed.push({ id, error: error instanceof Error ? error.message : String(error) });
     }
   }
-  return privateJson({ deleted: deleted.length, failed });
+  return privateJson({ deleted, pending, unavailable, failed }, { status: pending ? 202 : 200 });
 }
 
 export async function DELETE(request: Request, { params }: { params: Promise<{ identity: string }> }) {

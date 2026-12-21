@@ -220,9 +220,23 @@ export async function acknowledgeRemoteJob(id: string) {
   return request<{ ok: boolean }>(`/jobs/${encodeURIComponent(id)}/ack`, { method: "POST" });
 }
 export async function meshActivity() {
-  return request<{ active: number; uncollected: number; recovery_held: boolean }>("/activity");
+  return request<{ active: number; uncollected: number; recovery_held: boolean; withdrawal_version?: number }>("/activity", { cache: "no-store", redirect: "error" });
 }
 
 export async function abandonRemoteJob(id: string) {
-  return request<{ ok: boolean }>(`/jobs/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!/^(?:[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.test(id))
+    throw new Error("Unknown mesh job identifier.");
+  const response = await request<{ok: boolean; withdrawal_version?: number}>(
+    `/jobs/${id}`, { method: "DELETE", redirect: "error" });
+  if (response?.ok !== true || response.withdrawal_version !== 1)
+    throw new Error("Mesh service does not support durable cleanup yet.");
+}
+
+export async function withdrawRemoteJob(id: string) {
+  const response = await fetch(`${BASE_URL}/jobs/${encodeURIComponent(id)}/withdraw`, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(3000),
+  });
+  const body = response.status === 200 ? await response.json() : null;
+  if (body?.withdrawn !== true || body?.withdrawal_version !== 1 || body?.job_id !== id)
+    throw new Error("Mesh withdrawal was not confirmed.");
 }

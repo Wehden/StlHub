@@ -1,4 +1,5 @@
 import { collectTerminalMeshJobs, COLLECTION_HELD, NOT_ADMITTED_STAGE } from "./meshCollection";
+import { deliverWithdrawals } from "./meshWithdrawals";
 import { trackAcceptedWork } from "./releaseControl";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,6 +24,7 @@ import {
   createJob,
   failJob,
   getJob,
+  getProject,
   listActiveJobs,
   setMeshMetadata,
   touchProject,
@@ -72,28 +74,40 @@ export async function startTrellisJob(
   image: Uint8Array,
   filename: string,
   options: StartTrellisOptions = {}
-): Promise<JobRow> {
-  const job = createJob(projectId, "trellis", {
-    requestedFrame: process.env.STL_TRELLIS_LEGACY_AXES === "1" ? null : printFrame,
-    prompt: options.prompt ?? null,
-    referenceSource: options.referenceSource ?? "upload",
-    referenceModel: options.referenceModel ?? null,
-  });
-  if (options.referenceBrief) updateJob(job.id, { reference_brief: options.referenceBrief });
+): Promise<JobRow | null> {
+  // A second writer must see either no job or its registered remote ID.
+  // No network requests while holding the local publication lock.
+  const job = db.transaction(() => {
+    if (!getProject(projectId)) return null;
+    const job = createJob(projectId, "trellis", {
+      requestedFrame: process.env.STL_TRELLIS_LEGACY_AXES === "1" ? null : printFrame,
+      prompt: options.prompt ?? null,
+      referenceSource: options.referenceSource ?? "upload",
+      referenceModel: options.referenceModel ?? null,
+    });
+    if (options.referenceBrief) updateJob(job.id, { reference_brief: options.referenceBrief });
 
-  // Keep the reference alongside the job: for a generated image it is the only
-  // record of what was actually reconstructed, and it is what makes a bad
-  // reconstruction diagnosable after the fact.
-  try {
-    fs.writeFileSync(referencePath(job.id), image);
-  } catch (err) {
-    failJob(job.id, "Could not save the reference image. Reconstruction was not submitted.");
-    console.warn(`[trellis] could not store reference for job ${job.id}: ${String(err)}`);
+    // Keep the reference alongside the job: for a generated image it is the only
+    // record of what was actually reconstructed, and it is what makes a bad
+    // reconstruction diagnosable after the fact.
+    try {
+      fs.writeFileSync(referencePath(job.id), image);
+    } catch (err) {
+      failJob(job.id, "Could not save the reference image. Reconstruction was not submitted.");
+      console.warn(`[trellis] could not store reference for job ${job.id}: ${String(err)}`);
+      return getJob(job.id)!;
+    }
+
+    const registered = db.prepare(`UPDATE jobs SET remote_job_id = id, mesh_submission_json = ?
+      WHERE id = ? AND project_id = ? AND created_at = ? AND remote_job_id IS NULL`)
+      .run(JSON.stringify({ filename, options: options.trellis ?? {} }), job.id, projectId, job.created_at);
+    if (registered.changes !== 1) {
+      fs.rmSync(referencePath(job.id), { force: true });
+      throw new Error("Could not register reconstruction.");
+    }
     return getJob(job.id)!;
-  }
-
-  db.prepare("UPDATE jobs SET remote_job_id = id, mesh_submission_json = ? WHERE id = ?")
-    .run(JSON.stringify({ filename, options: options.trellis ?? {} }), job.id);
+  }).immediate();
+  if (!job || job.status === "error") return job;
   // A watcher can confirm or even finish this ID before the POST returns.
   // Only the still-pending admission may consume this response.
   const pending = `WHERE id = ? AND remote_job_id = id AND created_at = ?
@@ -115,7 +129,7 @@ export async function startTrellisJob(
   }
 
   ensureWatcher();
-  return getJob(job.id)!;
+  return getJob(job.id) ?? null;
 }
 
 /** Retry only the original uncertain submission, using its idempotency key. */
@@ -177,9 +191,19 @@ function sweepOrphanReferences(): void {
 export function ensureWatcher(): void {
   if (globalThis.__stlhubJobWatcher) return;
   sweepOrphanReferences();
-  const timer = setInterval(() => tick().catch(error => {
-    console.warn(`[trellis] watcher failed: ${String(error)}`);
-  }), POLL_INTERVAL_MS);
+  // Cleanup must still progress during a long collection or release drain.
+  let delivering = false;
+  const timer = setInterval(() => {
+    if (!delivering) {
+      delivering = true;
+      void deliverWithdrawals().catch(error => {
+        console.warn(`[mesh] Cleanup delayed: ${String(error)}`);
+      }).finally(() => { delivering = false; });
+    }
+    return tick().catch(error => {
+      console.warn(`[trellis] watcher failed: ${String(error)}`);
+    });
+  }, POLL_INTERVAL_MS);
   // Never hold the process open for the watcher alone.
   timer.unref?.();
   globalThis.__stlhubJobWatcher = timer;

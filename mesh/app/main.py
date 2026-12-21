@@ -13,7 +13,7 @@ import os
 import threading
 import time
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from . import durable_trellis, jobs, trellis
@@ -172,12 +172,27 @@ def acknowledge_job(job_id: str) -> dict:
 @app.delete("/jobs/{job_id}")
 def abandon_job(job_id: str) -> dict:
     jobs.abandon(job_id)
-    return {"ok": True}
+    return {"ok": True, "withdrawal_version": 1}
+
+
+@app.post("/jobs/{job_id}/withdraw")
+async def withdraw_job(job_id: str, request: Request) -> dict:
+    # Only the URL identifies the exact request the app committed to remove.
+    async for chunk in request.stream():
+        if chunk:
+            raise HTTPException(400, "Withdrawal requests must have an empty body")
+    try:
+        await asyncio.to_thread(jobs.withdraw, job_id)
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid reconstruction request ID") from exc
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(503, "Could not confirm reconstruction withdrawal") from exc
+    return {"withdrawn": True, "job_id": job_id, "withdrawal_version": 1}
 
 
 @app.get("/activity")
 def activity() -> dict:
-    return jobs.activity()
+    return {**jobs.activity(), "withdrawal_version": 1}
 
 
 @app.post("/jobs/{job_id}/reconcile")

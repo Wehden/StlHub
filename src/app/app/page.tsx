@@ -1,5 +1,6 @@
 "use client";
 
+import { cleanupMessage, deletionReceipt } from "@/lib/deleteModel";
 import Link from "next/link";
 import { StlImport } from "@/components/StlImport";
 import { GUIDED_DRAFT_KEY, parseGuidedDraft } from "@/lib/guidedStart";
@@ -67,6 +68,7 @@ export default function HomePage() {
   const [guidedDraftLoaded, setGuidedDraftLoaded] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [query, setQuery] = useState("");
+  const [deletionNotice, setDeletionNotice] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -271,9 +273,14 @@ export default function HomePage() {
     try {
       const res = await fetch(`/api/projects/${projectId}`, { method: "DELETE" });
       if (res.ok) {
+        const result = await deletionReceipt(res);
+        fetchVersion.current++;
+        setDeletionNotice(result === "pending" ? cleanupMessage : null);
         setProjects((prev) => (prev ?? []).filter((p) => p.id !== projectId));
         setEvents((prev) => prev.filter((e) => e.project_id !== projectId));
-      }
+      } else setDeletionNotice("Could not confirm deletion. Refresh before trying again.");
+    } catch {
+      setDeletionNotice("Could not confirm deletion. Refresh before trying again.");
     } finally {
       setDeleting(null);
       setConfirmDelete(null);
@@ -492,6 +499,7 @@ export default function HomePage() {
             className="mt-2 w-full rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs outline-none placeholder:text-neutral-600 focus:border-accent"
           />
 
+          {deletionNotice && <p role="status" className="mt-2 text-sm text-amber-200">{deletionNotice}</p>}
           {projects === null && <p className="mt-4 text-xs text-neutral-500">Loading…</p>}
 
           {projects !== null && projects.length === 0 && (
@@ -516,17 +524,17 @@ export default function HomePage() {
                     {confirmDelete === project.id ? (
                       <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-surface/95 p-2 text-center">
                         <p className="text-[10px] text-neutral-300">Delete this model?</p>
-                        <div className="flex gap-1.5">
+                        <div className="flex flex-wrap justify-center gap-1">
                           <button
                             onClick={() => void deleteProject(project.id)}
                             disabled={deleting === project.id}
-                            className="rounded bg-red-600 px-2 py-0.5 text-[10px] font-medium text-white disabled:opacity-50"
+                            className="min-h-11 rounded bg-red-600 px-2 text-xs font-medium text-white disabled:opacity-50"
                           >
                             {deleting === project.id ? "…" : "Delete"}
                           </button>
                           <button
                             onClick={() => setConfirmDelete(null)}
-                            className="rounded border border-border px-2 py-0.5 text-[10px] text-neutral-300"
+                            className="min-h-11 rounded border border-border px-2 text-xs text-neutral-300"
                           >
                             Cancel
                           </button>
@@ -537,7 +545,7 @@ export default function HomePage() {
                         onClick={() => setConfirmDelete(project.id)}
                         title="Delete this model"
                         aria-label={`Delete ${project.name}`}
-                        className="absolute right-1 top-1 z-10 hidden rounded bg-black/60 px-1 text-[10px] text-neutral-300 hover:bg-red-600 hover:text-white group-hover:block"
+                        className="absolute right-1 top-1 z-10 grid size-9 place-items-center rounded-full bg-black/65 text-sm text-white hover:bg-red-600 pointer-coarse:size-11"
                       >
                         ✕
                       </button>
