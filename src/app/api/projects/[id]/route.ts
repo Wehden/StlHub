@@ -1,3 +1,4 @@
+import { layerPilotEnabled } from "@/lib/layerPilot";
 import { listReferenceSets } from "@/lib/referenceChoices";
 import { recoverMissingPreview } from "@/lib/previewRecovery";
 import { withAuthenticatedAdmission } from "@/lib/releaseControl";
@@ -32,6 +33,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     project,
     messages: getMessages(id),
     generations: getGenerations(id),
+    layerPreview: layerPilotEnabled(),
     jobs: listJobs(id),
     tasks: listBuildTasks(id),
     referenceSets: listReferenceSets(id),

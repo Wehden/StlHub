@@ -62,6 +62,7 @@ export default function ProjectPage() {
 function ProjectWorkspace({ id }: { id: string }) {
   const router = useRouter();
 
+  const [layers, setLayers] = useState(false);
   const [project, setProject] = useState<Project | null>(null);
   const [models, setModels] = useState<ModelAvailability[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -148,6 +149,7 @@ function ProjectWorkspace({ id }: { id: string }) {
       if (dismissed) setDismissedDraft(dismissed);
     } catch { /* Storage may be disabled. */ }
     setNotFound(false);
+    setLayers(data.layerPreview === true);
     const snapshot = data.project as Project;
     const staleProgress = data.sequence < appliedProgress.current;
     setProject(previous => previous && staleProgress
@@ -680,6 +682,7 @@ function ProjectWorkspace({ id }: { id: string }) {
         <section className="flex min-w-0 flex-col self-start rounded-xl border border-border bg-surface lg:sticky lg:top-4">
           <div className="shrink-0 overflow-hidden rounded-t-xl">
             <ModelViewer
+              layerVersion={layers && latestGeneration ? { id: latestGeneration.id, version } : undefined}
               report={selectedReport ?? undefined}
               showMeasurements
               url={latestGeneration ? `/api/files/${latestGeneration.id}/stl?private=1` : null}

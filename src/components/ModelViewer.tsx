@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { LayerPreview } from "./LayerPreview";
 import { PrintCheck, printCheck } from "./PrintCheck";
 import { wallSpots } from "@/lib/wallSpots";
 import type { MeshReport } from "@/lib/types";
@@ -14,7 +15,7 @@ import type { ColorPreview } from "@/lib/preview";
 
 type Part = { geometry: BufferGeometry; color: Color; opacity: number };
 
-type ViewerProps = { report?: MeshReport | OperationReport; url: string; colorUrl?: string; showMeasurements?: boolean; previewSide?: "Before" | "After" };
+type ViewerProps = { layerVersion?: { id: string; version: number }; report?: MeshReport | OperationReport; url: string; colorUrl?: string; showMeasurements?: boolean; previewSide?: "Before" | "After" };
 
 function savedMeasurements(geometry: BufferGeometry) {
   const vertices = geometry.getAttribute("position")?.count;
@@ -29,9 +30,10 @@ function savedMeasurements(geometry: BufferGeometry) {
   return `X × Y × Z · ${size} mm (assumed) · ${triangles.toLocaleString()} ${triangles === 1 ? "triangle" : "triangles"}`;
 }
 
-function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report }: ViewerProps) {
+function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report, layerVersion }: ViewerProps) {
   const [measurements, setMeasurements] = useState("Measuring…");
   const [saved, setSaved] = useState<BufferGeometry | null>(null);
+  const [source, setSource] = useState<ArrayBuffer | null>(null);
   const [reset, setReset] = useState(0);
   const [inspect, setInspect] = useState(false);
   const [spots, setSpots] = useState<Float32Array | null>(null);
@@ -70,6 +72,7 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report }: 
         if (showMeasurements || previewSide) {
           setMeasurements(savedMeasurements(geometry));
           setSaved(geometry);
+          if (layerVersion?.id) setSource(data);
         }
         setParts([{ geometry, color: new Color('#80afe0'), opacity: 1 }]);
         setStatus(colorUrl ? 'Loading colors…' : '');
@@ -102,7 +105,7 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report }: 
       controller.abort();
       for (const geometry of geometries) geometry.dispose();
     };
-  }, [url, colorUrl, showMeasurements, previewSide]);
+  }, [url, colorUrl, showMeasurements, previewSide, layerVersion?.id]);
 
   const visible = active && saved ? [{ geometry: saved, color: new Color("#80afe0"), opacity: 1 }] : parts;
   return (
@@ -155,6 +158,7 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report }: 
       {(showMeasurements || previewSide) && (
         <div className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-xs text-neutral-300 ${previewSide ? "min-h-24" : ""}`}>
           <p role="status" className="break-words">{previewSide ? null : "Saved STL · "}{measurements}</p>
+          {saved && source && layerVersion && <LayerPreview geometry={saved} generation={layerVersion.id} version={layerVersion.version} source={source} />}
           {saved && <SectionInspector key={saved.uuid} geometry={saved} previewSide={previewSide} />}
         </div>
       )}
@@ -175,7 +179,7 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report }: 
   );
 }
 
-export function ModelViewer({ url, colorUrl, showMeasurements, previewSide, report }: Omit<ViewerProps, "url"> & { url: string | null }) {
+export function ModelViewer({ url, colorUrl, showMeasurements, previewSide, report, layerVersion }: Omit<ViewerProps, "url"> & { url: string | null }) {
   if (!url) {
     return (
       <div className="flex min-h-56 items-center justify-center text-sm text-neutral-500">
@@ -183,5 +187,5 @@ export function ModelViewer({ url, colorUrl, showMeasurements, previewSide, repo
       </div>
     );
   }
-  return <LoadedViewer key={url} report={report} url={url} colorUrl={colorUrl} showMeasurements={showMeasurements} previewSide={previewSide} />;
+  return <LoadedViewer key={url + (layerVersion?.id ?? "")} layerVersion={layerVersion} report={report} url={url} colorUrl={colorUrl} showMeasurements={showMeasurements} previewSide={previewSide} />;
 }
