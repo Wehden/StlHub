@@ -344,6 +344,164 @@ test("shell preview explains changes and requires explicit acceptance", async ({
   await expect(save).toBeEnabled();
 });
 
+
+// A thin rectangular frame and the same cut after its long opening fills.
+// The translated model spans 54 mm, so a focused view starts at 9×.
+function windowStl(width: number, short: boolean) {
+  const loop = (x: number, y: number, z: number) => [[-x,-y],[x,-y],[x,y],[-x,y]]
+    .map(([a,b]) => [100+a,-50+b,z]);
+  const faces: number[][][] = [];
+  function quad(a:number[], b:number[], c:number[], d:number[]) { faces.push([a,b,c],[a,c,d]); }
+  const half = short ? .9 : 27, innerHalf = short ? .6 : 26;
+  const base=loop(1,half,20), top=loop(1,half,26);
+  const inner=loop(width/2,innerHalf,20), upper=loop(width/2,innerHalf,26);
+  for (let i=0;i<4;i++) {
+    const j=(i+1)%4;
+    quad(base[i],base[j],top[j],top[i]);
+    if (width) {
+      quad(inner[j],inner[i],upper[i],upper[j]);
+      quad(top[i],top[j],upper[j],upper[i]);
+      quad(base[j],base[i],inner[i],inner[j]);
+    }
+  }
+  if (!width) {
+    quad(top[0],top[1],top[2],top[3]);
+    quad(base[3],base[2],base[1],base[0]);
+  }
+  const data = Buffer.alloc(84 + faces.length * 50);
+  data.writeUInt32LE(faces.length,80);
+  faces.forEach((face,i) => face.flat().forEach((v,j) => data.writeFloatLE(v,96+i*50+j*4)));
+  return data;
+}
+
+async function gapPreview(page: Page,afterWidth=0,short=false) {
+  await fixture(page);
+  let reads=0,posts=0;
+  await page.route("**/api/projects/qa-guided/mesh**",route=>{
+    if(route.request().method()==="GET"){
+      reads++;
+      return route.fulfill({body:windowStl(route.request().url().includes("original=1")?1:afterWidth,short)});
+    }
+    posts++;
+    return route.fulfill({json:{preview:{id:"wall-change",parent:"version-b",created:Date.now(),original:false,
+      report:{...report,operation:"thicken",quality:{singular_vertices:0},material_change:true,thicken:{
+        before_mm:[2,54,6],after_mm:[2,54,6],pitch_mm:0.15,offset_mm:0.45,genus_before:1,genus_after:afterWidth?1:0}}}}});
+  });
+  await page.getByRole("button",{name:"Thicken walls"}).click();
+  await page.getByRole("button",{name:"Preview change"}).click();
+  await page.getByRole("button",{name:"Compare a cut"}).click();
+  return {count:()=>({reads,posts}),cut:page.getByRole("dialog",{name:"Compare a cut"})};
+}
+
+test("a filled gap stays registered on both views and navigation clears the marker",async ({page})=>{
+  await page.setViewportSize({width:320,height:568});
+  const {count,cut}=await gapPreview(page);
+  const button=(name:string)=>cut.getByRole("button",{name,exact:true});
+  await button("Find filled gaps").press("Enter");
+  await expect(cut.getByText(/gap filled in at the dot/)).toBeVisible();
+  await expect(cut.getByText("Spot 1 of 3")).toBeVisible();
+  const height=await cut.getByRole("spinbutton").inputValue();
+  for(const mode of ["Before","After"]){
+    await button(mode).click();
+    await expect(cut.getByText(mode==="Before"?/Air at the dot/:/Material at the dot/)).toBeVisible();
+    await expect(cut.getByRole("spinbutton")).toHaveValue(height);
+    const pixel=await cut.getByRole("img").evaluate((c:HTMLCanvasElement)=>
+      Array.from(c.getContext("2d")!.getImageData(c.width/2,c.height/2,1,1).data));
+    expect(pixel).toEqual([255,255,255,255]);
+  }
+  await button("Next spot").press("Enter");
+  await expect(cut.getByText("Spot 2 of 3")).toBeVisible();
+  expect(await cut.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await button("Zoom in").click();
+  await button("Zoom in").click();
+  await expect(button("Zoom in")).toBeDisabled();
+  for(let i=0;i<5;i++) await button("Zoom out").click();
+  await expect(button("Zoom out")).toBeDisabled();
+  await expect(cut.getByText(/at the dot/)).toHaveCount(0);
+  await button("Show spot 2").click();
+  await expect(cut.getByText("Spot 2 of 3")).toBeVisible();
+  await button("Next spot").press("Enter");
+  await expect(cut.getByText("Spot 3 of 3")).toBeVisible();
+  await button("Next spot").press("Enter");
+  await expect(cut.getByText("Spot 1 of 3")).toBeVisible();
+  await button("Fit").click();
+  await expect(cut.getByText(/inside the ring/)).toBeVisible();
+  await expect(cut.getByText(/at the dot/)).toHaveCount(0);
+  const canvas=await cut.getByRole("img").boundingBox();
+  const header=await cut.locator("header").boundingBox();
+  expect(canvas!.y).toBeGreaterThanOrEqual(header!.y+header!.height-1);
+  // The first example has negative Y relative to the translated centre.
+  // Its full-cut locator must be at the bottom.
+  const ring=await cut.getByRole("img").evaluate((c:HTMLCanvasElement)=>{
+    const pixels=c.getContext("2d")!.getImageData(0,0,c.width,c.height).data;
+    let low=c.height,high=0;
+    for(let i=0;i<pixels.length;i+=4){
+      if(pixels[i]===255 && pixels[i+1]===255 && pixels[i+2]===255){
+        const y=Math.floor(i/4/c.width);
+        low=Math.min(low,y);
+        high=Math.max(high,y);
+      }
+    }
+    return [low,high];
+  });
+  expect(ring[0]).toBeGreaterThan(690);
+  expect(ring[1]-ring[0]).toBeGreaterThan(45);
+  await button("Raise cut").click();
+  await expect(cut.getByText(/inside the ring/)).toHaveCount(0);
+  await button("Show spot 1").click();
+  await expect(cut.getByRole("spinbutton")).toHaveValue(height);
+  for(let i=0;i<4;i++) await button("Zoom out").click();
+  await expect(cut.getByText(/· 1×$/)).toBeVisible();
+  await expect(button("Zoom out")).toBeDisabled();
+  await button("Show spot 1").click();
+  await expect(cut.getByText(/gap filled in at the dot/)).toBeVisible();
+  await button("Raise cut").click();
+  await expect(cut.getByText(/at the dot/)).toHaveCount(0);
+  await button("Back to preview").click();
+  await expect(page.getByRole("button",{name:"Save as new version"})).toBeDisabled();
+  expect(count()).toEqual({posts:1,reads:2});
+});
+
+test("a single spot keeps keyboard focus inside the comparison",async ({page})=>{
+  const {cut}=await gapPreview(page,0,true);
+  await cut.getByRole("button",{name:"Find filled gaps"}).press("Enter");
+  await expect(cut.getByText(/gap filled in at the dot/)).toBeVisible();
+  await expect(cut.getByRole("button",{name:"Next spot"})).toHaveCount(0);
+  await expect(cut.getByRole("button",{name:"Both"})).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(cut).toBeHidden();
+  await page.getByRole("button",{name:"Compare a cut"}).click();
+  await expect(cut.getByRole("button",{name:"Find filled gaps"})).toBeVisible();
+  await expect(cut.getByText(/at the dot/)).toHaveCount(0);
+});
+
+test("cancel and manual navigation interrupt a pending search",async ({page})=>{
+  await page.clock.install({time:new Date("2026-01-01T00:00:00Z")});
+  const {cut}=await gapPreview(page);
+  await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+  const button=(name:string)=>cut.getByRole("button",{name,exact:true});
+  for(const name of ["Cancel search","Before","Raise cut"]){
+    await button("Find filled gaps").evaluate((b:HTMLButtonElement)=>b.click());
+    await expect(button("Cancel search")).toBeVisible();
+    await button(name).evaluate((b:HTMLButtonElement)=>b.click());
+    await page.clock.runFor(250);
+    await expect(button("Find filled gaps")).toBeVisible();
+    await expect(cut.getByText(/at the dot/)).toHaveCount(0);
+  }
+  await expect(button("Before")).toHaveAttribute("aria-pressed","true");
+  await page.clock.resume();
+});
+
+test("a narrower slot retains the fit warning without a false closure",async ({page})=>{
+  const {count,cut}=await gapPreview(page,.4);
+  await cut.getByRole("button",{name:"Find filled gaps"}).click();
+  await expect(cut.getByText(/No example found in these cuts/)).toBeVisible();
+  await expect(cut.getByText(/at the dot/)).toHaveCount(0);
+  await cut.getByRole("button",{name:"Back to preview"}).click();
+  await expect(page.getByRole("checkbox",{name:/narrower openings/})).not.toBeChecked();
+  expect(count()).toEqual({posts:1,reads:2});
+});
+
 test("a failed view requires a successful retry and fresh acknowledgement on a phone", async ({ page }) => {
   await page.setViewportSize({width: 320, height: 568});
   const state = await fixture(page, {material: true});
