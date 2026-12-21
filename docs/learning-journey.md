@@ -15,8 +15,7 @@ removed the duplicate method card and simplified the labels. Existing SCAD
 versions remain accessible. **Have an STL already?**, below step 3, has a visible
 **Choose STL file** button, filename feedback, and a separate **Import STL** action.
 
-Projects already support version selection, orientation, repair, smoothing,
-make solid, Before/After previews, save as a new version, and discard. Optional
+Under **Edit version**, choose **Rotate**, **Fix holes**, **Smooth surface**, **Resize**, **Thicken walls** or **Fill interior**. Compare the preview with the source and save a new version or discard. Optional
 paid engineering review records version-specific findings and provenance.
 These tools do not certify printability. Camera orbit does not rotate saved
 geometry; a watertight surface does not prove a sound physical print.
