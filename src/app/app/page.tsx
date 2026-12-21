@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { pendingImages, submitImages } from "@/lib/imageRequest";
 import { StlImport } from "@/components/StlImport";
 import { GUIDED_DRAFT_KEY, parseGuidedDraft } from "@/lib/guidedStart";
 import { BriefExamples } from "@/components/GuidedStart";
@@ -60,6 +61,7 @@ export default function HomePage() {
   const [model, setModel] = useState<ModelChoice | null>(null);
   const [prompt, setPrompt] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [uncertainUpload, setUncertainUpload] = useState<string | null>(null);
   const [uncertainProject, setUncertainProject] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,7 +88,9 @@ export default function HomePage() {
 
   const apply = useCallback(
     (data: { p: Record<string, unknown>; a: { events?: ActivityEvent[] } }) => {
-      setProjects((data.p.projects as ProjectSummary[]) ?? []);
+      const owned = (data.p.projects as ProjectSummary[]) ?? [];
+      setProjects(owned);
+      setUncertainProject(owned.find(item => pendingImages(item.id))?.id ?? null);
       const available = (data.p.models as ModelAvailability[]) ?? [];
       const choices = (data.p.methods as MethodInfo[]) ?? [];
       setMethods(choices);
@@ -178,6 +182,7 @@ export default function HomePage() {
 
   const active = methods.find(m => m.value === method);
   const upload = method === "uploaded-image";
+  const uncertain = upload ? uncertainUpload : uncertainProject;
 
   const visible = useMemo(() => {
     if (!projects) return null;
@@ -208,7 +213,7 @@ export default function HomePage() {
 
   async function start() {
     const text = prompt.trim();
-    if (starting || uncertainProject || !model || !active?.available) return;
+    if (starting || uncertain || !model || !active?.available) return;
     if (!ready) {
       setError(upload ? "Choose an image for this method." : "Describe the part first.");
       return;
@@ -234,21 +239,29 @@ export default function HomePage() {
         return;
       }
       const { project } = created;
+      // Ignore gallery reads that started before this project existed.
+      ++fetchVersion.current;
 
       // Opening a project never buys images. Only a deliberate submission starts work.
-      const form = upload && file ? new FormData() : null;
-      if (form && file) {
-        form.append("image", file);
-        form.append("mode", "auto");
-        if (text) form.append("message", text);
+      if (!upload) {
+        const outcome = await submitImages(project.id, { message: text, model }, "none");
+        if (!outcome.task) {
+          if (outcome.pending) setUncertainProject(project.id);
+          else setError(outcome.rejected ?? "Could not request images.");
+          setStarting(false);
+          return;
+        }
+        router.push(`/project/${project.id}`);
+        return;
       }
+      if (!file) return;
+      const form = new FormData();
+      form.append("image", file);
+      form.append("mode", "auto");
+      if (text) form.append("message", text);
       try {
-        const queued = await fetch(`/api/projects/${project.id}/${form ? "image" : "generate"}`, {
-          method: "POST",
-          redirect: "error",
-          signal: AbortSignal.timeout(60_000),
-          headers: form ? undefined : { "Content-Type": "application/json" },
-          body: form ?? JSON.stringify({ method: "generated-image", message: text, model }),
+        const queued = await fetch(`/api/projects/${project.id}/image`, {
+          method: "POST", redirect: "error", signal: AbortSignal.timeout(60_000), body: form,
         });
         if (queued.status !== 202) {
           const failure = await queued.json().catch(() => null);
@@ -261,7 +274,7 @@ export default function HomePage() {
         }
       } catch {
         // Even a gateway failure may follow a successful enqueue. Never delete or replay.
-        setUncertainProject(project.id);
+        setUncertainUpload(project.id);
         setStarting(false);
         return;
       }
@@ -278,6 +291,8 @@ export default function HomePage() {
       const res = await fetch(`/api/projects/${projectId}`, { method: "DELETE" });
       if (res.ok) {
         setProjects((prev) => (prev ?? []).filter((p) => p.id !== projectId));
+        if (projectId === uncertainUpload) setUncertainUpload(null);
+        if (projectId === uncertainProject) setUncertainProject(null);
         setEvents((prev) => prev.filter((e) => e.project_id !== projectId));
       }
     } finally {
@@ -433,7 +448,7 @@ export default function HomePage() {
                       {" "}Leaving won’t cancel a request.
                     </div>
                     <button type="button" onClick={() => void start()} aria-describedby="start-cost"
-                      disabled={starting || !!uncertainProject || !model || !ready || !active?.available}
+                      disabled={starting || !!uncertain || !model || !ready || !active?.available}
                       className="rounded-lg bg-accent px-4 py-3 text-sm font-semibold text-background enabled:hover:brightness-110 disabled:bg-surface-2 disabled:text-neutral-400">
                       {starting ? "Starting…" : upload ? "Build from image" : "Generate 3 paid images"}
                     </button>
@@ -441,10 +456,10 @@ export default function HomePage() {
                 </div>
               </div>
             )}
-            {uncertainProject && (
+            {uncertain && (
               <p role="alert" className="mt-2 text-sm text-amber-200">
                 The build may have started.{" "}
-                <Link className="underline" href={`/project/${uncertainProject}`}>Check the saved project</Link>
+                <Link className="underline" href={`/project/${uncertain}`}>Check the saved project</Link>
                 {" "}before submitting again.
               </p>
             )}

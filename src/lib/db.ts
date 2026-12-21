@@ -245,6 +245,7 @@ function migrate(db: Database.Database) {
   addColumn(db, "jobs", "poll_failing_since", "INTEGER");
 
   addColumn(db, "build_tasks", "retry_key", "TEXT");
+  addColumn(db, "build_tasks", "request_fingerprint", "TEXT");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS build_tasks_retry_key ON build_tasks(retry_key) WHERE retry_key IS NOT NULL");
 
 }

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { db } from "./db";
 import { getOwnedProject } from "./queries";
 import { authenticationRequired, privateJson, requestIdentity } from "./identity";
@@ -11,7 +11,24 @@ export type BuildTask = {
   status: "queued" | "running" | "done" | "error";
   error: string | null; result: string | null; created_at: number; updated_at: number;
 };
-type StoredTask = BuildTask & { body: string };
+type StoredTask = BuildTask & { body: string; request_fingerprint: string | null };
+
+const requestIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export function imageRequestKey(projectId: string, requestId: string) {
+  return requestIdPattern.test(requestId) ? `paid:${projectId}:${requestId}` : null;
+}
+
+function publicTask(task: StoredTask): BuildTask {
+  const { id, project_id, kind, status, result, error, created_at, updated_at } = task;
+  return { id, project_id, kind, status, result, error, created_at, updated_at };
+}
+
+export function imageRequestReceipt(projectId: string, key: string) {
+  const task = db.prepare("SELECT * FROM build_tasks WHERE project_id = ? AND kind = 'generate' AND retry_key = ?")
+    .get(projectId, key) as StoredTask | undefined;
+  return task ? publicTask(task) : null;
+}
+
 const LEASE_MS = 10 * 60_000;
 
 export function listBuildTasks(projectId: string): BuildTask[] {
@@ -139,6 +156,22 @@ export async function enqueueBuildRequest(request: Request, projectId: string, k
     if (!generation) return privateJson({ error: "Printable version not found." }, { status: 404 });
     body = { generationId: body.generationId, brief: project.brief ?? "" };
   }
+  // Paid images are a separate namespace from GPU retries. Freeze the
+  // approved payload because completed tasks deliberately forget their body.
+  const requestId = request.headers.get("Idempotency-Key");
+  const previous = request.headers.get("X-STL-Previous-Task");
+  let fingerprint: string | null = null;
+  if (requestId !== null || previous !== null) {
+    const key = requestId && imageRequestKey(projectId, requestId);
+    if (!key || retryKey || kind !== "generate" || body.method !== "generated-image" ||
+        body.candidateId !== undefined || typeof body.message !== "string" || !body.message.trim() ||
+        !isModelChoice(body.model) || !previous || previous.length > 100 ||
+        (body.draftTaskId !== undefined && typeof body.draftTaskId !== "string"))
+      return privateJson({ error: "Invalid image request." }, { status: 400 });
+    body = { method: body.method, message: body.message, model: body.model, draftTaskId: body.draftTaskId };
+    retryKey = key;
+    fingerprint = createHash("sha256").update(JSON.stringify([previous, body])).digest("hex");
+  }
   // A retry while work is outstanding returns the same task rather than charging
   // twice. The per-project unique index enforces this across simultaneous requests.
   if (kind !== "review") {
@@ -146,14 +179,22 @@ export async function enqueueBuildRequest(request: Request, projectId: string, k
     else body.model ??= project.model;
   }
   const staleDraft = Symbol("stale-draft");
-  const task = db.transaction((): StoredTask | typeof staleDraft | null => {
+  const staleRequest = Symbol("stale-request");
+  const mismatch = Symbol("mismatch");
+  const task = db.transaction(() => {
     if (retryKey) {
       const existing = db.prepare("SELECT * FROM build_tasks WHERE retry_key = ? AND project_id = ?").get(retryKey, projectId) as StoredTask | undefined;
-      if (existing) return existing;
+      if (existing) return fingerprint && existing.request_fingerprint !== fingerprint ? mismatch : existing;
+    }
+    if (fingerprint) {
+      // A second tab can mint a different key while showing the same state.
+      const last = db.prepare("SELECT id FROM build_tasks WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1")
+        .get(projectId) as { id: string } | undefined;
+      if ((last?.id ?? "none") !== previous) return staleRequest;
     }
     const active = db.prepare("SELECT * FROM build_tasks WHERE project_id = ? AND status IN ('queued','running')").get(projectId) as StoredTask | undefined;
     if (active) {
-      if (active.kind !== kind || active.body !== JSON.stringify(body)) return null;
+      if (fingerprint || active.kind !== kind || active.body !== JSON.stringify(body)) return null;
       if (retryKey) {
         const changed = db.prepare("UPDATE build_tasks SET retry_key = ? WHERE id = ? AND (retry_key IS NULL OR retry_key = ?)").run(retryKey, active.id, retryKey);
         if (!changed.changes) return null;
@@ -175,14 +216,14 @@ export async function enqueueBuildRequest(request: Request, projectId: string, k
       if (!draft) return staleDraft;
     }
     const id = randomUUID(), now = Date.now();
-    db.prepare("INSERT INTO build_tasks(id, project_id, kind, body, created_at, updated_at, retry_key) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(id, projectId, kind, JSON.stringify(body), now, now, retryKey ?? null);
+    db.prepare("INSERT INTO build_tasks(id, project_id, kind, body, created_at, updated_at, retry_key, request_fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(id, projectId, kind, JSON.stringify(body), now, now, retryKey ?? null, fingerprint);
     return db.prepare("SELECT * FROM build_tasks WHERE id = ?").get(id) as StoredTask;
   }).immediate();
-  if (task === staleDraft) return privateJson({ error: "This draft is out of date. Review the latest project before requesting images." }, { status: 409 });
+  if (task === mismatch) return privateJson({ error: "This request already has a different brief. Check its status." }, { status: 409 });
+  if (task === staleRequest) return privateJson({ superseded: true, error: "The project changed. Review the latest results before requesting more images." }, { status: 409 });
+  if (task === staleDraft) return privateJson({ superseded: true, error: "This draft is out of date. Review the latest project before requesting images." }, { status: 409 });
   if (!task) return privateJson({ error: "A build is already queued or running for this model. Wait for it to finish before submitting another." }, { status: 409 });
   ensureBuildWorker();
-  const { body: _body, ...publicTask } = task;
-  void _body;
-  return privateJson({ task: publicTask }, { status: 202 });
+  return privateJson({ task: publicTask(task) }, { status: 202 });
 }
