@@ -11,6 +11,10 @@ from .solidify import make_solid
 PASSES = {"light": 10, "medium": 30, "strong": 80}
 
 
+class SurfaceRefusal(ValueError):
+    """Known output topology problems safe to report to the caller."""
+
+
 def small_holes(mesh):
     import networkx as nx
 
@@ -127,7 +131,7 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
         result.apply_transform(trimesh.transformations.rotation_matrix(np.deg2rad(rotation["degrees"]), axis))
         result.apply_translation([0, 0, -result.bounds[0, 2]])
         displacement = np.zeros(len(result.vertices))
-        details.append(f"Rotated {rotation['degrees']} degrees around {rotation['axis'].upper()}; placed lowest point at Z=0. Rigid transform; topology unchanged.")
+        details.append(f"Rotated {rotation['degrees']} degrees around {rotation['axis'].upper()}. Placed the lowest point at Z=0.")
     elif operation == "smooth":
         edges, counts = np.unique(result.edges_sorted, axis=0, return_counts=True)
         sharp = result.face_adjacency_edges[
@@ -203,10 +207,19 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
             )
     if operation == "repair" and (not result.is_winding_consistent or count_components(result) == 1):
         result.fix_normals(multibody=True)
-    if not result.is_winding_consistent:
-        warnings.append("Result has inconsistent face winding.")
     if not np.isfinite(result.vertices).all():
         raise ValueError("Non-finite coordinates")
+    if len(result.faces) > 1_000_000:
+        raise ValueError("Edited mesh exceeds one million faces")
+    if operation not in {"resize", "thicken"}:
+        # STL stores float32 triangle corners. Re-welding the bytes may join
+        # previously separate vertices. Assess exactly what would be saved.
+        result.export(output_path)
+        result = load_mesh(output_path)
+        if not np.isfinite(result.vertices).all():
+            raise ValueError("Non-finite STL coordinates")
+    if not result.is_winding_consistent:
+        warnings.append("Result has inconsistent face winding.")
     p95, maximum = float(np.percentile(displacement, 95)), float(displacement.max())
     material = operation != "resize" and (p95 > 0.15 or maximum > 0.5)
     if material:
@@ -219,7 +232,12 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
                         if operation == "resize" else
                         "Result is not watertight; orientation and smoothing do not repair topology.")
     quality = assess(result)
+    contacts = quality["singular_vertices"]
+    checked = type(contacts) is int and contacts == 0 and not quality["degenerate_faces"]
     if operation in {"solidify", "thicken"}:
+        if (not checked or quality["surface_components"] != 1
+                or not result.is_volume):
+            raise SurfaceRefusal("Could not verify one closed surface without point contacts")
         screen = quality["thin_region_screen"]
         if (screen is None or screen["hits"] != screen["samples"]
                 or screen["below_screening_distance"] > screen["samples"] / 4):
@@ -261,15 +279,13 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
         details=details,
         warnings=warnings,
         can_save=operation in {"smooth", "orient", "solidify", "resize", "thicken"}
-        or bool(result.is_watertight and result.is_winding_consistent and not material),
+        or bool(result.is_volume and checked and not material),
     )
     original.export(output_path.parent / "baseline.stl")
     if operation == "resize":
         report["resize"] = resize
     elif operation == "thicken":
         report["thicken"] = offset
-    else:
-        result.export(output_path)
     return report
 
 
@@ -284,7 +300,9 @@ if __name__ == "__main__":
                          json.loads(sys.argv[7]) if len(sys.argv) > 7 else None)
     except ValueError as error:
         # Only forward deliberate refusal reasons, never parser paths or raw errors.
-        if sys.argv[4] == "thicken":
+        if isinstance(error, SurfaceRefusal):
+            report.with_suffix(".refusal").write_text(str(error))
+        elif sys.argv[4] == "thicken":
             from .thicken import ThicknessRefusal
             if isinstance(error, ThicknessRefusal):
                 report.with_suffix(".refusal").write_text(str(error))

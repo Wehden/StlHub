@@ -166,7 +166,14 @@ def thicken(source, output):
             or not source.is_volume or count_components(source) != 1
             or source.area <= 0 or 2 * source.volume / source.area >= 0.4):
         raise ThicknessRefusal("Requires a single thin closed surface. Check the saved version for open edges or separate shells")
-    screen = assess(source)["thin_region_screen"]
+    quality = assess(source)
+    if quality["degenerate_faces"]:
+        raise ThicknessRefusal("The saved surface contains collapsed triangles")
+    if type(quality["singular_vertices"]) is not int:
+        raise ThicknessRefusal("Could not check point contacts on the saved surface")
+    if quality["singular_vertices"]:
+        raise ThicknessRefusal("Some surfaces only touch at a point. Check these connections before thickening")
+    screen = quality["thin_region_screen"]
     if (not screen or screen["hits"] != screen["samples"]
             or screen["below_screening_distance"] < 0.75 * screen["samples"]):
         raise ThicknessRefusal("Thin-shell screen did not confirm widespread thin regions")
