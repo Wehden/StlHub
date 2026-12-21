@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { abandonRemoteJob, MeshTerminalError } from "./mesh";
-import { originalPath, editDirectory, referencePath, scadPath, stlPath, thumbnailPath, previewPath } from "./storage";
+import { db } from "./db";
+import { collectionDirectory, originalPath, editDirectory, referencePath, scadPath, stlPath, thumbnailPath, previewPath } from "./storage";
 import { deleteProject, getGenerations, listJobs } from "./queries";
 
 /**
@@ -14,7 +15,8 @@ import { deleteProject, getGenerations, listJobs } from "./queries";
  * "retry shortly", not "this project is gone".
  */
 export async function deleteProjectCompletely(id: string): Promise<void> {
-  for (const job of listJobs(id)) {
+  const jobs = listJobs(id);
+  for (const job of jobs) {
     if (!job.remote_job_id) continue;
     try {
       await abandonRemoteJob(job.remote_job_id);
@@ -22,22 +24,30 @@ export async function deleteProjectCompletely(id: string): Promise<void> {
       if (!(error instanceof MeshTerminalError)) throw error;
     }
   }
+  const published = (key: string) => [scadPath(key), stlPath(key), thumbnailPath(key), previewPath(key), originalPath(key)];
+  const removed = new Set<string>();
+  // Do the bulk of the file I/O without holding a database write lock.
   for (const gen of getGenerations(id)) {
-    for (const file of [scadPath(gen.id), stlPath(gen.id), thumbnailPath(gen.id), previewPath(gen.id), originalPath(gen.id)]) {
-      await fs.promises.rm(file, { force: true });
-    }
+    for (const file of published(gen.id)) await fs.promises.rm(file, { force: true });
+    removed.add(gen.id);
   }
-  // Job rows cascade with the project, but their reference images are files and
-  // would otherwise be orphaned on disk with nothing left pointing at them.
-  for (const job of listJobs(id)) {
-    await fs.promises.rm(referencePath(job.id), { force: true });
-    // A collector can have written the download before rendering finished
-    // or before a crash. There may be no generation row for it yet.
-    if (!job.generation_id) {
-      for (const file of [originalPath(job.id), stlPath(job.id), thumbnailPath(job.id)])
-        await fs.promises.rm(file, { force: true });
+  // Collection can finish while an earlier version is being unlinked.
+  // Serialize the last sweep and cascade with its publication transaction.
+  db.transaction(() => {
+    for (const job of listJobs(id)) {
+      if (job.remote_job_id && !jobs.some(prior => prior.id === job.id && prior.remote_job_id === job.remote_job_id))
+        throw new Error("A reconstruction started during deletion. Retry shortly.");
+      fs.rmSync(referencePath(job.id), { force: true });
+      fs.rmSync(collectionDirectory(job.id), { recursive: true, force: true });
+      // Publication may have stopped between a file rename and SQLite commit.
+      if (!job.generation_id)
+        for (const file of published(job.id)) fs.rmSync(file, { force: true });
     }
-  }
-  fs.rmSync(editDirectory(id), { recursive: true, force: true });
-  deleteProject(id);
+    for (const gen of getGenerations(id)) {
+      if (!removed.has(gen.id))
+        for (const file of published(gen.id)) fs.rmSync(file, { force: true });
+    }
+    fs.rmSync(editDirectory(id), { recursive: true, force: true });
+    deleteProject(id);
+  }).immediate();
 }

@@ -107,7 +107,7 @@ for(const source of ['generated','upload']) test(source+' pins the convention th
     assert.equal(q.getGeneration(j.id).stl_frame,printFrame);
     acks++;
   };
-  renderer.renderStlThumbnail=async id=>{assert.deepEqual(file(id),toPrintFrame(triangle()));return false;};
+  renderer.renderStlThumbnail=async (_id,stage)=>{assert.deepEqual(fs.readFileSync(path.join(stage,"model.stl")),toPrintFrame(triangle()));return false;};
   try {
     const stale = {...j,requested_frame:null};
     await trellis.completeRemoteJob(stale,remote(j));
@@ -162,10 +162,11 @@ test('bad identity, malformed mesh, transient and terminal missing original',asy
 
 test('deletion before commit removes unlinked output and archive',async()=>{
   const {p,j}=await start();
-  renderer.renderStlThumbnail=async id=>{
+  renderer.renderStlThumbnail=async (_id,stage)=>{
+    fs.writeFileSync(path.join(stage,"preview.png"),'thumbnail');
     await deleteProjectCompletely(p.id);
-    fs.writeFileSync(storage.thumbnailPath(id),'late thumbnail');
-    return true;
+    assert.equal(fs.existsSync(stage),false);
+    return false;
   };
   await trellis.completeRemoteJob(j,remote(j));
   for(const pathFor of [storage.stlPath,storage.originalPath,storage.thumbnailPath])
@@ -293,8 +294,8 @@ test('overlapping collectors publish one matching set of files',async()=>{
   const first = Promise.withResolvers(), release = Promise.withResolvers();
   let acks=0;
   mesh.acknowledgeRemoteJob=async()=>{acks++};
-  renderer.renderStlThumbnail=async id=>{
-    fs.writeFileSync(storage.thumbnailPath(id),'first');
+  renderer.renderStlThumbnail=async (_id,stage)=>{
+    fs.writeFileSync(path.join(stage,"preview.png"),'first');
     first.resolve();
     await release.promise;
     return true;
@@ -304,8 +305,8 @@ test('overlapping collectors publish one matching set of files',async()=>{
   const second=Buffer.from('second GLB');
   mesh.fetchJobStl=async()=>triangle(53);
   mesh.fetchOriginalMesh=async()=>second;
-  renderer.renderStlThumbnail=async id=>{
-    fs.writeFileSync(storage.thumbnailPath(id),'second');
+  renderer.renderStlThumbnail=async (_id,stage)=>{
+    fs.writeFileSync(path.join(stage,"preview.png"),'second');
     return true;
   };
   try { await trellis.completeRemoteJob(j,remote(j)); }
@@ -316,6 +317,69 @@ test('overlapping collectors publish one matching set of files',async()=>{
   assert.deepEqual(fs.readFileSync(storage.originalPath(j.id)),second);
   assert.equal(q.getGeneration(j.id).original_sha256,rawDigest(second));
   assert.equal(fs.readFileSync(storage.thumbnailPath(j.id),'utf8'),'second');
-  for(const dir of [storage.RAW_DIR,storage.STL_DIR,storage.THUMB_DIR])
-    assert.equal(fs.readdirSync(dir).some(f=>f.startsWith('collect-')),false);
+  assert.equal(fs.existsSync(storage.collectionDirectory(j.id)),false);
+});
+
+test('a collector finishing during project cleanup leaves no published files',async t=>{
+  const {j,p}=await start();
+  const old=q.addGeneration(p.id,'',true,false,null);
+  fs.writeFileSync(storage.stlPath(old.id),'prior STL');
+  const started=Promise.withResolvers(), resume=Promise.withResolvers();
+  renderer.renderStlThumbnail=async (_id,stage)=>{
+    fs.writeFileSync(path.join(stage,'preview.png'),'preview');
+    started.resolve();
+    await resume.promise;
+    return true;
+  };
+  const collecting=trellis.completeRemoteJob(j,remote(j));
+  await started.promise;
+  const unlink=fs.promises.rm;
+  let interrupted=false;
+  t.mock.method(fs.promises,'rm', async (f,options)=>{
+    if(f===storage.stlPath(old.id)) {
+      interrupted=true;
+      resume.resolve();
+      await collecting;
+      assert.equal(q.getJob(j.id).generation_id,j.id);
+      assert.deepEqual(file(j.id),toPrintFrame(triangle()));
+    }
+    return unlink(f,options);
+  });
+  await deleteProjectCompletely(p.id);
+  assert.ok(interrupted);
+  assert.equal(q.getJob(j.id),undefined);
+  assert.equal(q.getProject(p.id),undefined);
+  for(const pathFor of [storage.stlPath,storage.originalPath,storage.thumbnailPath,storage.referencePath,storage.collectionDirectory])
+    for(const id of [old.id,j.id]) assert.equal(fs.existsSync(pathFor(id)),false,pathFor(id));
+});
+
+for(const action of ['delete','collect']) test(action+' removes only its own interrupted staging after a hard exit',async()=>{
+  const {j,p}=await start();
+  const parent=storage.collectionDirectory(j.id);
+  const other=storage.collectionDirectory(j.id+'-other');
+  fs.mkdirSync(other,{recursive:true});
+  const crashed=require('node:child_process').spawnSync(process.execPath,['-e',`
+    const lib=${JSON.stringify(path.join(build,'lib')+'/')};
+    const q=require(lib+'queries'), mesh=require(lib+'mesh'),fs=require('node:fs'),path=require('node:path');
+    const j=q.getJob(${JSON.stringify(j.id)});
+    mesh.fetchJobStl=async()=>Buffer.from(${JSON.stringify(triangle().toString('base64'))},'base64');
+    mesh.fetchOriginalMesh=async()=>Buffer.from('uncommitted');
+    require(lib+'openscad').renderStlThumbnail=async (_id,stage)=>{
+      fs.writeFileSync(path.join(stage,'preview.png'),'incomplete');
+      process.exit(41);
+    };
+    require(lib+'trellisJob').completeRemoteJob(j,{job_id:j.id,status:'done',report:null});
+  `],{encoding:'utf8',timeout:10000});
+  assert.equal(crashed.status,41,crashed.stderr);
+  const stage=path.join(parent,fs.readdirSync(parent)[0]);
+  assert.deepEqual(fs.readdirSync(stage).sort(),['model.stl','original.glb','preview.png']);
+  assert.equal(q.getGeneration(j.id),undefined);
+  if(action==='delete') await deleteProjectCompletely(p.id);
+  else {
+    await trellis.completeRemoteJob(j,remote(j));
+    assert.deepEqual(file(j.id),toPrintFrame(triangle()));
+    assert.deepEqual(fs.readFileSync(storage.originalPath(j.id)),raw);
+  }
+  assert.equal(fs.existsSync(parent),false);
+  assert.ok(fs.existsSync(other));
 });
