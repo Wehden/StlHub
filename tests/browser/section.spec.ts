@@ -12,7 +12,7 @@ endfacet
 }
 
 test("inspect the saved STL, independently of color, without a second request", async ({ page }) => {
-  await page.setViewportSize({ width: 360, height: 740 });
+  await page.setViewportSize({ width: 320, height: 680 });
   let fetches = 0;
   const generations = ["first", "second"].map((id, i) => ({
     id, project_id: "section", created_at: i + 1, has_stl: 1, has_thumbnail: 1,
@@ -41,8 +41,40 @@ test("inspect the saved STL, independently of color, without a second request", 
   await open.focus();
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog", { name: "Saved STL cross-section" });
-  await dialog.getByLabel("Probe Y (mm)").fill("0");
-  await expect(dialog.getByText(/X crossings .*-5, -4, 4, 5 mm/)).toBeVisible();
+  await dialog.getByLabel("Line Y (mm)").fill("0");
+  await dialog.getByText("X crossings (4)").click();
+  await expect(dialog.getByText("-5, -4, 4, 5 mm", {exact:true})).toBeVisible();
+  const from = dialog.getByLabel("From · X (mm)");
+  const to = dialog.getByLabel("To · X (mm)");
+  const distance = dialog.getByText(/between marks/);
+  await from.focus();
+  await from.press("ArrowDown");
+  await to.selectOption("3");
+  await expect(distance).toHaveText("10.00 mm between marks");
+  await expect(to.locator("option").nth(1)).toBeDisabled();
+  await dialog.getByLabel("Line Y (mm)").fill("1");
+  await expect(distance).toHaveCount(0);
+  await expect(from).toHaveCount(0);
+  await expect(dialog.getByText(/Move the cut/)).toBeVisible();
+  await dialog.getByLabel("Line Y (mm)").fill("0");
+  await expect(from).toHaveValue("");
+  const plot = (await dialog.getByRole("img").boundingBox())!;
+  await page.mouse.click(plot.x + plot.width/2, plot.y + plot.height * (360+112)/720);
+  await expect(distance).toHaveText("8.00 mm between marks");
+  await expect(from).toHaveValue("1");
+  await expect(to).toHaveValue("2");
+  await dialog.getByLabel("Line Y (mm)").fill("-0.9999");
+  await expect(from).toHaveValue("");
+  const hit = (await dialog.locator(".cursor-crosshair").boundingBox())!;
+  const nearEdge = (await dialog.getByRole("img").boundingBox())!;
+  expect(hit.height).toBeGreaterThanOrEqual(44);
+  expect(hit.y + hit.height).toBeLessThanOrEqual(nearEdge.y + nearEdge.height + 0.1);
+  await page.mouse.click(hit.x + hit.width/2, hit.y + 1);
+  await expect(distance).toHaveText("8.00 mm between marks");
+  await dialog.getByLabel("Cut Z (mm)").fill("0.01");
+  await expect(distance).toHaveCount(0);
+  await expect(from).toHaveValue("");
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await dialog.getByLabel("Cut axis").selectOption("0");
   await expect(dialog.getByLabel("Cut X (mm)")).toHaveValue("0");
   await expect(dialog.getByText(/No crossing segments/)).toBeVisible();
@@ -59,8 +91,10 @@ test("inspect the saved STL, independently of color, without a second request", 
   await page.getByRole("button", { name: /^Version 1,/ }).click();
   await page.getByRole("button", { name: "Guided inspection", exact: true }).click();
   await open.click();
-  await dialog.getByLabel("Probe Y (mm)").fill("0");
-  await expect(dialog.getByText(/X crossings .*-1, 1 mm/)).toBeVisible();
+  await dialog.getByLabel("Line Y (mm)").fill("0");
+  await dialog.getByText("X crossings (2)").click();
+  await expect(dialog.getByText("-1, 1 mm", {exact:true})).toBeVisible();
+  await expect(distance).toHaveCount(0);
   await dialog.getByRole("button", { name: "Close" }).click();
   await expect(page.getByRole("link", { name: "Download STL · Version 1" })).toHaveAttribute("href", /first/);
 });
