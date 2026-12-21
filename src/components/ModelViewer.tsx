@@ -9,7 +9,7 @@ import { Canvas } from "@react-three/fiber";
 import { Bounds, OrbitControls } from "@react-three/drei";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { Color, SRGBColorSpace, type BufferGeometry } from "three";
-import { SectionInspector } from "./SectionInspector";
+import { SectionInspector, SpotInspector } from "./SectionInspector";
 import type { ColorPreview } from "@/lib/preview";
 
 type Part = { geometry: BufferGeometry; color: Color; opacity: number };
@@ -164,10 +164,13 @@ function LoadedViewer({ url, colorUrl, showMeasurements, previewSide, report }: 
           {active ? "Hide thin spots" : "Show thin spots"}
         </button>
       )} />}
-      {active && <p role="status" className="px-3 py-2 text-xs text-amber-200">
+      {active && <div className="flex flex-wrap items-center gap-2 px-3 py-2">
+        <p role="status" className="min-w-40 flex-1 text-xs text-amber-200">
         {failed ? "Couldn’t locate spots on this STL." : !spots ? "Checking the saved STL…" : spots.length ?
           `${spots.length / 3} yellow dots · Surfaces less than 0.4 mm apart in a new sample.` : "A fresh sample missed the flagged spots. Check the layers in your slicer."}
-      </p>}
+        </p>
+        {saved && spots && spots.length > 0 && <SpotInspector geometry={saved} spots={spots} />}
+      </div>}
     </div>
   );
 }

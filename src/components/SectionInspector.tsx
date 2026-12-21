@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { BufferGeometry } from "three";
 import { probeSection, scanTriangles, sectionAxes, sectionBuffer, type SectionBuffer } from "@/lib/stlSection";
 
@@ -27,6 +27,47 @@ export function SectionInspector({ geometry, previewSide }: { geometry: BufferGe
         <button type="button" className={field} onClick={() => dialog.current?.close()}>Close</button>
       </header>
       {open && <Inspector source={{ vertices, min, max, label: previewSide ? previewSide + " preview" : "Saved STL" }} initial={initial} />}
+    </dialog>
+  </>;
+}
+
+/** Sorted by height so the user can follow the same direction as a layer slider. */
+export function SpotInspector({ geometry, spots }: { geometry: BufferGeometry; spots: Float32Array }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [index, setIndex] = useState<number | null>(null);
+  const ordered = useMemo(() => Array.from({ length: spots.length / 3 }, (_, i) => i * 3)
+    .sort((a, b) => spots[a + 2] - spots[b + 2]), [spots]);
+  const box = geometry.boundingBox;
+  const vertices = geometry.getAttribute("position").array;
+  if (!ordered.length || !box || !(vertices instanceof Float32Array)) return null;
+  const size = box.getSize(box.min.clone());
+  if (!size.x || !size.y || !size.z) return null;
+  const n = index ?? Math.floor(ordered.length / 2);
+  const offset = ordered[n];
+  const x = spots[offset], y = spots[offset + 1], z = spots[offset + 2];
+  const height = Number((z - box.min.z).toFixed(2));
+  return <>
+    <button type="button" aria-haspopup="dialog" aria-expanded={index !== null}
+      className={field + " min-h-10 shrink-0"}
+      onClick={() => { dialog.current?.showModal(); setIndex(n); }}>Inspect spots</button>
+    <dialog ref={dialog} aria-label="Thin spots by height" onClose={() => setIndex(null)}
+      className="m-auto max-h-[94dvh] w-[min(94vw,42rem)] space-y-3 overflow-auto rounded-xl border border-border bg-surface p-4 text-sm text-neutral-200 backdrop:bg-black/70">
+      <header className="flex items-center justify-between gap-2">
+        <h2 className="font-medium">Thin spots by height</h2>
+        <button type="button" className={field + " min-h-10"} onClick={() => dialog.current?.close()}>Close</button>
+      </header>
+      <p className="text-amber-200" role="status">Spot {n + 1} of {ordered.length} · {height} mm above the base</p>
+      {index !== null && <Plot key={offset} label="Saved STL" vertices={vertices} axis={2} position={z}
+        probe={null} marker={[x, y]} left={box.min.x} top={box.max.y} width={size.x} height={size.y} />}
+      <div className="flex items-center gap-2">
+        <button type="button" aria-label="Previous spot" disabled={n === 0} className={field + " min-h-11 min-w-11 disabled:opacity-40"} onClick={() => setIndex(n - 1)}>←</button>
+        <input className="min-h-11 min-w-0 flex-1" aria-label="Spot by height" type="range" min={1}
+          max={ordered.length} value={n + 1} aria-valuetext={`Spot ${n + 1}, ${height} mm above the base`}
+          onChange={event => setIndex(Number(event.target.value) - 1)} />
+        <button type="button" aria-label="Next spot" disabled={n === ordered.length - 1} className={field + " min-h-11 min-w-11 disabled:opacity-40"} onClick={() => setIndex(n + 1)}>→</button>
+      </div>
+      <p>The ring marks the spot on the STL. Look for a continuous wall here in your slicer’s layer preview.</p>
+      <p className="text-xs text-neutral-400">Match the size and orientation. Height assumes millimetres and no raft.</p>
     </dialog>
   </>;
 }
@@ -75,7 +116,8 @@ function Plane({ label, vertices, min, max, axis }: Source & { axis: number }) {
 
 // Fixed drawing coordinates scale together in CSS. Keep the frame independent of
 // the cut so the size of an opening can be compared across neighboring planes.
-function Plot({ label, vertices, axis, position, probe, width, height, left, top }: {
+function Plot({ label, vertices, axis, position, probe, width, height, left, top, marker }: {
+  marker?: [number, number];
   label: string; vertices: Float32Array; axis: number; position: number; probe: number | null;
   width: number; height: number; left: number; top: number;
 }) {
@@ -129,12 +171,15 @@ function Plot({ label, vertices, axis, position, probe, width, height, left, top
     <div className="relative rounded bg-[#101722]">
       <canvas ref={canvas} width={1200} height={720} role="img" aria-label={`${label} cut at ${axes[axis]} ${mm(position)} mm`}
         className={ready ? "block w-full" : "invisible block w-full"} />
+      {ready && marker && <span aria-hidden="true" className="pointer-events-none absolute size-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-amber-300 shadow-[0_0_0_2px_#101722]"
+        style={{ left: ((x0 + (marker[0] - left) * scale) / 1200) * 100 + "%", top: ((y0 + (top - marker[1]) * scale) / 720) * 100 + "%" }} />}
       {ready && probe !== null && <div aria-hidden="true" className="absolute inset-x-0 border-t border-dashed border-amber-300"
         style={{ top: ((y0 + (top - probe) * scale) / 720) * 100 + "%" }} />}
       {ready && <span className="absolute bottom-1 left-2 whitespace-nowrap border-b-2 text-xs"
         style={{ width: bar * scale / 12 + "%" }}>{mm(bar)} mm</span>}
     </div>
     <div role="status" className="space-y-1 break-words text-xs">
+      {marker && ready && <p>Ring center · X {marker[0].toFixed(2)} · Y {marker[1].toFixed(2)} mm</p>}
       {!ready ? result && typeof result === "string" ? result : "Calculating section…" :
         !ready.count ? "No crossing segments at this cut." :
         hits && <p>{axes[u]} crossings along the dashed line ({hits.total}){hits.total > 12 && " · first 12"}

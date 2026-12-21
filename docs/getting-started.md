@@ -15,7 +15,7 @@ Open [STL Hub](https://stl.wehden.com/app) and sign in with the Google account a
 1. Choose **Generate an image** to describe a model or **Upload an image** to use a photo or sketch.
 2. Write your own brief or edit a ring dish or pickled sea donkeys example. Enter adds a new line. For uploads, attach an image and optionally add notes.
 3. **Generate 3 images** requests three paid proposals. Choose **Build this image** on one of them. For uploads, **Build from image** starts reconstruction directly. Check the project status before submitting again.
-4. Inspect the model in the project viewer. Choose **Guided inspection** for Inspect → Refine → Export prompts, or keep **Expert**. Checks apply to the selected version and stay in the current tab; a newly saved version starts fresh. Select version thumbnails to compare saved results. The selected version is the target for chat edits, mesh tools, engineering review, and download.
+4. Inspect the model in the project viewer. Choose **Guided inspection** for Inspect → Refine → Export prompts, or keep **Expert**. Checks apply to the selected version and stay in the current tab; a newly saved version starts fresh. Select version thumbnails to compare saved results. Edits, reviews and downloads use that version.
 5. Use **Download STL** for the selected version. Open it in your slicer to check scale, orientation, supports, and the layer preview before printing. STL Hub does not send jobs directly to your printer.
 
 Reconstruction defaults to 60 mm along the longest side. Check dimensions in your slicer. Image reconstruction can miss precise dimensions and fuse moving parts.
@@ -28,13 +28,28 @@ Below step 3 in the workspace, use **Have an STL already?** Select **Choose STL 
 
 Use the chat box to discuss the result or request a change. Ask for one clear change at a time. Mesh repair and smoothing do not add working hinges, triggers, or other mechanisms, and do not establish precise dimensions. New parametric builds are not available; existing versions remain accessible.
 
-**Mesh tools** provides previews of repair, smoothing, make solid, and orientation. Make solid fills enclosed cavities and may change surface detail; inspect its report and preview before accepting it. For orientation, choose X, Y, or Z and +90°, −90°, or 180°, then select **Preview orientation**. The operation preserves the geometry and places its lowest point at Z=0; inspect the preview to confirm the intended side is down.
+Under **Edit version**, choose the change you need.
 
-Compare Before and After before choosing **Save as new version**. The source stays unchanged, and the saved version becomes selected for the next edit. **Discard preview** leaves the source alone. Significant smoothing changes require acknowledgement. Repairs that fail the topology or detail-preservation checks are rejected rather than offered as usable results. A rejected repair is not a reason to assume the original is printable.
+| Goal | Choose | Check before saving |
+| --- | --- | --- |
+| Close small holes | **Fix holes** | Are the openings you designed still clear? |
+| Soften rough patches | **Smooth surface** | Did fine details survive? |
+| Change overall size | **Resize** | Every opening scales with the model. |
+| Set the base | **Rotate** | Choose an axis and angle. Confirm the intended side faces down. |
+| Add material to a thin shell | **Thicken walls** | Gaps can close and nearby features can fuse. |
+| Fill an unwanted cavity | **Fill interior** | Keep sockets and useful hollow spaces open. |
+
+Choose **Preview change**. Compare both views, then **Save as new version** or **Discard preview**. Saving selects the new version and keeps the original. Some changes need your confirmation. If a repair fails the shape checks, you can still inspect the original.
+
+## Check a thin wall
+
+When a warning appears, select **Show thin spots**. The yellow dots come from a new sample of the saved STL. Nearby surfaces can be separate parts. **Inspect spots** opens a horizontal cut at one dot. Move between spots with the arrow buttons or slider. The height starts at the lowest point of this STL.
+
+In your slicer, keep the same orientation and size, with the model directly on the bed. Slice it and check that height in the layer preview. Look for continuous lines along the wall and clear openings where you expect them. A layer can have paths on one side and a missing wall on the other. If the wall disappears, try a different wall setting or revise the geometry and slice again.
 
 ## Review before printing
 
-Under **Engineering review · Gemini 4 Carbon**, **Review this version** runs an optional paid AI review of the selected STL's rendered views and dimensions against your brief. It leaves the geometry unchanged. The review sends the project brief, measurements, and four rendered views through OpenRouter to Google; private project ownership does not mean that all processing stays on the local cluster.
+Under **Engineering review · Gemini 4 Carbon**, **Paid review** runs an optional paid AI review of the selected STL's rendered views and dimensions against your brief. It leaves the geometry unchanged. The review sends the project brief, measurements, and four rendered views through OpenRouter to Google; private project ownership does not mean that all processing stays on the local cluster.
 
 Treat findings as suggestions to investigate. This is not a physics simulation or certification of strength, watertightness, printability, or mechanical function. Image generation can also use an external provider. Use material you are comfortable submitting for the selected processing method.
 

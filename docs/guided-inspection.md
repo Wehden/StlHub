@@ -1,15 +1,12 @@
-# In-project guided inspection: next increment
+# Guided inspection in a project
 
-Status: implementation candidate, 2026-11-04, based on main `7b13a5b`.
-Runtime code and automated regression coverage are included in the implementation
-PR. Production acceptance and the first-time-user walkthrough remain release work.
+This guide describes the workspace on this branch. See [Getting started](getting-started.md) for the user walkthrough.
 
 ## Outcome and boundary
 
 A user with a generated or imported STL can identify the selected version,
 understand the available evidence, preview one supported change, and download
-the intended saved version. Add an optional **Guided inspection** view beside
-**Expert** on the project page. Keep Expert as the default. Switching views
+the intended saved version. Choose **Guided inspection** beside **Expert** on the project page. Expert is the default. Switching views
 preserves selection, chat draft, and any current preview.
 
 This increment covers **Inspect → Refine → Export**. It reuses project ownership,
@@ -20,15 +17,14 @@ entry points.
 
 ## User flow
 
-1. **Inspect.** Show the selected version's label, creation time, and stable ID
-   beside its thumbnail. Explain that every action targets this version. Prompt
+1. **Inspect.** Show the selected version beside Download STL. Keep the timestamp and identifier in **Version details**. Explain that every action targets this version. Prompt
    the user to orbit the model and inspect the base, openings, thin features, and
    overall shape. Show available dimensions and operation reports with units and
    provenance. Missing reports say “Not checked”; never treat absence as success.
 2. **Refine.** Let the user choose an operation, inspect its Before/After preview,
    and save or discard it using the existing controls. Offer orientation for a
    different printable pose, repair for topology issues, smoothing for surface
-   noise, uniform resize for overall scale, thicken shell for thin sculptures, and make solid for filling cavities. State each operation's limits and
+   noise, uniform resize for overall scale, **Thicken walls** for thin sculptures and **Fill interior** for filling cavities. State each operation's limits and
    preserve all existing warnings and acknowledgement requirements. A change to one feature, strength, or mechanism should lead to discussion of redesign,
    without implying these operations can implement it.
 3. **Export.** Repeat the selected saved version identity beside **Download STL**.
@@ -134,7 +130,7 @@ or resizing cannot repair an open mesh.
 
 ## Thickening an existing shell
 
-Choose **Preview Thicken shell** for one closed model with widespread thin
+Choose **Thicken walls** and then **Preview change** for one closed model with widespread thin
 walls. Compare the same cut axis and position in Before and After. Inspect
 holes, sockets, small gaps and the outside dimensions. The preview uses a
 0.15 mm grid, a nominal 0.45 mm expansion on each side and a smoothed
@@ -151,6 +147,6 @@ each and 64 cells total. It refuses larger sealed cavities and grids over
 64 million cells. It never falls back to a coarser grid.
 
 Review the dimensions and warnings before accepting a new version. Check
-layer paths, supports and fit in a slicer. Use **Make solid** only when
+layer paths, supports and fit in a slicer. Use **Fill interior** only when
 filling cavities is intentional. Repair and automatic processing never
 apply thickening.

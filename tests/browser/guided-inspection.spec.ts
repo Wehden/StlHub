@@ -265,11 +265,24 @@ test("a watertight thin shell shows the risk only on the affected version", asyn
   await page.getByRole("button",{name:"Show thin spots"}).click();
   await expect(page.getByText(/yellow dots/)).toBeVisible();
   await page.getByRole("button",{name:"Reset view"}).click();
+  const inspect = page.getByRole("button",{name:"Inspect spots"});
+  await inspect.click();
+  const modal = page.getByRole("dialog", {name:"Thin spots by height"});
+  const spot = modal.getByRole("slider", {name:"Spot by height"});
+  await spot.press("Home");
+  await expect(modal.getByText(/^Spot 1 of/)).toContainText("0 mm above the base");
+  await spot.press("ArrowRight");
+  await expect(modal.getByText(/^Spot 2 of/)).toBeVisible();
+  await expect(modal.getByRole("img")).toBeVisible();
+  await expect(modal.getByText(/Ring center/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(inspect).toBeFocused();
   await page.getByText("Show checks").click();
   await expect(page.getByText(/230 of 256 samples/)).toBeVisible();
   await select(page,1);
   await expect(warning).toHaveCount(0);
   await expect(page.getByText(/yellow dots/)).toHaveCount(0);
+  await expect(inspect).toHaveCount(0);
 });
 
 test("a later saved version supersedes the last chat preview on reload", async ({ page }) => {
