@@ -1,13 +1,13 @@
 "use client";
 
 import Link from "next/link";
+import { pendingImages, submitImages } from "@/lib/imageRequest";
 import { StlImport } from "@/components/StlImport";
 import { GUIDED_DRAFT_KEY, parseGuidedDraft } from "@/lib/guidedStart";
 import { BriefExamples } from "@/components/GuidedStart";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type {
-  BuildChoice,
   MethodInfo,
   ModelAvailability,
   ModelChoice,
@@ -57,15 +57,16 @@ export default function HomePage() {
   const [events, setEvents] = useState<ActivityEvent[]>([]);
   const [methods, setMethods] = useState<MethodInfo[]>([]);
 
-  const [method, setMethod] = useState<BuildChoice>("generated-image");
+  const [method, setMethod] = useState<"generated-image" | "uploaded-image" | null>(null);
   const [model, setModel] = useState<ModelChoice | null>(null);
   const [prompt, setPrompt] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [uncertainUpload, setUncertainUpload] = useState<string | null>(null);
   const [uncertainProject, setUncertainProject] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [guidedDraftLoaded, setGuidedDraftLoaded] = useState(false);
-  const [showHelp, setShowHelp] = useState(false);
+  const [previousBrief, setPreviousBrief] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
@@ -87,9 +88,16 @@ export default function HomePage() {
 
   const apply = useCallback(
     (data: { p: Record<string, unknown>; a: { events?: ActivityEvent[] } }) => {
-      setProjects((data.p.projects as ProjectSummary[]) ?? []);
+      const owned = (data.p.projects as ProjectSummary[]) ?? [];
+      setProjects(owned);
+      setUncertainProject(owned.find(item => pendingImages(item.id))?.id ?? null);
       const available = (data.p.models as ModelAvailability[]) ?? [];
-      setMethods((data.p.methods as MethodInfo[]) ?? []);
+      const choices = (data.p.methods as MethodInfo[]) ?? [];
+      setMethods(choices);
+      // A refresh must never move an upload or a guided draft into a paid flow.
+      setMethod(current => current ?? (choices.some(m => m.available && m.value === "generated-image")
+        ? "generated-image"
+        : choices.some(m => m.available && m.value === "uploaded-image") ? "uploaded-image" : null));
       setModel((prev) => {
         if (prev) return prev;
         const preferred = available.find((m) => m.value === data.p.defaultModel && m.available);
@@ -172,7 +180,9 @@ export default function HomePage() {
     };
   }, [fetchAll, apply]);
 
-  const active = useMemo(() => methods.find((m) => m.value === method), [methods, method]);
+  const active = methods.find(m => m.value === method);
+  const upload = method === "uploaded-image";
+  const uncertain = upload ? uncertainUpload : uncertainProject;
 
   const visible = useMemo(() => {
     if (!projects) return null;
@@ -199,13 +209,13 @@ export default function HomePage() {
   // What a method needs before it can start: an upload needs its image (text is
   // optional there), every other method needs text. One rule, used by both the
   // button and the handler, so they cannot disagree.
-  const ready = active?.needsUpload ? file !== null : prompt.trim().length > 0;
+  const ready = upload ? file !== null : prompt.trim().length > 0;
 
   async function start() {
     const text = prompt.trim();
-    if (starting || uncertainProject || !model || !active?.available) return;
+    if (starting || uncertain || !model || !active?.available) return;
     if (!ready) {
-      setError(active?.needsUpload ? "Choose an image for this method." : "Describe the part first.");
+      setError(upload ? "Choose an image for this method." : "Describe the part first.");
       return;
     }
     setError(null);
@@ -229,21 +239,29 @@ export default function HomePage() {
         return;
       }
       const { project } = created;
+      // Ignore gallery reads that started before this project existed.
+      ++fetchVersion.current;
 
       // Opening a project never buys images. Only a deliberate submission starts work.
-      const form = active.needsUpload && file ? new FormData() : null;
-      if (form && file) {
-        form.append("image", file);
-        form.append("mode", "auto");
-        if (text) form.append("message", text);
+      if (!upload) {
+        const outcome = await submitImages(project.id, { message: text, model }, "none");
+        if (!outcome.task) {
+          if (outcome.pending) setUncertainProject(project.id);
+          else setError(outcome.rejected ?? "Could not request images.");
+          setStarting(false);
+          return;
+        }
+        router.push(`/project/${project.id}`);
+        return;
       }
+      if (!file) return;
+      const form = new FormData();
+      form.append("image", file);
+      form.append("mode", "auto");
+      if (text) form.append("message", text);
       try {
-        const queued = await fetch(`/api/projects/${project.id}/${form ? "image" : "generate"}`, {
-          method: "POST",
-          redirect: "error",
-          signal: AbortSignal.timeout(60_000),
-          headers: form ? undefined : { "Content-Type": "application/json" },
-          body: form ?? JSON.stringify({ method: "generated-image", message: text, model }),
+        const queued = await fetch(`/api/projects/${project.id}/image`, {
+          method: "POST", redirect: "error", signal: AbortSignal.timeout(60_000), body: form,
         });
         if (queued.status !== 202) {
           const failure = await queued.json().catch(() => null);
@@ -256,7 +274,7 @@ export default function HomePage() {
         }
       } catch {
         // Even a gateway failure may follow a successful enqueue. Never delete or replay.
-        setUncertainProject(project.id);
+        setUncertainUpload(project.id);
         setStarting(false);
         return;
       }
@@ -273,6 +291,8 @@ export default function HomePage() {
       const res = await fetch(`/api/projects/${projectId}`, { method: "DELETE" });
       if (res.ok) {
         setProjects((prev) => (prev ?? []).filter((p) => p.id !== projectId));
+        if (projectId === uncertainUpload) setUncertainUpload(null);
+        if (projectId === uncertainProject) setUncertainProject(null);
         setEvents((prev) => prev.filter((e) => e.project_id !== projectId));
       }
     } finally {
@@ -282,89 +302,62 @@ export default function HomePage() {
   }
 
   return (
-    <main className="mx-auto w-full max-w-7xl flex-1 px-6 py-8">
-      <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
+    <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5 sm:px-6 sm:py-8">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         <section className="min-w-0 lg:col-start-1 lg:row-start-1">
-          <div className="mx-auto w-full max-w-2xl pt-2 lg:pt-8">
-            <h1 className="text-center text-3xl font-semibold tracking-tight">
+          <div className="mx-auto w-full max-w-2xl">
+            <h1 className="text-xl font-semibold tracking-tight sm:text-3xl">
               What do you want to print?
             </h1>
-            <div className="mt-3 text-center text-sm text-neutral-300">
-              {guidedDraftLoaded ? <p role="status">Your guided draft is ready to edit. Nothing has started.</p> : <Link href="/getting-started" className="text-accent underline">Help me get started</Link>}
+            {guidedDraftLoaded && <p role="status" className="mt-2 text-sm text-neutral-300">Edit your guided draft. Nothing has started.</p>}
+
+            <div className="mb-2 mt-5 flex items-center justify-between gap-2">
+              <p id="start-choice" className="text-sm font-medium">1 · Start with</p>
+              <a href="#stl-import" className="text-sm text-accent underline underline-offset-4">Import an STL</a>
             </div>
-
-            {/* ── Step 1: method (primary choice) ──────────────────────────── */}
-            <div className="mt-6">
-              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-300">
-                1 · How to build it
-              </p>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {methods.map((m) => {
-                  const selected = m.value === method;
-                  return (
-                    <button
-                      key={m.value}
-                      type="button"
-                      onClick={() => {
-                        setMethod(m.value);
-                        setError(null);
-                        // The file input unmounts with the upload method. Left in
-                        // state, a hidden file would count as input for a method
-                        // that never sends it.
-                        if (!m.needsUpload) chooseFile(null);
-                      }}
-                      aria-pressed={selected}
-                      disabled={starting || !m.available}
-                      title={m.unavailableReason ?? m.tagline}
-                      className={`rounded-xl border p-3 text-left transition disabled:opacity-40 ${
-                        selected
-                          ? "border-accent bg-surface-2"
-                          : "border-border bg-surface hover:border-neutral-600"
-                      }`}
-                    >
-                      <p className="text-sm font-medium">{m.label}</p>
-                      <p className="mt-1 text-sm leading-snug text-neutral-300">{m.tagline}</p>
-                      {!m.available && (
-                        <p className="mt-1 text-xs text-amber-300">{m.unavailableReason}</p>
-                      )}
-                      {m.available && m.note && (
-                        <p className="mt-1 text-[10px] leading-snug text-neutral-500">{m.note}</p>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+            <div role="group" aria-labelledby="start-choice" className="grid grid-cols-2 gap-2">
+              {(["generated-image", "uploaded-image"] as const).map(value => {
+                const choice = methods.find(m => m.value === value);
+                const selected = value === method;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => {
+                      setMethod(value);
+                      setError(null);
+                      if (value === "generated-image") chooseFile(null);
+                    }}
+                    aria-pressed={selected}
+                    disabled={starting || !choice?.available}
+                    className={`rounded-xl border px-1 py-3 text-sm font-medium ${
+                      selected ? "border-accent bg-accent/25 ring-1 ring-accent" : "border-border bg-surface enabled:hover:border-neutral-500"
+                    }`}
+                  >
+                    {selected && <span aria-hidden="true" className="mr-1">✓</span>}
+                    {value === "generated-image" ? "Describe an idea" : "Upload an image"}
+                    {model && !choice?.available && <span className="block text-xs text-amber-200">Unavailable</span>}
+                    {choice?.available && choice.note && <span className="block text-xs text-neutral-300">{choice.note}</span>}
+                  </button>
+                );
+              })}
             </div>
-
-            {/* ── Step 2: describe it ──────────────────────────────────────── */}
-            <div className="mt-5">
-              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-300">
-                2 · {active?.needsUpload ? "Choose your image" : "Describe your model"}
+            {model && !active?.available && (
+              <p role="status" className="mt-3 text-sm text-amber-200">
+                {methods.some(m => m.available && m.value === "uploaded-image")
+                  ? "Image generation is unavailable. Choose Upload an image to keep your notes."
+                  : methods.some(m => m.available && m.value === "generated-image")
+                    ? "Uploads are unavailable. Describe an idea to generate paid images instead."
+                    : "New builds are unavailable. You can still import an STL or open your models."}
               </p>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void start();
-                }}
-                className="rounded-2xl border border-border bg-surface p-4 shadow-lg focus-within:border-accent"
-              >
-                <textarea
-                  value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
-                  disabled={starting}
-                  rows={4}
-                  aria-label={active?.needsUpload ? "Image notes (optional)" : "Describe your model"}
-                  placeholder={
-                    active?.needsUpload
-                      ? "Optional: anything to add about the image…"
-                      : "Describe the shape, base and details you want to keep…"
-                  }
-                  className="w-full resize-y bg-transparent px-2 py-1 text-base outline-none placeholder:text-neutral-400"
-                />
-
-                {active?.usesImageModel && !starting && <BriefExamples onChoose={setPrompt} />}
-                {active?.needsUpload && (
-                  <div className="mb-2 px-2">
+            )}
+            {method && (
+              <div className="mt-4 rounded-2xl border border-border bg-surface p-3 sm:p-4">
+                <p className="mb-2 text-sm font-medium">
+                  2 · {upload ? "Choose your image" : "Describe your model"}
+                </p>
+                {upload && (
+                  <div className="mb-2">
                     <input
                       ref={fileRef}
                       type="file"
@@ -374,7 +367,7 @@ export default function HomePage() {
                       onChange={(e) => chooseFile(e.target.files?.[0] ?? null)}
                     />
                     {file ? (
-                      <div className="flex items-center gap-3 rounded-lg border border-border bg-surface-2 p-2">
+                      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface-2 p-2">
                         {/* The picture that will actually be sent — the only way to
                             be sure the right file was picked. */}
                         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -383,11 +376,11 @@ export default function HomePage() {
                           alt={`preview of ${file.name}`}
                           className="h-14 w-14 shrink-0 rounded border border-border bg-black/30 object-contain"
                         />
-                        <div className="min-w-0 flex-1">
+                        <div className="min-w-24 flex-1">
                           <p className="truncate text-xs text-neutral-200" title={file.name}>
                             {file.name}
                           </p>
-                          <p className="text-[10px] text-neutral-500">
+                          <p className="text-xs text-neutral-300">
                             {file.size < 1024 * 1024
                               ? `${Math.max(1, Math.round(file.size / 1024))} KB`
                               : `${(file.size / 1024 / 1024).toFixed(1)} MB`}
@@ -406,7 +399,7 @@ export default function HomePage() {
                           type="button"
                           disabled={starting}
                           onClick={() => chooseFile(null)}
-                          className="shrink-0 text-xs text-neutral-500 hover:text-neutral-300"
+                          className="shrink-0 p-2 text-xs text-neutral-300 hover:text-white"
                         >
                           Remove
                         </button>
@@ -423,67 +416,79 @@ export default function HomePage() {
                   </div>
                 )}
 
-                <div className="mt-4 space-y-3 border-t border-border pt-3">
-                  <p className="text-xs font-medium uppercase tracking-wide text-neutral-300">3 · Review and start</p>
-                  <p className="text-sm leading-6 text-neutral-300">
-                    The longest side defaults to 60 mm. Check size and fit in your slicer. Image-based models can miss exact dimensions.
+                <textarea
+                  value={prompt}
+                  onChange={(e) => { setPrompt(e.target.value); setPreviousBrief(null); }}
+                  disabled={starting}
+                  rows={upload ? 2 : 3}
+                  aria-label={upload ? "Image notes (optional)" : "Describe your model"}
+                  placeholder={upload ? "Image notes (optional)" : "Describe the shape, base and details to keep…"}
+                  className="block w-full resize-y rounded-lg border border-border bg-background p-3 text-base placeholder:text-neutral-400 focus:border-accent"
+                />
+                {!upload && !starting && (
+                  <div className="mt-3">
+                    <BriefExamples onChoose={text => {
+                      if (prompt.trim() && text !== prompt) setPreviousBrief(previousBrief ?? prompt);
+                      setPrompt(text);
+                    }} />
+                    {previousBrief && <button type="button" onClick={() => {
+                      setPrompt(previousBrief);
+                      setPreviousBrief(null);
+                    }} className="mt-2 text-sm text-accent underline">Restore previous description</button>}
+                  </div>
+                )}
+                <div className="mt-4 space-y-2 border-t border-border pt-3">
+                  <p className="text-sm font-medium">3 · Review and start</p>
+                  <p className="text-sm text-neutral-300">
+                    Longest side ≈ 60 mm. Check size and fit in your slicer.
                   </p>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <span id="start-cost" className="min-w-40 flex-1 text-sm text-neutral-300">
-                      {active?.needsUpload ? "Skips paid image generation." : "Paid • Sends your brief to three AI models."}
-                    </span>
-                    <button type="submit" aria-describedby="start-cost" disabled={starting || !!uncertainProject || !model || !ready || !active?.available}
-                      className="rounded-lg bg-accent px-5 py-3 text-sm font-medium text-white disabled:opacity-40">
-                      {starting ? "Starting…" : active?.needsUpload ? "Build from image" : "Generate 3 images"}
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                    <div id="start-cost" className="flex-1 text-sm text-neutral-300">
+                      {upload ? "Skips paid image generation." : "Three AI models receive your description. Pick one image to build in 3D."}
+                      {" "}Leaving won’t cancel a request.
+                    </div>
+                    <button type="button" onClick={() => void start()} aria-describedby="start-cost"
+                      disabled={starting || !!uncertain || !model || !ready || !active?.available}
+                      className="rounded-lg bg-accent px-4 py-3 text-sm font-semibold text-background enabled:hover:brightness-110 disabled:bg-surface-2 disabled:text-neutral-400">
+                      {starting ? "Starting…" : upload ? "Build from image" : "Generate 3 paid images"}
                     </button>
                   </div>
                 </div>
-              </form>
-              {uncertainProject && (
-                <p role="alert" className="mt-2 text-sm text-amber-200">
-                  The build may have started.{" "}
-                  <Link className="underline" href={`/project/${uncertainProject}`}>Check the saved project</Link>
-                  {" "}before submitting again.
-                </p>
-              )}
-              {error && <p className="mt-2 text-sm text-red-400" role="alert">{error}</p>}
-            </div>
-
-            <div id="stl-import" className="mt-6"><StlImport /></div>
-
-            <button
-              onClick={() => setShowHelp((v) => !v)}
-              className="mt-4 w-full text-center text-sm text-neutral-400 hover:text-neutral-300"
-            >
-              {showHelp ? "Hide" : "What can this do?"}
-            </button>
-            {showHelp && <Help />}
+              </div>
+            )}
+            {uncertain && (
+              <p role="alert" className="mt-2 text-sm text-amber-200">
+                The build may have started.{" "}
+                <Link className="underline" href={`/project/${uncertain}`}>Check the saved project</Link>
+                {" "}before submitting again.
+              </p>
+            )}
+            {error && <p className="mt-2 text-sm text-red-400" role="alert">{error}</p>}
+            <div id="stl-import" className="mt-5 scroll-mt-4"><StlImport /></div>
           </div>
-
-
         </section>
 
         {/* ── Model zoo ─────────────────────────────────────────────────────── */}
         <aside className="order-2 min-w-0 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:border-l lg:border-border lg:pl-6">
           <div className="flex items-center justify-between">
-            <h2 className="text-xs font-medium uppercase tracking-wide text-neutral-500">
+            <h2 className="text-xs font-medium uppercase tracking-wide text-neutral-300">
               Your models
             </h2>
-            <span className="text-[10px] text-neutral-600">{projects?.length ?? 0}</span>
+            <span className="text-xs text-neutral-300">{projects?.length}</span>
           </div>
 
-          <input
+          {!!projects?.length && <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             aria-label="Search your models"
             placeholder="Search names, captions, tags…"
-            className="mt-2 w-full rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs outline-none placeholder:text-neutral-600 focus:border-accent"
-          />
+            className="mt-2 w-full rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs outline-none placeholder:text-neutral-400 focus:border-accent"
+          />}
 
           {projects === null && <p className="mt-4 text-xs text-neutral-500">Loading…</p>}
 
           {projects !== null && projects.length === 0 && (
-            <p className="mt-4 rounded-lg border border-border bg-surface px-3 py-6 text-center text-xs text-neutral-500">
+            <p className="mt-4 rounded-lg border border-border bg-surface px-3 py-6 text-center text-sm text-neutral-300">
               You have no models yet.
             </p>
           )}
@@ -566,50 +571,34 @@ export default function HomePage() {
             </div>
           )}
         </aside>
-          {/* ── Event log ──────────────────────────────────────────────────── */}
-          <section className="order-3 mx-auto w-full max-w-2xl lg:col-start-1 lg:row-start-2">
-            <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
-              Activity
-            </h2>
-            {events.length === 0 ? (
-              <p className="rounded-lg border border-border bg-surface px-3 py-6 text-center text-xs text-neutral-500">
-                Nothing yet. Your first design will show up here.
-              </p>
-            ) : (
-              <ol className="divide-y divide-border max-h-80 overflow-y-auto rounded-lg border border-border bg-surface">
-                {events.map((e, i) => (
-                  <li key={`${e.kind}-${e.at}-${i}`}>
-                    <button
-                      onClick={() => router.push(`/project/${e.project_id}`)}
-                      className="flex w-full items-start gap-3 px-3 py-2 text-left hover:bg-surface-2"
-                    >
-                      <span
-                        className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT[e.status]}`}
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-xs text-neutral-300">
-                          {e.project_name}
-                        </span>
-                        <span className="block truncate text-xs text-neutral-500">{e.detail}</span>
+        {/* ── Event log ──────────────────────────────────────────────────── */}
+        {events.length > 0 && (
+          <details className="order-3 mx-auto w-full max-w-2xl lg:col-start-1 lg:row-start-2">
+            <summary className="mb-2 cursor-pointer text-sm font-medium text-neutral-300">Activity</summary>
+            <ol className="divide-y divide-border max-h-80 overflow-y-auto rounded-lg border border-border bg-surface">
+              {events.map((e, i) => (
+                <li key={`${e.kind}-${e.at}-${i}`}>
+                  <button
+                    onClick={() => router.push(`/project/${e.project_id}`)}
+                    className="flex w-full items-start gap-3 px-3 py-2 text-left hover:bg-surface-2"
+                  >
+                    <span
+                      className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT[e.status]}`}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs text-neutral-300">
+                        {e.project_name}
                       </span>
-                      <span className="shrink-0 text-[10px] text-neutral-600">{ago(e.at)}</span>
-                    </button>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </section>
+                      <span className="block truncate text-xs text-neutral-500">{e.detail}</span>
+                    </span>
+                    <span className="shrink-0 text-[10px] text-neutral-600">{ago(e.at)}</span>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          </details>
+        )}
       </div>
     </main>
-  );
-}
-
-function Help() {
-  return (
-    <div className="mt-3 space-y-3 rounded-xl border border-border bg-surface p-4 text-sm leading-6 text-neutral-300">
-      <p>Start with one object and a stable base. For an upload, use a clear view against a plain background. An image of a hinge or moving part may produce a solid shape.</p>
-      <p>You can leave while the model builds. Open it from Your models to inspect the result, preview repairs and download an STL.</p>
-      <Link className="text-accent underline" href="/getting-started#journey-heading">Learn how to check a model before printing</Link>
-    </div>
   );
 }

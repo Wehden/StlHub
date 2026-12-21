@@ -66,7 +66,7 @@ export default function GuidedStart() {
       <p className="font-medium">{selected.title}</p>
       <p className="whitespace-pre-wrap rounded-lg bg-background p-4 text-sm leading-6">{prompt.trim() || "No additional notes."}</p>
       <p className="text-sm leading-6 text-neutral-300">
-        {method === "uploaded-image" ? <>Attach a photo or sketch and select <strong>Build from image</strong>.</> : <>Select <strong>Generate 3 images</strong> to send your description to paid AI providers.</>}
+        {method === "uploaded-image" ? <>Attach a photo or sketch and select <strong>Build from image</strong>.</> : <>Select <strong>Generate 3 paid images</strong> to send your description to paid AI providers.</>}
         {" "}Opening the workspace only transfers your draft.
       </p>
     </div>}

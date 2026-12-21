@@ -23,8 +23,21 @@ test('compare previews, select one, and retain that choice after reload',async({
   const comparison=page.getByRole('region',{name:'Reference image choices'});
   await expect(comparison.getByRole('img')).toHaveCount(2);
   await expect(comparison.getByText('Provider unavailable')).toBeVisible();
-  await expect(comparison.getByRole('button',{name:'Build this image'})).toHaveCount(2);
-  await comparison.getByRole('article').filter({hasText:'google/gemini-3-pro-image'}).getByRole('button').click();
+  await expect(comparison.getByRole('button',{name:/Build 3D from image/})).toHaveCount(2);
+  const enlarge = comparison.getByRole('button',{name:'Enlarge image 3'});
+  await enlarge.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog',{name:'Image preview'});
+  await expect(dialog.getByRole('img')).toHaveAttribute('src',/references\/c$/);
+  await page.keyboard.press('ArrowRight');
+  await expect(dialog.getByRole('img')).toHaveAttribute('src',/references\/a$/);
+  await dialog.getByRole('button',{name:'Previous image'}).click();
+  await expect(dialog.getByRole('img')).toHaveAttribute('src',/references\/c$/);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(enlarge).toBeFocused();
+  expect(submissions).toBe(0);
+  await comparison.getByRole('button',{name:'Build 3D from image 3'}).click();
   await comparison.getByText("Selected for 3D build · View proposals").click();
   await expect(comparison.getByRole('button',{name:'Selected for 3D build'})).toBeDisabled();
   await page.reload();
@@ -78,7 +91,7 @@ test('show partial results without reload and wait for explicit selection', asyn
   await expect(choices.getByRole('img')).toHaveCount(1);
   await expect(choices.getByText('Provider unavailable')).toBeVisible();
   await expect(choices.getByText('Generating image…')).toHaveCount(1);
-  const build = choices.getByRole('button', { name: 'Build this image' }).first();
+  const build = choices.getByRole('button', { name: /Build 3D from image/ }).first();
   await expect(build).toBeDisabled();
   phase = 2;
   await expect(choices.getByRole('img')).toHaveCount(2);
@@ -92,6 +105,7 @@ test('older proposals stay accessible without paying for an unrelated brief', as
   const posts: unknown[] = [];
   await page.route('**/api/**', route => {
     const req = route.request();
+    if(req.url().includes('/references/')) return route.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')});
     if (req.method() === 'POST') {
       posts.push(req.postDataJSON());
       return route.fulfill({ json: {} });
@@ -112,7 +126,7 @@ test('older proposals stay accessible without paying for an unrelated brief', as
   await page.getByLabel('Recent proposals').selectOption('old');
   await expect(page.getByText('Previous design')).toBeVisible();
   await expect(reroll).toHaveCount(0);
-  await expect(page.getByRole('button', {name:'Build this image'})).toBeEnabled();
+  await expect(page.getByRole('button', {name:/Build 3D from image/})).toBeEnabled();
   await page.getByLabel('Recent proposals').selectOption('latest');
   await reroll.click();
   await expect.poll(() => posts).toEqual([{method: 'generated-image', message: 'Current birdhouse', model: 'auto'}]);
@@ -161,7 +175,7 @@ test('a queued selection from an older set stays identifiable on reload', async 
     const choices = page.getByRole('region', {name:'Reference image choices'});
     await expect(choices.getByText(/Image 2 · Selection queued.*Elapsed 3m/)).toBeVisible();
     await expect(choices.getByRole('img',{name:'Selected image 2 from B'})).toHaveAttribute('src', '/api/projects/queued/references/b');
-    await expect(choices.getByRole('button',{name:'Build this image'})).toHaveCount(0);
+    await expect(choices.getByRole('button',{name:/Build 3D from image/})).toHaveCount(0);
   }
   expect(posts).toBe(0);
 });
