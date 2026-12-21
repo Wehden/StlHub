@@ -44,3 +44,8 @@ export const RAW_DIR = path.join(STORAGE_ROOT, "originals");
 export const EDIT_DIR = path.join(STORAGE_ROOT, "mesh-edits");
 export function originalPath(id: string) { return path.join(RAW_DIR, `${id}.glb`); }
 export function editDirectory(projectId: string) { return path.join(EDIT_DIR, projectId); }
+
+// Per-job staging stays on the same filesystem as published generations.
+export function collectionDirectory(jobId: string) {
+  return path.join(STORAGE_ROOT, "collections", jobId);
+}

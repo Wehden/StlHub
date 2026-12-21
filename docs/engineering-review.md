@@ -1,7 +1,6 @@
 # Optional engineering review
 
-After generating a printable version, select **Review this version** beside repair
-and smoothing. This queues a paid, read-only Gemini 4 Carbon review through the
+Select a saved STL and choose **Paid review** under **Engineering review**. This queues a paid, read-only Gemini 4 Carbon review through the
 existing OpenRouter account. It does not generate or edit geometry, choose a build
 method, or run a physical simulation.
 

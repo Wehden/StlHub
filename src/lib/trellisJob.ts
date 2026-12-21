@@ -1,16 +1,18 @@
-import { collectTerminalMeshJobs } from "./meshCollection";
+import { collectTerminalMeshJobs, COLLECTION_HELD, NOT_ADMITTED_STAGE } from "./meshCollection";
+import { deliverWithdrawals } from "./meshWithdrawals";
 import { trackAcceptedWork } from "./releaseControl";
 import fs from "node:fs";
 import path from "node:path";
-import { originalPath, RAW_DIR } from "./storage";
-import { fetchOriginalMesh } from "./mesh";
-import { setMeshMetadata } from "./queries";
-import { REFERENCE_DIR, referencePath, stlPath } from "./storage";
+import { randomUUID } from "node:crypto";
+import { InvalidFrame, printFrame, rawDigest, toPrintFrame } from "./trellisFrame";
+import { collectionDirectory, originalPath, RAW_DIR, REFERENCE_DIR, referencePath, stlPath, thumbnailPath } from "./storage";
 import { renderStlThumbnail } from "./openscad";
 import {
   acknowledgeRemoteJob,
   MeshTerminalError,
+  ExportAdmissionError,
   fetchJobStl,
+  fetchOriginalMesh,
   getRemoteJob,
   submitTrellisJob,
   type TrellisOptions,
@@ -22,7 +24,9 @@ import {
   createJob,
   failJob,
   getJob,
+  getProject,
   listActiveJobs,
+  setMeshMetadata,
   touchProject,
   updateJob,
 } from "./queries";
@@ -70,8 +74,21 @@ export async function startTrellisJob(
   image: Uint8Array,
   filename: string,
   options: StartTrellisOptions = {}
-): Promise<JobRow> {
+): Promise<JobRow | null> {
+  const prepared = db.transaction(() =>
+    prepareTrellisJob(projectId, image, filename, options)).immediate();
+  if (!prepared || prepared.job.status === "error") return prepared?.job ?? null;
+  return submitPreparedJob(prepared);
+}
+
+/** Register a fresh job within the caller's local publication transaction. */
+export function prepareTrellisJob(
+  projectId: string, image: Uint8Array, filename: string, options: StartTrellisOptions,
+) {
+  if (!db.inTransaction) throw new Error("Registration requires a transaction.");
+  if (!getProject(projectId)) return null;
   const job = createJob(projectId, "trellis", {
+    requestedFrame: process.env.STL_TRELLIS_LEGACY_AXES === "1" ? null : printFrame,
     prompt: options.prompt ?? null,
     referenceSource: options.referenceSource ?? "upload",
     referenceModel: options.referenceModel ?? null,
@@ -86,30 +103,50 @@ export async function startTrellisJob(
   } catch (err) {
     failJob(job.id, "Could not save the reference image. Reconstruction was not submitted.");
     console.warn(`[trellis] could not store reference for job ${job.id}: ${String(err)}`);
-    return getJob(job.id)!;
+    return { job: getJob(job.id)!, image, filename, options };
   }
 
-  db.prepare("UPDATE jobs SET remote_job_id = id, mesh_submission_json = ? WHERE id = ?")
-    .run(JSON.stringify({ filename, options: options.trellis ?? {} }), job.id);
   try {
-    const { job_id } = await submitTrellisJob(image, filename, options.trellis ?? {}, job.id);
-    db.prepare("UPDATE jobs SET mesh_submission_json = NULL WHERE id = ?").run(job.id);
-    // Queued, not running: the service runs one job at a time and this one may
-    // be behind others. `advance` flips it when the service reports it started.
-    updateJob(job.id, {
-      status: "queued",
-      stage: "queued behind other reconstructions",
-      remote_job_id: job_id,
-      progress: 0,
-    });
+    const registered = db.prepare(`UPDATE jobs SET remote_job_id = id, mesh_submission_json = ?
+      WHERE id = ? AND project_id = ? AND created_at = ? AND remote_job_id IS NULL`)
+      .run(JSON.stringify({ filename, options: options.trellis ?? {} }), job.id, projectId, job.created_at);
+    if (registered.changes !== 1) throw new Error("Could not register reconstruction.");
+    return { job: getJob(job.id)!, image, filename, options };
+  } catch (error) {
+    fs.rmSync(referencePath(job.id), { force: true });
+    throw error;
+  }
+}
+
+/** Only the creator dispatches, after the registration transaction commits. */
+export async function submitPreparedJob(
+  { job, image, filename, options }: NonNullable<ReturnType<typeof prepareTrellisJob>>,
+): Promise<JobRow | null> {
+  if (db.inTransaction) throw new Error("Commit registration before dispatch.");
+  // A watcher can confirm or even finish this ID before the POST returns.
+  // Only the still-pending admission may consume this response.
+  const pending = `WHERE id = ? AND remote_job_id = id AND created_at = ?
+    AND status = 'queued' AND generation_id IS NULL AND mesh_submission_json IS NOT NULL`;
+  if (!db.prepare(`SELECT 1 FROM jobs ${pending}`).get(job.id, job.created_at))
+    return getJob(job.id) ?? null;
+  try {
+    await submitTrellisJob(image, filename, options.trellis ?? {}, job.id);
+    db.prepare(`UPDATE jobs SET mesh_submission_json = NULL, updated_at = ?,
+      stage = 'queued behind other reconstructions' ${pending}`).run(Date.now(), job.id, job.created_at);
   } catch (err) {
-    // The provider may have accepted the deterministic ID before a response was lost.
-    updateJob(job.id, { stage: "confirming reconstruction submission" });
-    console.warn(`[trellis] submission response unavailable for ${job.id}: ${String(err)}`);
+    if (err instanceof ExportAdmissionError) {
+      // Only the first attempt can be known to have been refused before admission.
+      db.prepare(`UPDATE jobs SET status = 'error', stage = ?, error = ?, updated_at = ? ${pending}`)
+        .run(NOT_ADMITTED_STAGE, err.message, Date.now(), job.id, job.created_at);
+    } else {
+      db.prepare(`UPDATE jobs SET stage = 'confirming reconstruction submission', updated_at = ? ${pending}`)
+        .run(Date.now(), job.id, job.created_at);
+      console.warn(`[trellis] submission response unavailable for ${job.id}: ${String(err)}`);
+    }
   }
 
   ensureWatcher();
-  return getJob(job.id)!;
+  return getJob(job.id) ?? null;
 }
 
 /** Retry only the original uncertain submission, using its idempotency key. */
@@ -121,12 +158,18 @@ export async function retryPendingSubmission(job: JobRow): Promise<JobRow | null
   const image = fs.readFileSync(referencePath(job.id));
   // Start a new observation window for this explicit retry. Persist before the
   // request so a crash or lost response leaves the same ID under observation.
-  db.prepare(`UPDATE jobs SET status = 'queued', stage = 'confirming reconstruction submission',
-    error = NULL, poll_failing_since = NULL, created_at = ?, mesh_acked = 0 WHERE id = ?`)
-    .run(Date.now(), job.id);
+  // Advance the window even for a retry within the original millisecond.
+  const changed = db.prepare(`UPDATE jobs SET status = 'queued', stage = 'confirming reconstruction submission',
+    error = NULL, poll_failing_since = NULL, created_at = MAX(created_at + 1, ?), mesh_acked = 0
+    WHERE id = ? AND created_at = ? AND status = 'error' AND generation_id IS NULL
+      AND mesh_submission_json IS NOT NULL AND remote_job_id = id AND started_at IS NULL`)
+    .run(Date.now(), job.id, job.created_at);
+  if (!changed.changes) return null;
+  const retry = getJob(job.id)!;
   try {
     await submitTrellisJob(image, submission.filename, submission.options, job.id);
-    db.prepare("UPDATE jobs SET mesh_submission_json = NULL WHERE id = ?").run(job.id);
+    db.prepare("UPDATE jobs SET mesh_submission_json = NULL WHERE id = ? AND created_at = ?")
+      .run(job.id, retry.created_at);
   } catch (error) {
     console.warn(`[trellis] retry submission response unavailable for ${job.id}: ${String(error)}`);
   }
@@ -165,12 +208,29 @@ function sweepOrphanReferences(): void {
 export function ensureWatcher(): void {
   if (globalThis.__stlhubJobWatcher) return;
   sweepOrphanReferences();
+  // Cleanup must still progress during a long collection or release drain.
+  let delivering = false;
   const timer = setInterval(() => {
-    void tick();
+    if (!delivering) {
+      delivering = true;
+      void deliverWithdrawals().catch(error => {
+        console.warn(`[mesh] Cleanup delayed: ${String(error)}`);
+      }).finally(() => { delivering = false; });
+    }
+    return tick().catch(error => {
+      console.warn(`[trellis] watcher failed: ${String(error)}`);
+    });
   }, POLL_INTERVAL_MS);
   // Never hold the process open for the watcher alone.
   timer.unref?.();
   globalThis.__stlhubJobWatcher = timer;
+}
+
+// A poll may outlive the admission response or an explicit same-ID retry.
+function isCurrentPoll(job: JobRow): boolean {
+  const current = getJob(job.id);
+  return !!current && (current.status === "queued" || current.status === "running")
+    && current.remote_job_id === job.remote_job_id && current.created_at === job.created_at;
 }
 
 let ticking = false;
@@ -182,11 +242,13 @@ async function tick(): Promise<void> {
     const active = listActiveJobs();
 
     for (const job of active) {
+      if (!isCurrentPoll(job)) continue;
       try {
         await trackAcceptedWork(() => advance(job));
         // A poll that succeeds ends any failure streak.
-        if (job.poll_failing_since !== null) updateJob(job.id, { poll_failing_since: null });
+        if (job.poll_failing_since !== null && isCurrentPoll(job)) updateJob(job.id, { poll_failing_since: null });
       } catch (err) {
+        if (!isCurrentPoll(job)) continue;
         const message = err instanceof Error ? err.message : "Job failed while being watched.";
 
         // The service answered and the job is gone for good.
@@ -240,8 +302,8 @@ async function advance(job: JobRow): Promise<void> {
   }
 
   const remote = await getRemoteJob(job.remote_job_id);
+  if (!isCurrentPoll(job)) return;
   db.prepare("UPDATE jobs SET mesh_submission_json = NULL WHERE id = ?").run(job.id);
-  if (!getJob(job.id)) return;
 
   if (remote.status === "error") {
     failJob(job.id, remote.error ?? "The mesh service reported an error.");
@@ -270,23 +332,49 @@ async function advance(job: JobRow): Promise<void> {
 }
 
 /** Also used when a locally timed-out job subsequently completes remotely. */
-export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): Promise<void> {
-  if (remote.status !== "done" || !job.remote_job_id || !getJob(job.id)) return;
-  updateJob(job.id, { stage: "downloading mesh", progress: 0.9 });
+export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus, retryDownload = false): Promise<void> {
+  if (remote.status !== "done" || !job.remote_job_id) return;
+  const currentJob = () => {
+    const row = getJob(job.id);
+    return row && (retryDownload ? row.stage === COLLECTION_HELD : row.stage !== COLLECTION_HELD) &&
+      row.status !== "done" && !row.generation_id && row.created_at === job.created_at &&
+      row.project_id === job.project_id &&
+      row.remote_job_id === job.remote_job_id ? row : null;
+  };
+  const persisted = currentJob();
+  if (!persisted) return;
+  const frame = persisted.requested_frame;
+  if (frame !== null && (frame !== printFrame || job.remote_job_id !== job.id || remote.job_id !== job.remote_job_id))
+    throw new Error("Cannot verify the reconstruction identity or coordinate system.");
+  if (!retryDownload) updateJob(job.id, { stage: "downloading mesh", progress: 0.9 });
 
   const generationId = job.id;
-  const stl = await fetchJobStl(job.remote_job_id);
-  // Transient archive failures use the existing polling retry/grace period.
-  const original = await fetchOriginalMesh(job.remote_job_id);
-  // A project can be deleted while the remote download is in flight.
-  if (!getJob(job.id)) return;
-  fs.writeFileSync(stlPath(generationId), stl);
-  if (original) {
-    fs.mkdirSync(RAW_DIR, { recursive: true });
-    fs.writeFileSync(originalPath(generationId), original);
+  let stl: Buffer;
+  try {
+    const downloaded = await fetchJobStl(job.remote_job_id, !!frame);
+    stl = frame ? toPrintFrame(downloaded) : downloaded;
+  } catch (error) {
+    if (!(error instanceof InvalidFrame)) throw error;
+    // Keep the remote artifact unacknowledged. A failed conversion should
+    // neither run on every poll nor authorize another GPU submission.
+    if (currentJob()) updateJob(job.id, {
+      status: "error", stage: COLLECTION_HELD,
+      error: "Couldn’t verify the STL. Retry the download without starting another build.",
+    });
+    return;
   }
-
-  const thumbnailOk = await renderStlThumbnail(generationId);
+  // A large optional GLB cannot prevent delivery of a verified STL.
+  // Transient archive failures still use the existing polling grace period.
+  let original: Buffer | null = null;
+  let skippedOriginal = false;
+  try {
+    original = await fetchOriginalMesh(job.remote_job_id, !!frame);
+  } catch (error) {
+    if (!(error instanceof InvalidFrame)) throw error;
+    skippedOriginal = true;
+  }
+  if (!currentJob()) return;
+  const digest = frame && original ? rawDigest(original) : null;
   const report = remote.report;
 
   // TRELLIS generations carry no OpenSCAD source; `source` is the discriminator.
@@ -294,26 +382,65 @@ export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): P
   // cannot: both routes end in a mesh.
   const method =
     job.reference_source === "generated" ? "generated-image" : "uploaded-image";
-  const committed = db.transaction(() => {
-    const current = getJob(job.id);
-    if (!current || current.status === "done") return false;
-    addGeneration(job.project_id, "", true, thumbnailOk, null, generationId, "trellis", method);
-
-    setMeshMetadata(generationId, { raw: Boolean(original) });
-    updateJob(job.id, {
-      status: "done",
-      error: null,
-      poll_failing_since: null,
-      stage: "done",
-      progress: 1,
-      generation_id: generationId,
-      report_json: report ? JSON.stringify(report) : null,
-    });
-
-    addMessage(job.project_id, "assistant", describeOutcome(report));
+  // The watcher, release status and an explicit download may overlap. Give
+  // each renderer its own files. Only the transaction that creates the row
+  // can publish those files, even across different Next server processes.
+  const directory = collectionDirectory(generationId);
+  const stage = path.join(directory, randomUUID());
+  const stagedStl = path.join(stage, "model.stl");
+  const stagedPng = path.join(stage, "preview.png");
+  const stagedRaw = path.join(stage, "original.glb");
+  // Serialise directory creation with deletion. Later writes may only use
+  // this existing directory, so a stopped collector cannot recreate it.
+  const acquired = db.transaction(() => {
+    if (!currentJob()) return false;
+    fs.mkdirSync(stage, { recursive: true });
     return true;
   }).immediate();
-  if (!committed) return;
+  if (!acquired) return;
+  try {
+    fs.writeFileSync(stagedStl, stl);
+    if (original) {
+      fs.mkdirSync(RAW_DIR, { recursive: true });
+      fs.writeFileSync(stagedRaw, original);
+    }
+    const thumbnailOk = await renderStlThumbnail(generationId, stage) && fs.existsSync(stagedPng);
+    const committed = db.transaction(() => {
+      if (!currentJob()) return false;
+      addGeneration(job.project_id, "", true, thumbnailOk, null, generationId, "trellis", method);
+
+      fs.renameSync(stagedStl, stlPath(generationId));
+      if (thumbnailOk) fs.renameSync(stagedPng, thumbnailPath(generationId));
+      if (original) fs.renameSync(stagedRaw, originalPath(generationId));
+      if (frame) {
+        // Older readers know only raw_available. Leave it false so that a
+        // downgrade cannot offer a sideways GLB edit on a converted version.
+        db.prepare("UPDATE generations SET stl_frame = ?, original_sha256 = ? WHERE id = ?")
+          .run(frame, digest, generationId);
+      } else {
+        setMeshMetadata(generationId, { raw: Boolean(original) });
+      }
+      updateJob(job.id, {
+        status: "done",
+        error: null,
+        poll_failing_since: null,
+        stage: "done",
+        progress: 1,
+        generation_id: generationId,
+        report_json: report ? JSON.stringify(report) : null,
+      });
+
+      const note = skippedOriginal ? " The original surface was too large to keep. Edit the saved STL instead." : "";
+      addMessage(job.project_id, "assistant", describeOutcome(report) + note);
+      return true;
+    }).immediate();
+    if (!committed) return;
+  } finally {
+    fs.rmSync(stage, { force: true, recursive: true });
+  }
+  // The saved generation won. Earlier interrupted attempts can no longer
+  // publish, even if their renderer is still running.
+  fs.rmSync(directory, { force: true, recursive: true });
   await acknowledgeRemoteJob(job.remote_job_id);
   db.prepare("UPDATE jobs SET mesh_acked = 1 WHERE id = ?").run(job.id);
   touchProject(job.project_id);
@@ -332,34 +459,12 @@ export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): P
 
 /** The conditioning result, in the chat, in plain language. */
 export function describeOutcome(report: import("./mesh").MeshReport | null): string {
-  if (!report) {
-    return "Reconstructed a mesh from your image with TRELLIS and converted it to an STL.";
+  const lines = ["STL created."];
+  if (report && (!report.watertight || report.refused)) {
+    lines.push("Automatic repair was incomplete. Check the model before printing.");
   }
-
-  const lines: string[] = [
-    `Reconstructed a mesh from your image with TRELLIS and converted it to an STL.`,
-    ``,
-    `- Watertight: ${report.watertight ? "yes" : "no"}`,
-    `- Bodies: ${report.bodies_in} in, ${report.bodies_out} out`,
-    `- Faces: ${report.faces_in.toLocaleString()} in, ${report.faces_out.toLocaleString()} out`,
-  ];
-  if (report.volume_drift_pct !== null) {
-    lines.push(`- Volume drift: ${report.volume_drift_pct.toFixed(4)}%`);
+  if (report?.rungs.some(r => r.name === "voxel remesh" && r.result === "applied")) {
+    lines.push("The voxel rebuild may have removed detail or closed gaps.");
   }
-  lines.push("", "Watertight means closed edges; it does not establish printability. Wall thickness, self-intersections, supports, and slicer behavior still need checking.");
-  for (const warning of report.quality?.warnings ?? []) lines.push(`- ${warning}`);
-  const applied = report.rungs.filter((r) => r.result === "applied").map((r) => r.name);
-  if (applied.length > 0) {
-    lines.push(`- Repairs applied: ${applied.join(", ")}`);
-  }
-  if (report.rungs.some((r) => r.name === "voxel remesh" && r.result === "applied")) {
-    lines.push("", "The surface was rebuilt on a voxel grid. Fine detail may be lost and gaps bridged; watertight does not mean the shape was preserved.");
-  }
-  if (report.refused) {
-    lines.push(
-      ``,
-      `The conditioning ladder refused a repair: ${report.refused}. Inspect and repair the mesh before printing.`
-    );
-  }
-  return lines.join("\n");
+  return lines.join(" ");
 }

@@ -338,3 +338,176 @@ j=jobs.get({before['id']!r})
 print(json.dumps({{"status":j.status,"state":j.provider_state,"held":jobs.recovery_held(),"queued":jobs.queue_depth()}}))
 ''')
     assert after == {'status': 'queued', 'state': before['state'], 'held': False, 'queued': 1}
+
+
+def test_deletion_and_duplicate_wait_for_surface_admission(tmp_path):
+    result = child(tmp_path, '''
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from app import durable_trellis
+entered, release = Event(), Event()
+checks = []
+def pause(job_id, url):
+    checks.append(job_id)
+    entered.set()
+    assert release.wait(3)
+    return durable_trellis.initial_state(job_id, url, "surface-v1")
+durable_trellis.admission_state = pause
+key = "00000000-0000-4000-8000-000000000004"
+with ThreadPoolExecutor(3) as pool:
+    first = pool.submit(jobs.submit, b"image", "ref.png", request_id=key)
+    assert entered.wait(3)
+    duplicate = pool.submit(jobs.submit, b"image", "ref.png", request_id=key)
+    deletion = pool.submit(jobs.abandon, key)
+    assert not deletion.done()
+    release.set()
+    deletion.result()
+    assert first.result() is duplicate.result()
+    job = jobs.get(key)
+    print(json.dumps([len(checks), job.abandoned, job.status, job.provider_state["export_mode"]]))
+''')
+    assert result == [1, True, "error", "surface-v1"]
+
+
+@pytest.mark.parametrize("mode", [None, "surface-v1"])
+@pytest.mark.parametrize("deleted_before_restart", [True, False, "withdraw"])
+def test_abandoned_reconnect_waits_for_matching_stop(tmp_path, mode, deleted_before_restart):
+    identity = child(tmp_path, f'''
+from app import durable_trellis
+j = jobs.submit(b"reference", "input.png")
+j.provider_state = durable_trellis.initial_state(j.job_id, "http://recorded-provider", {mode!r})
+j.provider_state["submitted"] = True
+j.status, j.remote_started = "running", True
+j.abandoned = {deleted_before_restart is True!r}
+jobs._persist(j)
+if {deleted_before_restart == "withdraw"!r}:
+    jobs.withdraw(j.job_id)
+print(json.dumps(j.job_id))
+''')
+    result = child(tmp_path, f'''
+import httpx, threading
+from app import durable_trellis
+j = jobs.get({identity!r})
+if not j.abandoned:
+    jobs.abandon(j.job_id)
+assert j.abandoned and not j.collected and jobs.activity()["active"] == 1
+calls = []
+def dispatch(req):
+    calls.append([req.method, req.url.path, jobs.activity()["active"], j.collected])
+    if len(calls) == 1:
+        return httpx.Response(404)
+    settings = dict(execution_id=j.provider_state["execution_id"], kind="stl_reference",
+                    seed=j.seed, resolution=int(j.resolution), ss_sampling_steps=j.ss_sampling_steps,
+                    decimation_target=j.decimation_target, texture_size=1024)
+    if "export_mode" in j.provider_state:
+        settings["export_mode"] = j.provider_state["export_mode"]
+    return httpx.Response(200, json=dict(execution_id=settings["execution_id"], settings=settings,
+                                        status="interrupted", stopped=True))
+client = httpx.Client
+httpx.Client = lambda **kw: client(transport=httpx.MockTransport(dispatch), **kw)
+durable_trellis.POLL_S = 0
+threading.Thread(target=jobs._run_forever, daemon=True).start()
+jobs._pending.join()
+print(json.dumps([calls, j.collected, j.remote_finished, j.as_dict()["retry_safe"], jobs.activity()]))
+''')
+    call = ['GET', f'/cfd/jobs/stlhub-{identity}-0', 1, False]
+    assert result == [[call, call], True, True, False, {'active': 0, 'uncollected': 0, 'recovery_held': False}]
+
+
+@pytest.mark.parametrize("admit_first", [False, True])
+def test_withdrawal_survives_worker_restart_and_reaping(tmp_path, admit_first):
+    key = "5cbba10b-9083-43bb-9d54-44c657d3bd01"
+    response = child(tmp_path, f'''
+from fastapi.testclient import TestClient
+from app.main import app
+client = TestClient(app)
+key = "{key}"
+if {admit_first}:
+    jobs.submit(b"input", "in.png", request_id=key)
+assert client.get("/activity").json()["withdrawal_version"] == 1
+preflight = client.delete("/jobs/" + key)
+receipt = client.post("/jobs/" + key + "/withdraw")
+print(json.dumps([preflight.json(), receipt.status_code, receipt.json()]))
+''')
+    assert response == [dict(ok=True, withdrawal_version=1), 200,
+                        dict(withdrawn=True, job_id=key, withdrawal_version=1)]
+    child(tmp_path, f'''
+key = "{key}"
+j = jobs.get(key)
+if {admit_first}:
+    assert j.abandoned and j.collected and j.status == "error"
+    assert jobs.submit(b"input", "in.png", request_id=key) is j
+    try:
+        jobs.submit(b"other", "in.png", request_id=key)
+        raise AssertionError("accepted changed image")
+    except ValueError:
+        pass
+    j.finished_at = 1
+    jobs._reap()
+else:
+    assert j is None
+jobs.withdraw(key)
+print("true")
+''')
+    assert child(tmp_path, f'''
+from fastapi.testclient import TestClient
+from app.main import app
+client = TestClient(app)
+def unexpected(*args):
+    raise AssertionError("unexpected provider capability check")
+jobs.durable_trellis.admission_state = unexpected
+key = "{key}"
+for replay in (key, key.upper(), key.replace("-", "")):
+    res = client.post("/jobs", files=dict(image=("a.png", b"input")), data=dict(request_id=replay))
+    assert res.status_code == 409, res.text
+assert jobs.get(key) is None and not (jobs.WORK_ROOT / key).exists()
+print(json.dumps([jobs.queue_depth(), jobs.activity()]))
+''') == [0, dict(active=0, uncollected=0, recovery_held=False)]
+
+
+def test_withdrawal_recovers_crash_before_legacy_journal_update(tmp_path):
+    key = child(tmp_path, '''
+j = jobs.submit(b"image", "old.png")
+assert len(j.job_id) == 32
+def fail(job):
+    raise OSError("crash after marker")
+jobs._write_journal = fail
+try:
+    jobs.withdraw(str(jobs.uuid.UUID(j.job_id)))
+    raise AssertionError("confirmed uncertain write")
+except OSError:
+    pass
+print(json.dumps(j.job_id))
+''')
+    assert child(tmp_path, f'''
+key = "{key}"
+j = jobs.get(key)
+assert j.collected and j.abandoned and j.status == "error"
+jobs.withdraw(key)
+j.finished_at = 1
+jobs._reap()
+try:
+    jobs.submit(b"image", "old.png", request_id=key)
+    raise AssertionError("admitted canonical alias")
+except ValueError:
+    pass
+print(json.dumps([jobs.queue_depth(), jobs.activity()["active"]]))
+''') == [0, 0]
+
+
+def test_bad_withdrawal_keys_and_storage_errors_do_not_acknowledge(tmp_path):
+    assert child(tmp_path, '''
+from fastapi.testclient import TestClient
+from app.main import app
+client = TestClient(app)
+key = str(jobs.uuid.uuid4())
+assert client.post("/jobs/corrupt/withdraw").status_code == 400
+assert client.post("/jobs/" + key + "/withdraw", json=dict(job_id=key)).status_code == 400
+assert jobs.submit(b"reference", "in.png", request_id=key).status == "queued"
+jobs.recover()
+def fail(*args):
+    raise OSError("fsync failed")
+jobs.os.fsync = fail
+res = client.post("/jobs/" + key + "/withdraw")
+print(json.dumps(res.status_code))
+''') == 503

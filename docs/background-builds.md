@@ -16,6 +16,18 @@ After ten minutes without a heartbeat it becomes an explicit interrupted error.
 It is never automatically retried: the provider may have billed the request or
 a version may already have been saved. Check versions before retrying.
 
+Selecting a generated image commits the choice and its reconstruction job
+together before submission. If the worker stops before that commit, the images
+remain available once the task expires. After commit, the job watcher follows
+the registered ID. Selecting the same image again returns its receipt. It
+does not start another GPU job. A missing response is not confirmation that a
+remote job stopped. Use the job's existing recovery path for an explicit retry.
+
+Older selections marked `starting` without a linked job remain on hold. Never
+clear them based on age or match them by prompt, model, or timestamp. Drain
+workers before rolling forward or back. Older writers can still leave
+unlinked selections.
+
 Image bytes are persisted in the task payload until execution finishes. Terminal
 tasks clear their input payload. Project deletion cascades to its task records.
 Task results and failures remain private to the project owner.
@@ -27,3 +39,16 @@ expired sessions, invalid response bodies, and interrupted connections.
 
 This worker assumes the persistent Node deployment used by STL.Hub. It is not a
 serverless queue. Moving to serverless hosting requires a separately hosted worker.
+
+## Image requests
+
+Opening an existing URL never submits a build. The workspace creates a project
+then submits the paid image request directly. If the response is lost, check
+that project before attempting another submission. A proposed chat brief needs
+a separate confirmation and expires when another task or newer version supersedes
+it. An uploaded image skips the paid comparison.
+
+The owner-only task response includes reference status and the selected
+candidate ID while the request waits. Image bytes stay on the private image
+route. Ready images appear progressively. The user selects one to start
+reconstruction. Requesting another set preserves the selected saved STL.

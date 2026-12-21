@@ -34,7 +34,7 @@ def test_solidify_refuses_an_open_surface():
 
 
 def test_solidify_does_not_silently_coarsen_large_parts():
-    with pytest.raises(ValueError, match='budget'):
+    with pytest.raises(ValueError, match='too large to rebuild'):
         make_solid(trimesh.creation.box(extents=[200, 200, 200]))
 
 

@@ -1,7 +1,9 @@
+import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import { db, type MessageRow } from "./db";
 import { generateReferenceImage } from "./imagegen";
-import { startTrellisJob } from "./trellisJob";
+import { referencePath } from "./storage";
+import { prepareTrellisJob, submitPreparedJob } from "./trellisJob";
 import { privateJson } from "./identity";
 import { safeFailure } from "./providerErrors";
 import type { DesignContext } from "./designPrompt";
@@ -36,25 +38,66 @@ export async function generateReferenceChoices(projectId: string, brief: string,
   db.prepare("UPDATE reference_sets SET status='ready' WHERE id=?").run(setId);
   return listReferenceSets(projectId).find(set=>set.id===setId);
 }
-export async function selectReferenceCandidate(projectId: string, candidateId: string) {
-  const selection = db.transaction(()=>{
-    const c=db.prepare("SELECT c.*, s.project_id, s.brief, s.status AS set_status, s.job_id, s.selected_id FROM reference_candidates c JOIN reference_sets s ON s.id=c.set_id WHERE c.id=? AND s.project_id=?").get(candidateId,projectId) as {id:string;set_id:string;model:string;status:string;image:Buffer;brief:string;set_status:string;job_id:string|null;selected_id:string|null}|undefined;
-    if(!c || c.status!=="ready") return null;
-    if(c.selected_id) return c;
-    if(c.set_status!=="ready") return null;
-    db.prepare("UPDATE reference_sets SET selected_id=?, status='starting' WHERE id=?").run(c.id,c.set_id);
-    return {...c,claimed:true};
-  }).immediate();
-  if(!selection) return privateJson({error:"Reference candidate is unavailable."},{status:404});
-  if(!("claimed" in selection)) {
-    if(selection.selected_id!==candidateId) return privateJson({error:"Another candidate was already selected for this set."},{status:409});
-    return privateJson({selectedCandidateId:candidateId,jobId:selection.job_id,error:selection.job_id ? undefined : "Submission is already recorded. Check build status before retrying."},{status:selection.job_id ? 200 : 409});
+type Selection = {
+  id: string; set_id: string; model: string; image: Buffer | null; brief: string;
+  set_status: string; selected_id: string | null; job_id: string | null;
+};
+
+// Publish the choice together with the job receipt. No worker, watcher or
+// restart can see a new selection without the ID needed to follow it.
+const claim = db.transaction((projectId: string, candidateId: string, taskId?: string) => {
+  const c = db.prepare(`SELECT c.id, c.set_id, c.model, c.image, s.brief,
+      s.status AS set_status, s.selected_id, s.job_id
+    FROM reference_candidates c JOIN reference_sets s ON s.id = c.set_id
+    WHERE c.id = ? AND s.project_id = ? AND c.status = 'ready'`).get(candidateId, projectId) as Selection | undefined;
+  if (!c) return { error: "Reference candidate is unavailable.", status: 404 };
+  if (c.selected_id !== null || c.job_id !== null || c.set_status === "starting") {
+    if (c.selected_id !== candidateId)
+      return { error: "Another candidate was already selected for this set.", status: 409 };
+    if (c.set_status === "selected" && c.job_id &&
+        db.prepare("SELECT 1 FROM jobs WHERE id = ? AND project_id = ?").get(c.job_id, projectId))
+      return { existing: c.job_id };
+    // A legacy interrupted choice has no trustworthy linkage. Never guess
+    // from the prompt, image bytes or timestamps, and never resubmit it.
+    return { error: "Selection already recorded. Check the project for an existing build.", status: 409 };
   }
-  // A persisted claim precedes submission. An interrupted submission must never
-  // silently launch a second GPU job. Existing job recovery owns remote retries.
-  const job=await startTrellisJob(projectId,selection.image,"selected-reference.png",{
-    prompt:selection.brief,referenceSource:"generated",referenceModel:selection.model,
+  if (c.set_status !== "ready" || !c.image?.length)
+    return { error: "Reference candidate is unavailable.", status: 404 };
+  // The ID comes from the worker, never from the request body.
+  if (taskId !== undefined && !db.prepare(`SELECT 1 FROM build_tasks
+      WHERE id = ? AND project_id = ? AND kind = 'generate' AND status = 'running'
+      AND json_extract(body, '$.candidateId') = ?`).get(taskId, projectId, candidateId))
+    return { error: "Selection request is no longer active.", status: 409 };
+
+  const prepared = prepareTrellisJob(projectId, c.image, "selected-reference.png", {
+    prompt: c.brief, referenceSource: "generated", referenceModel: c.model,
   });
-  db.prepare("UPDATE reference_sets SET job_id=?, status='selected' WHERE id=?").run(job.id,selection.set_id);
-  return privateJson({selectedCandidateId:candidateId,job},{status:job.status==="error"?502:202});
+  if (!prepared) return { error: "Project not found.", status: 404 };
+  try {
+    if (prepared.job.status === "error") throw new Error("Reference unavailable");
+    const linked = db.prepare(`UPDATE reference_sets SET selected_id = ?, job_id = ?, status = 'selected'
+      WHERE project_id = ? AND id = ? AND status = 'ready' AND selected_id IS NULL AND job_id IS NULL`)
+      .run(candidateId, prepared.job.id, projectId, c.set_id);
+    if (linked.changes !== 1) throw new Error("Selection unavailable");
+    return { prepared };
+  } catch (error) {
+    // This fresh ID cannot have committed yet. Never unlink on a transport
+    // or commit error, where another process might already own the file.
+    fs.rmSync(referencePath(prepared.job.id), { force: true });
+    throw error;
+  }
+});
+
+export async function selectReferenceCandidate(projectId: string, candidateId: string, taskId?: string) {
+  let selection;
+  try {
+    selection = claim.immediate(projectId, candidateId, taskId);
+  } catch {
+    return privateJson({ error: "Couldn’t save the selection. Refresh the project to check its status." }, { status: 503 });
+  }
+  if (selection.error !== undefined) return privateJson({ error: selection.error }, { status: selection.status });
+  if (selection.existing !== undefined) return privateJson({ selectedCandidateId: candidateId, jobId: selection.existing });
+  const job = await submitPreparedJob(selection.prepared);
+  if (!job) return privateJson({ error: "Project not found." }, { status: 404 });
+  return privateJson({ selectedCandidateId: candidateId, job }, { status: job.status === "error" ? 502 : 202 });
 }

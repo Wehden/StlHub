@@ -72,6 +72,7 @@ export default function AdminPage() {
   const [days, setDays] = useState(7);
   const [forbidden, setForbidden] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [deletionNotice, setDeletionNotice] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [confirmText, setConfirmText] = useState("");
   const [deleting, setDeleting] = useState(false);
@@ -123,6 +124,7 @@ export default function AdminPage() {
   async function confirmDelete() {
     if (!deleteTarget || confirmText !== deleteTarget) return;
     setDeleting(true);
+    setDeletionNotice(null);
     try {
       const res = await fetch(`/api/admin/users/${encodeURIComponent(deleteTarget)}`, {
         method: "DELETE",
@@ -134,11 +136,18 @@ export default function AdminPage() {
         setError(body.error ?? "Could not delete that account's data.");
         return;
       }
-      applyAdmin(await fetchAdmin(days));
+      if (!Number.isInteger(body.deleted) || !Array.isArray(body.failed))
+        throw new Error("Could not confirm deletion. Refresh before trying again.");
+      const pending = body.pending ?? 0;
+      const removed = body.deleted + pending;
+      setDeletionNotice([
+        `${removed} ${removed === 1 ? "model" : "models"} removed.`,
+        pending ? `Build cleanup continues automatically for ${pending}.` : "",
+        body.unavailable ? `${body.unavailable} already unavailable. Cleanup status unknown.` : "",
+        body.failed.length ? `${body.failed.length} could not be removed. Try again shortly.` : "",
+      ].filter(Boolean).join(" "));
       setError(null);
-      if (body.failed?.length) {
-        setError(`${body.deleted} project(s) deleted; ${body.failed.length} could not be removed yet.`);
-      }
+      applyAdmin(await fetchAdmin(days));
     } catch (error) {
       setError(error instanceof Error ? error.message : "Could not confirm deletion. Refresh before retrying.");
     } finally {
@@ -166,6 +175,7 @@ export default function AdminPage() {
         <p className="mt-1 text-sm text-neutral-400">Account overview and recent activity across everyone.</p>
       </header>
 
+      {deletionNotice && <p role="status" className="mb-4 text-sm text-neutral-200">{deletionNotice}</p>}
       {error && (
         <p className="mb-4 rounded-lg border border-red-900 bg-red-950/40 px-3 py-2 text-xs text-red-300">
           {error}

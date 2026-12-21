@@ -25,6 +25,8 @@ function createDb() {
   try {
     enableWal(db);
     db.pragma("foreign_keys = ON");
+    // A delivered withdrawal must never outlive its deletion commit.
+    db.pragma("synchronous = FULL");
 
     // The schema work below runs as ONE immediate transaction. `next build` and a
     // rolling deploy both evaluate this module in several processes at once, and
@@ -43,6 +45,9 @@ function createDb() {
 
 function migrate(db: Database.Database) {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS mesh_withdrawals (
+      remote_id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0
+    );
     CREATE TABLE IF NOT EXISTS release_control (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), release_id TEXT NOT NULL, created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS release_admissions (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
   `);
@@ -73,6 +78,19 @@ function migrate(db: Database.Database) {
       created_at INTEGER NOT NULL
     );
 
+    -- Reserve a publication path before touching the filesystem. A committed
+    -- receipt outlives its preview, even when the client loses the response.
+    CREATE TABLE IF NOT EXISTS mesh_saves (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      preview_id TEXT NOT NULL,
+      parent_id TEXT NOT NULL,
+      generation_id TEXT NOT NULL UNIQUE,
+      fingerprint TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      committed INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(project_id, preview_id)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_messages_project ON messages(project_id);
     CREATE INDEX IF NOT EXISTS idx_generations_project ON generations(project_id);
   `);
@@ -93,6 +111,8 @@ function migrate(db: Database.Database) {
   addColumn(db, "generations", "operation_report", "TEXT");
   addColumn(db, "generations", "engineering_review", "TEXT");
   addColumn(db, "generations", "parent_generation_id", "TEXT");
+  addColumn(db, "generations", "stl_frame", "TEXT");
+  addColumn(db, "generations", "original_sha256", "TEXT");
   addColumn(db, "generations", "raw_available", "INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "projects", "model", "TEXT NOT NULL DEFAULT 'qwen'");
   // The canonical instruction set for a model group. Every version in the group
@@ -230,6 +250,7 @@ function migrate(db: Database.Database) {
   addColumn(db, "jobs", "mesh_acked", "INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "jobs", "mesh_retry_safe", "INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "jobs", "mesh_submission_json", "TEXT");
+  addColumn(db, "jobs", "requested_frame", "TEXT");
   addColumn(db, "jobs", "prompt", "TEXT");
   // 'upload' — the user attached an image; 'generated' — a frontier image model
   // drew the reference from a text prompt.
@@ -245,6 +266,7 @@ function migrate(db: Database.Database) {
   addColumn(db, "jobs", "poll_failing_since", "INTEGER");
 
   addColumn(db, "build_tasks", "retry_key", "TEXT");
+  addColumn(db, "build_tasks", "request_fingerprint", "TEXT");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS build_tasks_retry_key ON build_tasks(retry_key) WHERE retry_key IS NOT NULL");
 
 }
@@ -284,6 +306,8 @@ export type GenerationRow = {
   operation_report: string | null;
   parent_generation_id: string | null;
   raw_available: number;
+  stl_frame: string | null;
+  original_sha256: string | null;
   model_attribution: string | null;
   id: string;
   project_id: string;
@@ -307,6 +331,7 @@ export type JobStatus = "queued" | "running" | "done" | "error";
 export type ReferenceSource = "upload" | "generated";
 
 export type JobRow = {
+  requested_frame: string | null;
   id: string;
   project_id: string;
   kind: JobKind;

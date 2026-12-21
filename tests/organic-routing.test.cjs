@@ -112,18 +112,21 @@ test('smoothing a reconstructed mesh never replaces it with invented SCAD', asyn
   assert.equal(q.getMessages(p.id).length, 2);
 });
 
-test('even legacy voxel success reports disclose surface loss; open results are not advertised as usable', () => {
-  const base = { watertight: true, bodies_in: 6, bodies_out: 1, faces_in: 189559, faces_out: 65624, volume_drift_pct: null,
-    rungs: [{ name: 'voxel remesh', result: 'applied' }], refused: null };
-  assert.match(trellis.describeOutcome(base), /Fine detail may be lost/);
-  assert.match(trellis.describeOutcome(base), /does not establish printability/);
-  assert.doesNotMatch(trellis.describeOutcome(base), /conditioned it for printing/);
-  assert.match(trellis.describeOutcome({ ...base, quality: { warnings: ['2 face-connected surface components; a single solid has not been established.'] } }), /2 face-connected surface components/);
-  const failed = trellis.describeOutcome({ ...base, watertight: false, rungs: [], refused: 'surface repair failed' });
-  assert.match(failed, /repair the mesh before printing/);
-  assert.doesNotMatch(failed, /mesh is usable/);
+test('completed builds keep detailed measurements and quality findings in the model report', () => {
+  const base = { watertight: true, bodies_in: 6, bodies_out: 1, faces_in: 189559, faces_out: 65624,
+    volume_drift_pct: null, rungs: [{name: 'orient', result: 'applied'}], refused: null,
+    quality: { warnings: ['Detailed wall warning'] } };
+  assert.equal(trellis.describeOutcome(base), 'STL created.');
+  assert.equal(trellis.describeOutcome(null), 'STL created.');
+  const voxel = { name: 'voxel remesh', result: 'applied' };
+  assert.equal(trellis.describeOutcome({...base, rungs: [voxel]}),
+    'STL created. The voxel rebuild may have removed detail or closed gaps.');
+  const incomplete = 'STL created. Automatic repair was incomplete. Check the model before printing.';
+  assert.equal(trellis.describeOutcome({...base, watertight:false}), incomplete);
+  assert.equal(trellis.describeOutcome({...base, refused:'specific repair failure'}), incomplete);
+  assert.equal(trellis.describeOutcome({...base, rungs:[voxel], refused:'fragmented'}),
+    incomplete + ' The voxel rebuild may have removed detail or closed gaps.');
 });
-
 
 test('mesh questions receive answers and saved context without generating geometry', async () => {
   const originalRun = design.runDesign;
@@ -207,15 +210,15 @@ test('precise-looking uploaded images do not silently switch to SCAD',async()=>{
 });
 
 
-test('retrying a project without a model uses mesh and retains earlier requirements', async () => {
+test('chat retry prepares a draft without paying and retains earlier requirements', async () => {
   const p = project('A Gothic trap');
   q.addMessage(p.id, 'user', 'The doorway must be 75 mm wide.');
   const before = designs;
   meshRoute = 'generate-mesh';
   try {
     const response = await route('chat').POST(req(JSON.stringify({ message: 'Try again please' })), ctx(p));
-    assert.equal(response.status, 202);
-    assert.equal((await response.json()).method, 'generated-image');
+    assert.equal(response.status, 200);
+    assert.match((await response.json()).proposedBrief, /Try again please/);
     assert.equal(designs, before);
     assert.ok(q.getMessages(p.id).some(m => m.content.includes('75 mm')));
   } finally { meshRoute = 'discussion'; }
@@ -242,6 +245,34 @@ test('generation context restores only this project’s uploaded reference pixel
   const {context} = generationContext(p.id);
   assert.equal(context.referenceImage.mediaType, 'image/jpeg');
   assert.equal(context.referenceImage.base64, pixels.toString('base64'));
+});
+
+test('chat receives only selected reconstruction measurements without provider text', async () => {
+  const originalRun = design.runDesign;
+  const p = project('Birdhouse');
+  const add = below => {
+    const gen = q.addGeneration(p.id,'',true,false,null,undefined,'trellis','generated-image');
+    const job = q.createJob(p.id,'trellis');
+    q.updateJob(job.id,{generation_id:gen.id,report_json:JSON.stringify({
+      watertight:true,quality:{surface_components:6,thin_region_screen:{samples:256,hits:256,below_screening_distance:below,screening_distance_mm:0.4}},
+      refused:'provider diagnostics',rungs:[{name:'voxel remesh',result:'refused'}],
+    })});
+    return gen.id;
+  };
+  const selected = add(230);
+  add(3);
+  design.runDesign = async (id, model, history, text, context) => {
+    const check = JSON.parse(context.meshInfo).reconstructionChecks;
+    assert.equal(check.surfaceCount,6);
+    assert.deepEqual(check.wallSamples,{count:256,hits:256,below:230,thresholdMm:0.4});
+    assert.equal(check.rebuilt,false);
+    assert.doesNotMatch(context.meshInfo,/provider diagnostics/);
+    return {assistantText:'Inspect the layers.',attribution:{}};
+  };
+  try {
+    const response = await route('chat').POST(req(JSON.stringify({message:'Why are there dots?',generationId:selected})),ctx(p));
+    assert.equal(response.status,200);
+  } finally { design.runDesign = originalRun; }
 });
 
 test('chat receives the selected version Argon report, not a newer version report', async () => {
@@ -276,7 +307,7 @@ test('existing successful and failed SCAD versions cannot regenerate SCAD throug
   }
 });
 
-test('failed legacy versions allow explicit image rebuilds, latest or selected', async () => {
+test('failed legacy versions offer image rebuilds without initiating payment', async () => {
   const p = project('A spacer with a 6 mm bore');
   const failed = q.addGeneration(p.id,'cube(',false,false,'compile error');
   const before = {designs, jobs, drawings};
@@ -284,12 +315,12 @@ test('failed legacy versions allow explicit image rebuilds, latest or selected',
   try {
     for (const generationId of [undefined, failed.id]) {
       const response = await route('chat').POST(req(JSON.stringify({message:'Rebuild using image-to-3D',generationId})),ctx(p));
-      assert.equal(response.status,202);
-      assert.equal((await response.json()).method,'generated-image');
+      assert.equal(response.status,200);
+      assert.match((await response.json()).proposedBrief,/Rebuild using image-to-3D/);
     }
     assert.equal(designs,before.designs);
     assert.equal(jobs,before.jobs);
-    assert.equal(drawings,before.drawings+6);
+    assert.equal(drawings,before.drawings);
     assert.equal(q.getLatestGeneration(p.id).id,failed.id);
   } finally {meshRoute='discussion';}
 });

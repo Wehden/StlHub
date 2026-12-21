@@ -178,3 +178,32 @@ provider retains its running execution, then completing and downloading the same
 job after replacement with exactly one provider submission. Live acceptance must
 repeat that sequence against the deployed provider and retain the execution ID,
 receipt, saved reference hash, output hash and browser preview/download evidence.
+
+#### Optional STL surface export
+
+Leave `STL_TRELLIS_EXPORT_MODE` unset for the existing export path. CD does
+not enable this option. The only opt-in value is `surface-v1` on the mesh
+service with `TRELLIS_PROTOCOL=durable-v1`. Before admitting a new request
+the mesh service checks that the configured provider's `/cfd/status` reports
+`ready: true`, `stl_reference: true` and `surface-v1` in `stl_export_modes`.
+Busy providers can still queue compatible work. A missing capability rejects
+the request before queueing. A matching refusal on the initial request
+leaves the reference available. Rejection of a later retry cannot establish
+whether the original request reached the provider.
+
+Only opted-in executions use version 2 provider state. Queued jobs and
+reconnections retain the recorded mode, provider URL and execution ID.
+After confirmed stop, the single automatic retry advances the execution
+suffix while keeping the mode and URL. Retrying an uncertain submission
+uses the same request ID and reattaches to an existing record if present.
+An explicit retry after confirmed terminal failure starts a new job under
+current configuration. A mismatched export receipt holds that execution.
+The saved generation's reconstruction report records `export_mode` for
+surface-v1. Verify the raw GLB and resulting STL separately before adoption.
+This option cannot establish printability.
+
+For rollback, unset the opt-in for new work and retain support for the recorded
+mode until existing jobs have finished or been reconciled. Drain all version 2
+work before returning to an older consumer or provider. If durable storage is
+lost, stop admissions and reconcile against retained execution records before
+resubmission. Losing the records is never proof that GPU work stopped.
