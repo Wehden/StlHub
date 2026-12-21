@@ -35,7 +35,7 @@ function isMethod(v: unknown): v is BuildMethod {
  * `uploaded-image` is not handled here — it needs multipart, and lives at
  * ../image.
  */
-export async function executeGenerate(request: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function executeGenerate(request: Request, { params }: { params: Promise<{ id: string }> }, taskId?: string) {
   const identity = requestIdentity(request);
   if (!identity) return authenticationRequired();
   const { id } = await params;
@@ -64,7 +64,7 @@ export async function executeGenerate(request: Request, { params }: { params: Pr
   if (body.candidateId !== undefined) {
     if (typeof body.candidateId !== "string") return privateJson({error:"Invalid reference candidate."},{status:400});
     if (!isMeshServiceConfigured()) return privateJson({error:"Mesh service is unavailable."},{status:503});
-    return selectReferenceCandidate(id, body.candidateId);
+    return selectReferenceCandidate(id, body.candidateId, taskId);
   }
 
   // A fresh instruction revises the brief; otherwise reuse what the group is for.

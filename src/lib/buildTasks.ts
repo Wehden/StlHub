@@ -65,7 +65,7 @@ export async function runBuildTask() {
     });
     const context = { params: Promise.resolve({ id: task.project_id }) };
     const response = task.kind === "generate"
-      ? await (await import("./generateTask.ts")).executeGenerate(request, context)
+      ? await (await import("./generateTask.ts")).executeGenerate(request, context, task.id)
       : task.kind === "review" ? await (await import("./engineeringReviewTask.ts")).executeReview(request, context)
       : task.kind === "image" ? await (await import("./imageTask.ts")).executeImage(request, context)
       : await (await import("./chatTask.ts")).executeChat(request, context);
