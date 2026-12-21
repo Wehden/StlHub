@@ -14,13 +14,15 @@ const script = manifest.split('  backup.sh: |\n')[1].split('\n---')[0].replace(/
 function backup(t, mode) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stlhub-restore-'));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
-  for (const directory of ['data/originals', 'data/references', 'backups', 'restore']) {
+  for (const directory of ['data/originals', 'data/references', 'data/stl', 'backups', 'restore']) {
     fs.mkdirSync(path.join(root, directory), {recursive:true});
   }
   function write(name, value) { fs.writeFileSync(path.join(root, name), value); }
   const db = new Database(path.join(root, 'data/app.db'));
   db.exec('CREATE TABLE generations (id TEXT PRIMARY KEY, has_stl INTEGER, has_thumbnail INTEGER, raw_available INTEGER)');
   db.exec("INSERT INTO generations VALUES ('legacy',0,0,1)");
+  db.exec("INSERT INTO generations VALUES ('source',1,0,0)");
+  write('data/stl/source.stl', mode === 'stl-source' ? 'damaged' : 'input');
   write('data/originals/legacy.glb', 'legacy');
   write('data/originals/orphan.glb', 'discard');
   write('data/references/upload-temp.png', 'discard');
@@ -40,21 +42,41 @@ function backup(t, mode) {
       .run(createHash('sha256').update('current').digest('hex'));
     if (mode !== 'missing') write('data/originals/framed.glb', mode === 'empty' ? '' : ['current','wrong'].includes(mode) ? 'wrong' : 'current');
   }
+  if (mode.startsWith('stl-')) {
+    db.exec(`
+      ALTER TABLE generations ADD COLUMN operation_report TEXT;
+      ALTER TABLE generations ADD COLUMN parent_generation_id TEXT;
+      ALTER TABLE generations ADD COLUMN engineering_review TEXT;
+      CREATE TABLE mesh_saves(generation_id TEXT UNIQUE, committed INTEGER);
+      INSERT INTO mesh_saves VALUES ('child',1), ('pending',0);
+    `);
+    const hash = text => createHash('sha256').update(text).digest('hex');
+    db.prepare(`INSERT INTO generations (id,has_stl,has_thumbnail,parent_generation_id,operation_report,engineering_review)
+      VALUES ('child',1,0,'source',?,?)`).run(
+        JSON.stringify({operation:'cavities', cavities:{source_sha256:hash('input'),result_sha256:hash('saved')}}),
+        JSON.stringify({generationId:'child', facts:{sha256:hash(mode === 'stl-review' ? 'wrong' : 'saved')}}));
+    if (mode === 'stl-receipt') db.exec("DELETE FROM generations WHERE id = 'child'");
+    write('data/stl/pending.stl', 'not committed');
+    if (mode !== 'stl-missing') write('data/stl/child.stl', mode === 'stl-empty' ? '' : mode === 'stl-corrupt' ? 'wrong' : 'saved');
+  }
   db.close();
   write('backups/stlhub-20000101T000000Z.tar.gz', 'last known good');
   // Simulate the original being finalized just before the snapshot.
   const local = script.replaceAll('/data', './data').replaceAll('/backups', './backups')
     .replace('/tmp/stlhub-backup.', './stlhub-backup.')
     .replace('BACKUP_DB=', mode === 'current' ? 'printf current >data/originals/framed.glb\nBACKUP_DB=' : 'BACKUP_DB=');
-  write('backup.sh', mode === 'deleted' ? local.replace('BACKUP_STAGE=', 'rm data/references/selected.png\nBACKUP_STAGE=') : local);
+  const unstable = local.replace('const after = fs.statSync(live);',
+    "if (live.endsWith('child.stl')) fs.appendFileSync(live, 'x'); const after = fs.statSync(live);");
+  write('backup.sh', mode === 'stl-unstable' ? unstable : mode === 'deleted' ? local.replace('BACKUP_STAGE=', 'rm data/references/selected.png\nBACKUP_STAGE=') : local);
   const result = spawnSync('/bin/sh', ['backup.sh'], {
     cwd: root, encoding: 'utf8', timeout: 30000,
     env: { PATH:process.env.PATH, NODE_PATH:path.resolve('node_modules'), BACKUP_KEEP:'1' },
   });
   const archives = fs.readdirSync(path.join(root, 'backups'));
-  if (!['current', 'legacy', 'failed'].includes(mode)) {
+  if (!['current', 'legacy', 'failed', 'stl-current'].includes(mode)) {
     assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, mode === 'deleted' ? /references\/selected\.png/
+    assert.match(result.stderr, mode === 'stl-source' ? /source\.stl/
+      : mode.startsWith('stl-') ? /child\.stl/ : mode === 'deleted' ? /references\/selected\.png/
       : mode === 'queued' ? /references\/missing\.png/ : /originals\/framed\.glb/);
     assert.deepEqual(archives, ['stlhub-20000101T000000Z.tar.gz']);
     return;
@@ -65,6 +87,14 @@ function backup(t, mode) {
   execFileSync('tar', ['-C', 'restore', '-xzf', archive], {cwd:root});
   const restore = path.join(root, 'restore');
   const read = name => fs.readFileSync(path.join(restore, name), 'utf8');
+  assert.equal(read('stl/source.stl'), 'input');
+  if (mode === 'stl-current') {
+    assert.equal(read('stl/child.stl'), 'saved');
+    assert.equal(fs.existsSync(path.join(restore, 'stl/pending.stl')), false);
+    const restored = new Database(path.join(restore,'app.db'), {readonly:true});
+    assert.equal(restored.prepare('SELECT generation_id FROM mesh_saves WHERE committed = 1').pluck().get(), 'child');
+    restored.close();
+  }
   assert.equal(read('originals/legacy.glb'), 'legacy');
   assert.equal(fs.existsSync(path.join(restore, 'originals/orphan.glb')), false);
   assert.equal(fs.existsSync(path.join(restore, 'references/upload-temp.png')), false);
@@ -80,7 +110,8 @@ function backup(t, mode) {
   }
 }
 
-for (const mode of ['current', 'legacy', 'wrong', 'missing', 'empty', 'queued', 'failed', 'deleted']) {
+for (const mode of ['current', 'legacy', 'wrong', 'missing', 'empty', 'queued', 'failed', 'deleted',
+  'stl-current', 'stl-missing', 'stl-empty', 'stl-corrupt', 'stl-source', 'stl-review', 'stl-unstable', 'stl-receipt']) {
   test('backup preserves original edits or stops before rotation – ' + mode,
     {skip:process.platform !== 'linux'}, t => backup(t,mode));
 }

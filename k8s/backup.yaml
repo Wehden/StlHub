@@ -62,25 +62,10 @@ data:
     checksum="${archive}.sha256"
     trap 'rm -rf "$stage" "$partial" "${checksum}.partial"' EXIT
 
-    # Files FIRST, database SECOND. /data stays live throughout — the app is a
-    # single replica that cannot be quiesced without taking the site down — so
-    # the two halves are always minutes apart and the order decides which way
-    # they can disagree:
-    #
-    #   db first:    a build finishing mid-copy leaves rows whose files were
-    #                never copied, and nothing left to identify them by.
-    #   files first: the database is the LATER of the two, so anything it
-    #                references that the copy missed is still on the volume and
-    #                can be fetched afterwards. That is the reconcile pass below.
-    #
-    # The residue is rows for files deleted between the copy and the snapshot,
-    # which no ordering can save; the archive records them rather than restoring
-    # a version whose STL does not exist. Files whose project was deleted during
-    # the copy stay in the archive unreferenced, which costs space and nothing else.
-    # Originals and job images are published before their transaction commits.
-    # Only copy those named by the snapshot. Neither uncommitted GLBs nor
-    # uploaded drafts belong in the archive.
-    for directory in scad stl thumbnails; do
+    # Cache optional artifacts first. Only the SQLite snapshot can identify
+    # published STLs: a writer may have renamed its STL before committing.
+    # Uncommitted outputs, originals and draft images stay out of the archive.
+    for directory in scad thumbnails; do
       if [ -d "/data/${directory}" ]; then
         cp -a "/data/${directory}" "${stage}/"
       fi
@@ -95,15 +80,8 @@ data:
     NODE
 
     BACKUP_STAGE="${stage}" node <<'NODE'
-    // Make the archive internally consistent: every file the snapshot database
-    // references is COPIED AFTER that snapshot, or named in reconcile.json.
-    //
-    // Existence in the stage is not enough. renderScad and startTrellisJob write
-    // straight to the final path, so a file being written while `cp -a` walked
-    // past it lands in the stage truncated, and the snapshot taken afterwards
-    // references the finished artifact. tar and sha256sum would then both pass
-    // on an archive holding a corrupt STL. So every referenced artifact is
-    // recopied here rather than trusted.
+    // Copy required files from the snapshot inventory. A concurrent deletion
+    // can invalidate this attempt. Fail before publishing or pruning archives.
     const fs = require("fs");
     const path = require("path");
     const {createHash} = require("crypto");
@@ -116,14 +94,48 @@ data:
     const columns = new Set(db.pragma("table_info(generations)").map(c => c.name));
     const raw = columns.has("raw_available") ? "raw_available" : "0";
     const digest = columns.has("original_sha256") ? "original_sha256" : "NULL";
+    const edits = ["operation_report", "parent_generation_id", "engineering_review"]
+      .map(name => columns.has(name) ? name : "NULL AS " + name);
     const wanted = [];
+    const stls = new Set();
+    const hashes = new Map();
+    function parseMetadata(value) {
+      if (value === null) return null;
+      try { return JSON.parse(value); }
+      catch { throw new Error("Invalid saved mesh metadata"); }
+    }
+    function remember(id, hash) {
+      if (!id || !/^[0-9a-f]{64}$/.test(hash) || (hashes.has(id) && hashes.get(id) !== hash))
+        throw new Error("Invalid or conflicting digest for " + id + ".stl");
+      hashes.set(id, hash);
+    }
     for (const row of db.prepare(
-      `SELECT id, has_stl, has_thumbnail, ${raw} AS archived, ${digest} AS digest FROM generations`
+      `SELECT id, has_stl, has_thumbnail, ${raw} AS archived, ${digest} AS digest, ${edits.join(",")} FROM generations`
     ).iterate()) {
-      if (row.has_stl) wanted.push(["stl", row.id + ".stl"]);
+      if (row.has_stl) stls.add(row.id);
+      const report = parseMetadata(row.operation_report);
+      if (report?.operation === "cavities") {
+        remember(row.id, report.cavities?.result_sha256);
+        remember(row.parent_generation_id, report.cavities?.source_sha256);
+      }
+      const review = parseMetadata(row.engineering_review);
+      if (review?.generationId === row.id && review.facts?.sha256)
+        remember(row.id, review.facts.sha256);
       if (row.has_thumbnail) wanted.push(["thumbnails", row.id + ".png"]);
       if (row.archived || row.digest !== null) wanted.push(["originals", row.id + ".glb", row.digest]);
     }
+    // A committed receipt must replay to a saved child. Its fingerprint
+    // includes preview metadata and cannot be used as a file checksum.
+    if (db.pragma("table_info(mesh_saves)").length) {
+      for (const row of db.prepare("SELECT generation_id FROM mesh_saves WHERE committed = 1").iterate()) {
+        if (!stls.has(row.generation_id)) throw new Error("Missing saved version " + row.generation_id + ".stl");
+      }
+    }
+    for (const id of hashes.keys()) {
+      if (!stls.has(id)) throw new Error("Missing generation for " + id + ".stl");
+    }
+    for (const id of stls) wanted.push(["stl", id + ".stl", hashes.get(id) ?? null]);
+
     const jobs = new Set(db.pragma("table_info(jobs)").map(c => c.name));
     if (jobs.size) {
       // A failed write can leave an error row before dispatch. All other
@@ -166,7 +178,7 @@ data:
       const live = path.join("/data", directory, name);
       const hadStaged = fs.existsSync(staged);
 
-      if (directory === "originals" || directory === "references") {
+      if (directory !== "thumbnails") {
         const label = directory + "/" + name;
         // No first-pass copy to fall back to. Never publish or rotate away
         // the previous archive if an expected source can't be verified.
@@ -178,7 +190,7 @@ data:
           continue;
         }
         if (expected !== null && createHash("sha256").update(fs.readFileSync(staged)).digest("hex") !== expected) {
-          throw new Error("Original digest mismatch " + label);
+          throw new Error("Digest mismatch " + label);
         }
         if (directory === "originals") originals += 1;
         else recovered += 1;
