@@ -117,8 +117,10 @@ export the intended STL. Record observed friction before claiming usability gain
 ## Checking an opening
 
 Choose **Cross-section** beside the saved STL size. Change the cut axis and move
-the plane through the model. Use the probe to read boundary coordinates along
-one row. Compare adjacent cuts to see whether a socket ends on a floor or runs
+the plane through the model. Move the dashed line across a feature. Tap between
+two outlines on the line to measure the distance. Use **From** and **To** to
+choose specific crossings, including ones too close to tap. Expand the
+crossing count for coordinates. Compare adjacent cuts to see whether a socket ends on a floor or runs
 through the part. Overlapping boundaries and faces in the cut plane can be
 ambiguous. The drawing shows surface intersections. Check the actual extrusion
 paths in the slicer before printing.

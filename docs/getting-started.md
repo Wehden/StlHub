@@ -84,3 +84,7 @@ Provider availability can change; a failed candidate displays its error while
 successful images remain available. The prompt, proposals, errors, and selection
 are saved with the project and survive reloads. An interrupted selection is
 held for reconciliation rather than submitting a duplicate GPU job.
+
+## Measure an opening
+
+Open **Cross-section**. Choose the cut and move the dashed line across the opening. Tap between two outlines on that line or choose **From** and **To**. The marks follow the selected surfaces. For a toothbrush holder, compare the distance at the rim and partway down the socket. Check nearby cuts too. One distance cannot establish fit.

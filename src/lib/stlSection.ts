@@ -57,15 +57,41 @@ export function scanTriangles(vertices: Float32Array, normal: number, plane: num
 // require assumptions about closed, consistently wound, disjoint shells.
 export function probeSection({ segments, count }: SectionBuffer, row: number) {
   const hits: number[] = [];
-  let ambiguous = false;
+  // Reversing an edge can move a computed intersection a few ulps either
+  // side of zero. Use the section scale before rounding any coordinates.
+  let magnitude = 1;
+  for (let i = 0; i < 4 * count; i++) magnitude = Math.max(magnitude, Math.abs(segments[i]));
+  const tolerance = 64 * Number.EPSILON * magnitude;
+  let xTolerance = tolerance;
+  let ambiguous = !Number.isFinite(tolerance) || !Number.isFinite(row);
   for (let i = 0; i < 4 * count; i += 4) {
     const a = segments[i + 1], b = segments[i + 3];
-    if (a === row || b === row) ambiguous = true;
+    if (Math.abs(a - row) <= tolerance || Math.abs(b - row) <= tolerance) ambiguous = true;
     if ((a < row) === (b < row)) continue;
+    // Near-horizontal segments amplify uncertainty in Y. If any two
+    // crossings could coincide, keep this row for inspection only.
+    const slope = (segments[i + 2] - segments[i]) / (b - a);
+    xTolerance = Math.max(xTolerance, tolerance * (1 + Math.abs(slope)));
     const t = (row - a) / (b - a);
     hits.push((1 - t) * segments[i] + t * segments[i + 2]);
   }
   hits.sort((a, b) => a - b);
-  if (hits.some((x, i) => i > 0 && x.toPrecision(8) === hits[i - 1].toPrecision(8))) ambiguous = true;
-  return { positions: hits.slice(0, 12), total: hits.length, ambiguous };
+  if (hits.some((x, i) => i > 0 && (x - hits[i - 1] <= xTolerance ||
+      x.toPrecision(8) === hits[i - 1].toPrecision(8)))) ambiguous = true;
+  return { positions: hits.slice(0, 64), total: hits.length, ambiguous };
+}
+
+type Crossings = ReturnType<typeof probeSection>;
+
+export function rulerAvailable(hits: Crossings, contacts: number) {
+  return !contacts && !hits.ambiguous && hits.total >= 2 && hits.total === hits.positions.length &&
+    hits.positions.every((x, i) => Number.isFinite(x) && (i === 0 || x > hits.positions[i - 1]));
+}
+
+// A pointer chooses an interval. Its endpoints come from the actual section,
+// never screen coordinates. Keep close or uncertain picks for the selectors.
+export function pickSpan(hits: number[], x: number, margin: number): [number, number] | null {
+  const end = hits.findIndex(value => value >= x);
+  if (end < 1 || x - hits[end - 1] <= margin || hits[end] - x <= margin) return null;
+  return [end - 1, end];
 }

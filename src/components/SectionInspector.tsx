@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BufferGeometry } from "three";
-import { probeSection, scanTriangles, sectionAxes, sectionBuffer, type SectionBuffer } from "@/lib/stlSection";
+import { SectionRuler } from "./SectionRuler";
+import { rulerAvailable, probeSection, scanTriangles, sectionAxes, sectionBuffer, type SectionBuffer } from "@/lib/stlSection";
 
 const axes = ["X", "Y", "Z"];
 const field = "rounded border border-border bg-background px-2 py-1 text-sm";
+const compact = (n: number) => Number(n.toFixed(2));
 const mm = (n: number) => Number(n.toPrecision(8));
 type Source = { label: string; vertices: Float32Array; min: number[]; max: number[] };
 
@@ -26,7 +28,7 @@ export function SectionInspector({ geometry, previewSide }: { geometry: BufferGe
         <h2 className="font-medium">{title}</h2>
         <button type="button" className={field} onClick={() => dialog.current?.close()}>Close</button>
       </header>
-      {open && <Inspector source={{ vertices, min, max, label: previewSide ? previewSide + " preview" : "Saved STL" }} initial={initial} />}
+      {open && <Inspector key={geometry.uuid} source={{ vertices, min, max, label: previewSide ? previewSide + " preview" : "Saved STL" }} initial={initial} />}
     </dialog>
   </>;
 }
@@ -79,7 +81,7 @@ function Inspector({ source, initial }: { source: Source; initial: number }) {
       {axes.map((name, i) => <option key={name} value={i} disabled={source.min[i] === source.max[i]}>{name}</option>)}
     </select></label>
     <Plane key={axis} {...source} axis={axis} />
-    <p className="mt-3 text-xs text-neutral-400">Millimetres assumed. Lines show surfaces. Gaps may be air or material. Check nearby cuts and your slicer layers before printing.</p>
+    <p className="mt-3 text-xs text-neutral-400">Distances assume millimetres and can span air or material. Check nearby cuts for fit.</p>
   </>;
 }
 
@@ -95,19 +97,18 @@ function Plane({ label, vertices, min, max, axis }: Source & { axis: number }) {
     <div className="flex flex-wrap gap-3">
       <label>Cut {axes[axis]} (mm) <input type="number" className={field + " w-28"} step="any" min={min[axis]} max={max[axis]}
         value={cut} aria-invalid={position === null} onChange={e => setCut(e.target.value)} /></label>
-      <label>Probe {axes[v]} (mm) <input type="number" className={field + " w-28"} step="any" min={min[v]} max={max[v]}
+      <label>Line {axes[v]} (mm) <input type="number" className={field + " w-28"} step="any" min={min[v]} max={max[v]}
         value={row} aria-invalid={probe === null} onChange={e => setRow(e.target.value)} /></label>
     </div>
     <div className="flex items-center gap-2 text-xs">
-      <span>{mm(min[axis])}</span>
+      <span>{compact(min[axis])}</span>
       <input type="range" className="min-w-0 flex-1" aria-label="Cut position" min={0} max={1000}
         value={position === null ? 500 : Math.round((position - min[axis]) * 1000 / (max[axis] - min[axis]))}
         aria-valuetext={position === null ? "Enter a valid position" : mm(position) + " mm"}
         onChange={e => setCut(String(min[axis] + (max[axis] - min[axis]) * Number(e.target.value) / 1000))} />
-      <span>{mm(max[axis])}</span>
+      <span>{compact(max[axis])}</span>
     </div>
-    <p className="text-xs">{axes[u]} → {mm(min[u])} to {mm(max[u])} mm · {axes[v]} ↑ {mm(min[v])} to {mm(max[v])} mm</p>
-    {probe === null && <p role="alert">Choose a probe row within the displayed vertical range.</p>}
+    {probe === null && <p role="alert">Set the line between {mm(min[v])} and {mm(max[v])} mm.</p>}
     {position === null ? <p role="alert">Choose a cut between {mm(min[axis])} and {mm(max[axis])} mm.</p> :
       <Plot label={label} key={position} vertices={vertices} axis={axis} position={position} probe={probe}
         width={max[u] - min[u]} height={max[v] - min[v]} left={min[u]} top={max[v]} />}
@@ -164,28 +165,37 @@ function Plot({ label, vertices, axis, position, probe, width, height, left, top
     return () => cancelAnimationFrame(frame);
   }, [vertices, axis, position, left, top, x0, y0, scale]);
 
-  const [u] = sectionAxes(axis);
+  const [u, v] = sectionAxes(axis);
   const ready = result && typeof result !== "string" ? result : null;
   const hits = ready && probe !== null ? probeSection(ready, probe) : null;
   return <>
-    <div className="relative rounded bg-[#101722]">
-      <canvas ref={canvas} width={1200} height={720} role="img" aria-label={`${label} cut at ${axes[axis]} ${mm(position)} mm`}
-        className={ready ? "block w-full" : "invisible block w-full"} />
-      {ready && marker && <span aria-hidden="true" className="pointer-events-none absolute size-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-amber-300 shadow-[0_0_0_2px_#101722]"
-        style={{ left: ((x0 + (marker[0] - left) * scale) / 1200) * 100 + "%", top: ((y0 + (top - marker[1]) * scale) / 720) * 100 + "%" }} />}
-      {ready && probe !== null && <div aria-hidden="true" className="absolute inset-x-0 border-t border-dashed border-amber-300"
-        style={{ top: ((y0 + (top - probe) * scale) / 720) * 100 + "%" }} />}
-      {ready && <span className="absolute bottom-1 left-2 whitespace-nowrap border-b-2 text-xs"
-        style={{ width: bar * scale / 12 + "%" }}>{mm(bar)} mm</span>}
+    <div className="relative space-y-2">
+      <div className="relative rounded bg-[#101722]">
+        <canvas ref={canvas} width={1200} height={720} role="img" aria-label={`${label} cut at ${axes[axis]} ${mm(position)} mm`}
+          className={ready ? "block w-full" : "invisible block w-full"} />
+        {ready && marker && <span aria-hidden="true" className="pointer-events-none absolute size-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-amber-300 shadow-[0_0_0_2px_#101722]"
+          style={{ left: ((x0 + (marker[0] - left) * scale) / 1200) * 100 + "%", top: ((y0 + (top - marker[1]) * scale) / 720) * 100 + "%" }} />}
+        {ready && probe !== null && <div aria-hidden="true" className="absolute inset-x-0 border-t border-dashed border-amber-300"
+          style={{ top: ((y0 + (top - probe) * scale) / 720) * 100 + "%" }} />}
+        {ready && <span className="absolute bottom-1 left-2 whitespace-nowrap border-b-2 text-xs"
+          style={{ width: bar * scale / 12 + "%" }}>{mm(bar)} mm</span>}
+      </div>
+      {ready && probe !== null && hits && rulerAvailable(hits, ready.contacts) &&
+        <SectionRuler key={probe} axis={axes[u]} positions={hits.positions}
+          start={x0 - left * scale} scale={scale} row={(y0 + (top - probe) * scale) / 7.2} />}
     </div>
     <div role="status" className="space-y-1 break-words text-xs">
       {marker && ready && <p>Ring center · X {marker[0].toFixed(2)} · Y {marker[1].toFixed(2)} mm</p>}
       {!ready ? result && typeof result === "string" ? result : "Calculating section…" :
         !ready.count ? "No crossing segments at this cut." :
-        hits && <p>{axes[u]} crossings along the dashed line ({hits.total}){hits.total > 12 && " · first 12"}
-          {hits.total > 0 && " · " + hits.positions.map(mm).join(", ") + " mm"}</p>}
+        hits && <details>
+          <summary className="cursor-pointer py-2">{axes[u]} crossings ({hits.total})</summary>
+          <p>{axes[u]} → {mm(left)} to {mm(left + width)} mm · {axes[v]} ↑ {mm(top - height)} to {mm(top)} mm</p>
+          {hits.total > 0 && <p>{hits.positions.map(mm).join(", ")} mm</p>}
+        </details>}
+      {hits && hits.total > hits.positions.length && <p>First {hits.positions.length} shown. Choose a less crowded row to measure.</p>}
       {Boolean(ready?.contacts || hits?.ambiguous) &&
-        <p>Vertices or overlapping edges can make this reading ambiguous. Coplanar faces are skipped. Try a nearby cut or probe row.</p>}
+        <p>Some outlines meet here. Move the cut or dashed line slightly to measure.</p>}
     </div>
   </>;
 }
