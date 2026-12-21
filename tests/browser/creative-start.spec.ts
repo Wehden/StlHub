@@ -12,6 +12,11 @@ async function mockWorkspace(page: Page, available = { generate: true, upload: t
     const path = new URL(request.url()).pathname;
     if (request.method() === "POST") {
       posts.push(path);
+      if (path.endsWith("/generate")) {
+        expect(request.headers()["idempotency-key"]).toMatch(/^[0-9a-f-]{36}$/);
+        expect(request.headers()["x-stl-previous-task"]).toBe("none");
+        return route.fulfill({ status: 202, json: { task: { id:"draw", project_id:project.id, kind:"generate", status:"queued" } } });
+      }
       return route.fulfill({ status: 202, json: { project } });
     }
     if (path === "/api/projects") return route.fulfill({ json: {

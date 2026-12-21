@@ -14,7 +14,7 @@ Open [STL Hub](https://stl.wehden.com/app) and sign in with the Google account a
 
 1. Choose **Generate an image** to describe a model or **Upload an image** to use a photo or sketch.
 2. Write your own brief or edit a ring dish or pickled sea donkeys example. Enter adds a new line. For uploads, attach an image and optionally add notes.
-3. **Generate 3 images** requests three paid proposals. Choose **Build this image** on one of them. For uploads, **Build from image** starts reconstruction directly. Check the project status before submitting again.
+3. **Generate 3 paid images** requests three paid proposals. Choose **Build 3D** on one of them. For uploads, **Build from image** starts reconstruction directly. Check the project status before submitting again.
 4. Inspect the model in the project viewer. Choose **Guided inspection** for Inspect → Refine → Export prompts, or keep **Expert**. Checks apply to the selected version and stay in the current tab; a newly saved version starts fresh. Select version thumbnails to compare saved results. Edits, reviews and downloads use that version.
 5. Use **Download STL** for the selected version. Open it in your slicer to check scale, orientation, supports, and the layer preview before printing. STL Hub does not send jobs directly to your printer.
 
@@ -67,7 +67,7 @@ The workspace's **What can this do?** control also explains the available build 
 
 Previews and errors appear as each
 model finishes. Once all three have finished, compare the previews and their model
-labels, then select **Build this image**. Only that selected image starts one
+labels, then select **Build 3D**. Only that selected image starts one
 TRELLIS reconstruction. Uploading an image remains a direct single-image path.
 
 The current candidates are Gemini Nano Banana 3, GPT-5.4 Image 2, and Gemini 3 Pro

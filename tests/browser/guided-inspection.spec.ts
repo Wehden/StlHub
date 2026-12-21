@@ -39,7 +39,7 @@ async function fixture(page: Page, options: { delayed?: boolean; expired?: boole
         candidates: [{ id: "x", model: submitted ? "New images" : "Old images", status: "error", error: "No result" }] }] : [] } });
     if (url.pathname.endsWith("/generate")) {
       submitted = true;
-      return route.fulfill({ status: 202, json: { task: { id: "images", kind: "generate", status: "queued" } } });
+      return route.fulfill({ status: 202, json: { task: { id: "images", project_id: "qa-guided", kind: "generate", status: "queued" } } });
     }
     if (url.pathname.endsWith("/mesh") && request.method() === "POST") {
       const body = request.postDataJSON();
@@ -296,7 +296,8 @@ test("image proposals preserve the selected version and next edit source", async
   await fixture(page, { proposals: true });
   await select(page, 1);
   await page.getByRole("button", { name: "Generate 3 more paid images" }).click();
-  await expect(page.getByRole("heading", { name: /New images/ })).toBeVisible();
+  await page.getByText("Model details",{exact:true}).click();
+  await expect(page.getByText("New images",{exact:true})).toBeVisible();
   await expect(page.getByRole("link", { name: "Download STL", exact: true })).toHaveAttribute("href", /version-a/);
   await expect(page.getByText(/Saved STL · X × Y × Z · 1 × 1 × 1/)).toBeVisible();
   const pending = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/mesh"));

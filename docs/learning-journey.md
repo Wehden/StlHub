@@ -6,7 +6,7 @@ This records the source workflow. Live acceptance and user studies are separate.
 
 `/getting-started` teaches choosing a project, building, inspecting, refining,
 and exporting. The guided start offers an editable practical or creative example, a custom description, or a photo/sketch upload. It passes a bounded draft through session storage to
-`/app`, consumes it once, and waits for the user to select **Generate 3 images** (paid) or **Build from image**. Enter adds a line to the brief.
+`/app`, consumes it once, and waits for the user to select **Generate 3 paid images** or **Build from image**. Enter adds a line to the brief.
 It uses the same provider availability and ownership checks as the workspace.
 
 The workspace now offers **Generate an image** and **Upload an image**. Both

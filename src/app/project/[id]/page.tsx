@@ -1,4 +1,5 @@
 "use client";
+import { clearImages, isImageReceipt, pendingImages, sameOrder, submitImages, type ImageIntent, type ImageOrder } from "@/lib/imageRequest";
 import ReferenceChoices from "@/components/ReferenceChoices";
 import type { ReferenceSet } from "@/lib/referenceChoices";
 import { JobTiming, RequestTiming } from "@/components/JobTiming";
@@ -72,6 +73,10 @@ function ProjectWorkspace({ id }: { id: string }) {
   const [guided, setGuided] = useState(false);
   const [meshPreview, setMeshPreview] = useState<MeshPreview | null>(null);
   const [input, setInput] = useState("");
+  const [unconfirmed, setUnconfirmed] = useState<ImageIntent | null>(null);
+  const [resend, setResend] = useState<ImageOrder | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [receiptMessage, setReceiptMessage] = useState("");
   const [tasks, setTasks] = useState<BuildTask[]>([]);
   const completedTasks = useRef(new Set<string>());
   const [refreshingSelection, setRefreshingSelection] = useState(false);
@@ -140,6 +145,9 @@ function ProjectWorkspace({ id }: { id: string }) {
       setGenerations([]);
       setJobs([]);
       setTasks([]);
+      setResend(null);
+      setReceiptMessage("");
+      setUnconfirmed(null);
       setSubmittingId(null);
       setReferenceSets([]);
       setNotFound(true);
@@ -149,6 +157,7 @@ function ProjectWorkspace({ id }: { id: string }) {
       const dismissed = sessionStorage.getItem(dismissalKey);
       if (dismissed) setDismissedDraft(dismissed);
     } catch { /* Storage may be disabled. */ }
+    setUnconfirmed(pendingImages(id));
     setNotFound(false);
     setLayers(data.layerPreview === true);
     const snapshot = data.project as Project;
@@ -165,7 +174,7 @@ function ProjectWorkspace({ id }: { id: string }) {
     }
     setModels((data.models as ModelAvailability[]) ?? []);
     setMethods((data.methods as MethodInfo[]) ?? []);
-  }, [dismissalKey]);
+  }, [dismissalKey, id]);
 
   const load = useCallback(async () => {
     try { apply(await fetchProject()); } catch (error) { setError(requestFailure(error)); }
@@ -507,35 +516,89 @@ function ProjectWorkspace({ id }: { id: string }) {
     }
   }
 
-  async function generateImages(brief: string, draftTaskId?: string) {
-    if (busy || activeJobs.length || !canGenerate || !brief.trim()) return;
+  async function checkImageRequest(intent: ImageIntent) {
+    const version = accessVersion.current;
+    const sequence = ++readSequence.current;
+    const current = () => version === accessVersion.current && sequence >= appliedProgress.current &&
+      pendingImages(id)?.id === intent.id;
+    setChecking(true);
+    setResend(null);
+    setReceiptMessage("");
+    try {
+      const result = await readApiResponse(await fetch(`/api/projects/${id}/tasks?requestId=${intent.id}`, {
+        cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15_000),
+      }));
+      if (!current()) return;
+      if (!Array.isArray(result.tasks) || !Array.isArray(result.referenceSets)) throw new Error();
+      if (isImageReceipt(result.receipt, id)) {
+        clearImages(id, intent);
+        setUnconfirmed(null);
+        appliedProgress.current = sequence;
+        setTasks(result.tasks);
+        setReferenceSets(result.referenceSets);
+        if (result.receipt.status === "error") setError(result.receipt.error || "The image request failed.");
+        await load();
+        return;
+      }
+      if (result.receipt !== null) throw new Error();
+      const latest = result.tasks[0];
+      if ((latest?.id ?? "none") !== intent.previous) {
+        // Newer work supersedes the submission's precondition. A delayed
+        // arrival must now be rejected by the server under the same lock.
+        appliedProgress.current = sequence;
+        setTasks(result.tasks);
+        setReferenceSets(result.referenceSets);
+        setProject(previous => previous && { ...previous, brief: result.brief });
+        clearImages(id, intent);
+        setUnconfirmed(null);
+        setError("The project changed. Review the latest results before ordering images.");
+        return;
+      }
+      const offer = latest?.kind === "chat" && latest.status === "done"
+        ? parseJson<{ proposedBrief?: string }>(latest.result)?.proposedBrief : null;
+      const orders: ImageOrder[] = [];
+      if (offer) orders.push({ message: offer, draftTaskId: latest.id, model: intent.model });
+      if (typeof result.brief === "string") orders.push({ message: result.brief, model: intent.model });
+      for (const order of orders) {
+        if (await sameOrder(intent, order)) {
+          if (!current()) return;
+          setResend(order);
+          setReceiptMessage("No confirmation yet. Resending can start a paid request if the first one never arrived.");
+          return;
+        }
+      }
+      if (current()) setReceiptMessage("The brief or model changed. Check the original request again before ordering more images.");
+    } catch {
+      if (current()) setReceiptMessage("Status unavailable. Try checking again in a moment.");
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function generateImages(brief: string, draftTaskId?: string, retry?: ImageIntent) {
+    if (!project || busy || checking || activeJobs.length || !canGenerate || !brief.trim() || (unconfirmed && !retry)) return;
     const version = accessVersion.current;
     setError(null);
     setSending(true);
+    setResend(null);
+    setReceiptMessage("");
     try {
-      const res = await fetch(`/api/projects/${id}/generate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          method: "generated-image",
-          message: brief,
-          draftTaskId,
-          model: project?.model,
-        }),
-      });
+      const result = await submitImages(id, {message: brief, draftTaskId, model: retry?.model ?? project.model}, lastTask?.id ?? "none", retry);
       if (version !== accessVersion.current) return;
-      if (res.status === 409) {
+      if (result.pending) {
+        setUnconfirmed(result.pending);
+        await checkImageRequest(result.pending);
+        return;
+      }
+      setUnconfirmed(null);
+      if (result.task) {
         if (draftTaskId) dismissDraft(draftTaskId);
-        await load();
-      }
-      const data = await readApiResponse(res);
-      if (version !== accessVersion.current) return;
-      if (draftTaskId) dismissDraft(draftTaskId);
-      if (data.task) {
+        const receipt = result.task;
         appliedProgress.current = ++readSequence.current;
-        setTasks(prev => [data.task, ...prev.filter(t => t.id !== data.task.id)]);
+        setTasks(prev => [receipt, ...prev.filter(t => t.id !== receipt.id)]);
+      } else {
+        setError(result.rejected ?? "Could not request images.");
       }
-      watchForReview(data);
       await load();
     } catch (error) {
       if (version === accessVersion.current) setError(requestFailure(error));
@@ -622,6 +685,17 @@ function ProjectWorkspace({ id }: { id: string }) {
     );
   }
 
+  const chosenJob = activeJobs.find(job => referenceSets.some(set =>
+    set.job_id === job.id && set.candidates.some(c => c.id === set.selected_id)
+  ));
+  const compactHeader = !latestGeneration && !!referenceSets.length;
+  const projectView = (
+    <div role="group" aria-label="Project view" className="flex flex-wrap gap-2">
+      <button aria-pressed={!guided} onClick={() => setGuided(false)} className="rounded border border-border px-3 py-2 text-xs aria-pressed:border-accent aria-pressed:text-accent">Expert</button>
+      <button aria-pressed={guided} onClick={() => setGuided(true)} className="rounded border border-border px-3 py-2 text-xs aria-pressed:border-accent aria-pressed:text-accent">Guided inspection</button>
+    </div>
+  );
+
   return (
     <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-3 py-3 sm:px-6 sm:py-5">
       <header className="mb-3 flex flex-wrap items-center gap-2">
@@ -638,13 +712,11 @@ function ProjectWorkspace({ id }: { id: string }) {
           </span>
         )}
 
-        <div role="group" aria-label="Project view" className="flex flex-wrap gap-2">
-          <button aria-pressed={!guided} onClick={() => setGuided(false)} className="rounded border border-border px-3 py-2 text-xs aria-pressed:border-accent aria-pressed:text-accent">Expert</button>
-          <button aria-pressed={guided} onClick={() => setGuided(true)} className="rounded border border-border px-3 py-2 text-xs aria-pressed:border-accent aria-pressed:text-accent">Guided inspection</button>
-        </div>
+        {!compactHeader && projectView}
         <details className="relative ml-auto text-sm">
           <summary className="cursor-pointer px-2 py-2 text-neutral-400">More</summary>
           <div className="absolute right-0 z-20 flex w-60 flex-wrap items-center gap-2 rounded-lg border border-border bg-surface p-3 shadow-xl">
+          {compactHeader && projectView}
           {confirmDelete ? (
             <>
               <span className="text-xs text-neutral-400">
@@ -676,7 +748,18 @@ function ProjectWorkspace({ id }: { id: string }) {
         </details>
       </header>
       {showViewer && showDraft && <a href="#image-brief" className="mb-3 self-start rounded-md border border-border px-3 py-2 text-sm text-accent">Review image draft ↓</a>}
-      <ReferenceChoices projectId={id} brief={project?.brief} task={activeTask} submittingId={submittingId} activeJobId={activeJobs[0]?.id} sets={referenceSets} busy={busy || activeJobs.length > 0} canGenerate={canGenerate && !showDraft} onSelect={candidateId=>void selectReference(candidateId)} onGenerate={brief=>void generateImages(brief)} />
+      {unconfirmed && <section role="alert" className="mb-4 space-y-2 rounded-xl border border-amber-700/60 bg-amber-950/20 p-4 text-sm text-amber-100">
+        <p>We couldn’t confirm your paid image request. It may still be running.</p>
+        {receiptMessage && <p>{receiptMessage}</p>}
+        {resend && <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words text-neutral-200">{resend.message}</p>}
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" className="min-h-11 rounded border border-current px-3 disabled:opacity-50" disabled={checking || sending}
+            onClick={() => void checkImageRequest(unconfirmed)}>{checking ? "Checking…" : "Check status"}</button>
+          {resend && canGenerate && <button type="button" disabled={busy || checking || activeJobs.length > 0}
+            className="min-h-11 underline disabled:opacity-50" onClick={() => void generateImages(resend.message, resend.draftTaskId, unconfirmed)}>Resend same paid request</button>}
+        </div>
+      </section>}
+      <ReferenceChoices projectId={id} brief={project?.brief} task={activeTask} submittingId={submittingId} activeJob={chosenJob} sets={referenceSets} busy={busy || activeJobs.length > 0} canGenerate={canGenerate && !showDraft && !unconfirmed} onSelect={candidateId=>void selectReference(candidateId)} onGenerate={brief=>void generateImages(brief)} />
 
       <div className={showViewer ? "grid flex-1 grid-cols-1 content-start gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]" : "mx-auto w-full max-w-3xl"}>
         {showViewer && (
@@ -896,7 +979,8 @@ function ProjectWorkspace({ id }: { id: string }) {
             {!latestGeneration && messages.length === 0 && !referenceSets.length && (
               <p className="text-sm text-neutral-400">Describe your idea or attach a photo.</p>
             )}
-            {messages.map((m) => (
+            {messages.map((m, index) => index === messages.length - 1 && m.role === "user" &&
+              m.content === `[Reference choices] ${referenceSets[0]?.brief}` ? null : (
               <div
                 key={m.id}
                 className={`max-w-[95%] min-w-0 break-words rounded-lg px-3 py-2 text-sm ${
@@ -911,7 +995,7 @@ function ProjectWorkspace({ id }: { id: string }) {
             ))}
 
             {jobs
-              .filter((j) => j.status !== "done")
+              .filter((j) => j.status !== "done" && j.id !== chosenJob?.id)
               .map((job) => {
                 const report = parseJson<MeshReport>(job.report_json);
                 return (
@@ -962,13 +1046,13 @@ function ProjectWorkspace({ id }: { id: string }) {
                     }}>{job.stage === COLLECTION_HELD ? "Retry download" : "Retry saved reference"}</button>}
                     {job.error && <p className="mt-1 text-red-400">{job.error}</p>}
                     {report?.refused && (
-                      <p className="mt-1 text-amber-400">Ladder refused: {report.refused}</p>
+                      <p className="mt-1 text-amber-400">Repair stopped. {report.refused}</p>
                     )}
                   </div>
                 );
               })}
 
-            {busy && <div role="status" className="text-sm text-neutral-300">
+            {busy && !activeTask?.candidateId && !submittingId && <div role="status" className="text-sm text-neutral-300">
               {activeTask ? <>
                 {activeTask.status === "queued" ? "Queued" : "Processing"} · You can leave and return
                 <RequestTiming createdAt={activeTask.created_at} />
@@ -984,7 +1068,7 @@ function ProjectWorkspace({ id }: { id: string }) {
             <section id="image-brief" tabIndex={-1} aria-label="Review image brief" className="space-y-2 border-t border-border p-3 text-sm">
               <p className="max-h-32 overflow-auto whitespace-pre-wrap break-words text-neutral-300">{draft}</p>
               <div className="flex flex-wrap items-center gap-3">
-                <button type="button" disabled={busy || !canGenerate || activeJobs.length > 0}
+                <button type="button" disabled={busy || !!unconfirmed || !canGenerate || activeJobs.length > 0}
                   onClick={() => void generateImages(draft, lastTask.id)}
                   className="rounded-lg bg-accent px-3 py-2 text-white disabled:opacity-50">Generate 3 paid images</button>
                 <button type="button" disabled={busy} onClick={() => dismissDraft(lastTask.id)}>Dismiss</button>
@@ -1035,7 +1119,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                 </div>
               </details>
             )}
-            {!showDraft && !referenceSets.length && canGenerate && project?.brief && (
+            {!unconfirmed && !showDraft && !referenceSets.length && canGenerate && project?.brief && (
               <div className="w-full space-y-2">
                 <p className="max-h-24 overflow-auto whitespace-pre-wrap break-words text-sm text-neutral-300">Current brief · {project.brief}</p>
                 <button type="button" disabled={busy || activeJobs.length > 0} className="text-accent disabled:opacity-50" onClick={() => void generateImages(project.brief ?? "")}>

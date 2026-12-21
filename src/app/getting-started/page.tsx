@@ -6,7 +6,7 @@ export const metadata = { title: "Getting started · STL.Hub", description: "Pre
 
 const lessons = [
   { title: "Start with one object", body: "Choose a clear silhouette, a stable base and two details that matter. For a photo, use a plain background and show the whole object." },
-  { title: "Choose what to build", body: "Select Generate 3 images to request paid proposals from different AI models. Compare them and select Build this image once. For a photo or sketch, select Build from image to skip generation. You can leave while the model builds and return from Your models." },
+  { title: "Choose what to build", body: "Select Generate 3 paid images. Compare the images, then select Build 3D under your favorite. For a photo or sketch, select Build from image to skip generation. You can leave while the model builds and return from Your models." },
   { title: "Inspect the first version", body: "Open Guided inspection. Rotate the view to check the base, thin features and openings. The longest side defaults to 60 mm. Image reconstruction can miss exact dimensions or fuse moving parts." },
   { title: "Preview one change", body: "Drag to look around. To change how the model sits, choose Rotate under Edit version, then Preview change. Compare both views and save a new version or discard the preview." },
   { title: "Check the print", body: "Select the version you want and choose Download STL. Check dimensions, orientation, supports and the layer preview in your slicer before printing." },
