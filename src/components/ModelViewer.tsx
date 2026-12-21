@@ -5,6 +5,7 @@ import { Canvas } from "@react-three/fiber";
 import { Bounds, OrbitControls } from "@react-three/drei";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { Color, SRGBColorSpace, type BufferGeometry } from "three";
+import { SectionInspector } from "./SectionInspector";
 import type { ColorPreview } from "@/lib/preview";
 
 type Part = { geometry: BufferGeometry; color: Color; opacity: number };
@@ -26,6 +27,7 @@ function savedMeasurements(geometry: BufferGeometry) {
 
 function LoadedViewer({ url, colorUrl, showMeasurements }: ViewerProps) {
   const [measurements, setMeasurements] = useState("Measuring…");
+  const [saved, setSaved] = useState<BufferGeometry | null>(null);
   const [parts, setParts] = useState<Part[]>([]);
   const [status, setStatus] = useState("Loading model…");
   useEffect(() => {
@@ -45,11 +47,15 @@ function LoadedViewer({ url, colorUrl, showMeasurements }: ViewerProps) {
         if (controller.signal.aborted) return;
         const geometry = parse(data);
         // Color parts can differ from the printable STL. Measure only the download.
-        if (showMeasurements) setMeasurements(savedMeasurements(geometry));
+        if (showMeasurements) {
+          setMeasurements(savedMeasurements(geometry));
+          setSaved(geometry);
+        }
         setParts([{ geometry, color: new Color('#4271ae'), opacity: 1 }]);
         setStatus(colorUrl ? 'Loading colors…' : '');
       } catch {
         if (!controller.signal.aborted) {
+          setSaved(null);
           setMeasurements("Size unavailable");
           setStatus("Unable to load this model.");
         }
@@ -100,9 +106,10 @@ function LoadedViewer({ url, colorUrl, showMeasurements }: ViewerProps) {
         {status && <p role="status" className="pointer-events-none absolute bottom-3 left-3 right-3 text-center text-xs text-neutral-400">{status}</p>}
       </div>
       {showMeasurements && (
-        <p role="status" className="shrink-0 break-words border-t border-border px-4 py-2 text-xs text-neutral-300">
-          Saved STL · {measurements}
-        </p>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-xs text-neutral-300">
+          <p role="status" className="break-words">Saved STL · {measurements}</p>
+          {saved && <SectionInspector key={saved.uuid} geometry={saved} />}
+        </div>
       )}
     </div>
   );
