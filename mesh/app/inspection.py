@@ -94,4 +94,4 @@ def inspect_stl(path: Path) -> dict:
         positive = bool(mesh.volume > 0)
     return dict(schema=1, sha256=digest, faces=count, watertight=closed,
                 flat=bool(count == 1 or np.any(mesh.extents == 0)),
-                winding_consistent=wound, positive_volume=positive, quality=assess(mesh))
+                winding_consistent=wound, positive_volume=positive, quality=assess(mesh, locate=True))

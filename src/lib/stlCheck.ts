@@ -1,5 +1,7 @@
 import type { MeshQuality } from "./types";
 
+export type SurfaceExample = { face: number; faces: number };
+
 export type StlCheck = {
   schema: 1;
   sha256: string;
@@ -8,7 +10,7 @@ export type StlCheck = {
   watertight: boolean;
   winding_consistent: boolean;
   positive_volume: boolean | null;
-  quality: MeshQuality;
+  quality: MeshQuality & { surface_examples?: SurfaceExample[] };
 };
 
 const count = (n: unknown, limit: number) =>
@@ -33,6 +35,23 @@ export function readStlCheck(value: unknown, digest: string, faces: number): Stl
       !strings(q.unchecked) || !q.unchecked.length || !strings(q.warnings))
     throw new Error("Invalid STL check");
 
+  const examples = q.surface_examples;
+  if (examples !== undefined) {
+    const groups = q.surface_components;
+    if (groups < 2 || !Array.isArray(examples) || !examples.length || examples.length > Math.min(3, groups))
+      throw new Error("Invalid surface locations");
+    const seen = new Set<number>();
+    let total = 0;
+    for (const item of examples) {
+      if (!item || !count(item.face, faces - 1) || seen.has(item.face) ||
+          !count(item.faces, faces) || item.faces < 1)
+        throw new Error("Invalid surface location");
+      total += item.faces;
+      seen.add(item.face);
+    }
+    if (total + groups - examples.length > faces || (groups === examples.length && total !== faces))
+      throw new Error("Inconsistent surface counts");
+  }
   const closed = result.watertight && result.winding_consistent;
   const screen = q.thin_region_screen;
   const validDistances = screen && (screen.hits === 0
@@ -57,7 +76,8 @@ export function readStlCheck(value: unknown, digest: string, faces: number): Stl
     throw new Error("Inconsistent check status");
   // Never spread untrusted operation metadata over the saved repair history.
   const { schema, sha256, flat, watertight, winding_consistent, positive_volume } = result;
-  return { schema, sha256, faces, flat, watertight, winding_consistent, positive_volume, quality: q };
+  return { schema, sha256, faces, flat, watertight, winding_consistent, positive_volume,
+    quality: examples ? { ...q, surface_examples: examples.map(({face, faces}) => ({face, faces})) } : q };
 }
 
 // Only suggest a preview for a validated saved-file check. The worker still
