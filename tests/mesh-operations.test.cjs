@@ -492,19 +492,26 @@ test("thickening validates the measured result and requires a separate acknowled
   try {
     for (const invalid of [{original:true}, {targetLongestMm:22}, {strength:"strong"}, {rotation:{axis:"x",degrees:90}}])
       assert.equal((await send({...edit,...invalid})).status,400);
-    let genusAfter=0;
+    let genusAfter=0, change={};
     const screen = { samples:256, hits:255, below_screening_distance:0, screening_distance_mm:0.4 };
     mesh.operateMesh = async () => ({
       stl: Buffer.from("offset").toString("base64"),
       source_stl: Buffer.from("original").toString("base64"),
-      report: { ...report, operation:"thicken", material_change:true,
+      report: { ...report, operation:"thicken", material_change:true, input_watertight:true, displacement_measure:"sampled",
         thicken:{before_mm:[3,4,5],after_mm:[4,5,6],pitch_mm:0.15,offset_mm:0.45,genus_before:1,genus_after:genusAfter},
-        quality:{singular_vertices:0,surface_components:1,thin_region_screen:screen} },
+        quality:{singular_vertices:0,surface_components:1,thin_region_screen:screen,warnings:[],unchecked:["supports"],degenerate_faces:0,boundary_edges:0,nonmanifold_edges:0}, ...change },
     });
     assert.equal((await send(edit)).status,422);
     screen.hits=256;
     for (genusAfter of [undefined, -1, 2, 0.5]) assert.equal((await send(edit)).status,422);
     genusAfter=0;
+    for (change of [{max_displacement_mm:undefined},{p95_displacement_mm:"0.5"},{faces_in:undefined},
+      {faces_out:0},{details:undefined},{details:[{}]},{warnings:{text:"warning"}},
+      {volume_change_pct:"12%"},{displacement_measure:[]},{resize:{}},{input_watertight:false}]) {
+      assert.equal((await send(edit)).status,422);
+      assert.equal(fs.existsSync(storage.editDirectory(p.id)),false);
+    }
+    change={};
     const {preview}=await (await send(edit)).json();
     assert.equal((await send({previewId:preview.id})).status,422);
     assert.equal(q.getGenerations(p.id).length,1);

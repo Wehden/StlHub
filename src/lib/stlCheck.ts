@@ -40,7 +40,9 @@ export function readStlCheck(value: unknown, digest: string, faces: number): Stl
     : typeof screen.p05_mm === "number" && Number.isFinite(screen.p05_mm) && screen.p05_mm >= 0 &&
       typeof screen.median_mm === "number" && Number.isFinite(screen.median_mm) && screen.median_mm >= screen.p05_mm &&
       (screen.below_screening_distance > 0 || screen.p05_mm >= 0.4) &&
-      (screen.below_screening_distance !== screen.hits || screen.median_mm < 0.4));
+      // An even split can put the median on either side of the cutoff.
+      (screen.below_screening_distance <= screen.hits / 2 || screen.median_mm < 0.4) &&
+      (screen.below_screening_distance >= screen.hits / 2 || screen.median_mm >= 0.4));
   if ((closed ? typeof result.positive_volume !== "boolean" : result.positive_volume !== null) ||
       (q.singular_vertices !== null && (!closed || !count(q.singular_vertices, faces * 3))) ||
       (screen !== null && (!closed || !screen || screen.samples !== 256 || screen.screening_distance_mm !== 0.4 ||
@@ -56,4 +58,17 @@ export function readStlCheck(value: unknown, digest: string, faces: number): Stl
   // Never spread untrusted operation metadata over the saved repair history.
   const { schema, sha256, flat, watertight, winding_consistent, positive_volume } = result;
   return { schema, sha256, faces, flat, watertight, winding_consistent, positive_volume, quality: q };
+}
+
+// Only suggest a preview for a validated saved-file check. The worker still
+// checks volume relative to area, resource limits and the resulting shape.
+export function suggestThickening(check?: StlCheck): boolean {
+  if (check?.schema !== 1 || check.flat !== false || !check.watertight ||
+      !check.winding_consistent || check.positive_volume !== true) return false;
+  const q = check.quality;
+  const screen = q.thin_region_screen;
+  return q.surface_components === 1 && q.boundary_edges === 0 && q.nonmanifold_edges === 0 &&
+    q.degenerate_faces === 0 && q.singular_vertices === 0 &&
+    screen?.screening_distance_mm === 0.4 && screen.samples === 256 && screen.hits === screen.samples &&
+    screen.below_screening_distance >= 0.75 * screen.samples;
 }

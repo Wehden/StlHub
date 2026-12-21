@@ -173,7 +173,14 @@ export function MeshReport({ report, saved = false }: { report: OperationReport;
     </div>
   );
 }
-function EditFailure({ message }: { message: string }) {
+function EditFailure({ message, thicknessRefused }: { message: string; thicknessRefused?: boolean }) {
+  if (thicknessRefused) return <div role="alert" className="space-y-1 text-sm text-amber-200">
+    <p>Couldn’t thicken these walls. This version is unchanged.</p>
+    <details className="text-xs text-neutral-300">
+      <summary className="cursor-pointer py-1">Why thickening stopped</summary>
+      <p>{message}</p>
+    </details>
+  </div>;
   if (!message.startsWith("Repair rejected:")) return <p role="alert" className="text-sm text-red-300">{message}</p>;
   return <div role="alert" className="space-y-1 text-sm text-amber-200">
     <p>Repair couldn’t keep the shape intact. This version is unchanged.</p>
@@ -185,19 +192,47 @@ function EditFailure({ message }: { message: string }) {
   </div>;
 }
 
+type QuickEdit = "repair" | "thicken";
+type EditRequest = { source: string; quick?: QuickEdit };
+
+type EditFailureState = EditRequest & { message: string; thicknessRefused: boolean };
+
+function SuggestedEdit({ generation, operation, quick, busy, failure, request }: {
+  generation: Generation | null;
+  operation: QuickEdit;
+  quick?: QuickEdit;
+  busy: boolean;
+  failure: EditFailureState | null;
+  request: (body: object, quick: QuickEdit) => Promise<void>;
+}) {
+  if (!generation?.has_stl) return null;
+  const body = { generationId: generation.id, operation };
+  return <>
+    <button type="button" className={operation === "thicken"
+      ? "min-h-11 rounded-md bg-amber-200 px-2 font-medium text-neutral-950 hover:bg-amber-100 disabled:opacity-50"
+      : "min-h-11 rounded-md border border-amber-300/60 px-3 text-amber-100 disabled:opacity-50"}
+      disabled={busy} onClick={() => void request(operation === "repair" ? { ...body, original: false } : body, operation)}>
+      {operation === "repair" ? "Preview fixing holes" : "Preview thicker walls"}
+    </button>
+    {quick === operation && <p role="status">{operation === "repair" ? "Trying a repair…" : "Thickening walls…"}</p>}
+    {failure?.quick === operation && <EditFailure message={failure.message} thicknessRefused={failure.thicknessRefused} />}
+  </>;
+}
+
 export function useMeshEditor(projectId: string, generation: Generation | null, preview: MeshPreview | null,
   onPreview: (preview: MeshPreview | null) => void, onSaved: (child: Generation) => void, accessVersion: RefObject<number>) {
-  const [active, setActive] = useState<string | null>(null);
+  const [active, setActive] = useState<EditRequest | null>(null);
   const lock = useRef(false);
-  const [failure, setFailure] = useState<{source: string; message: string; quick: boolean} | null>(null);
+  const [failure, setFailure] = useState<EditFailureState | null>(null);
   const error = failure?.source === generation?.id ? failure?.message : null;
-  async function request(body: object, quick = false) {
+  async function request(body: object, quick?: QuickEdit) {
     if (lock.current || !generation || (!("previewId" in body) && preview)) return;
     if ("previewId" in body && (!preview || preview.id !== body.previewId || contactRefusal(preview.report) ||
         previewSaveBlocked(preview.parent, generation.id, preview.created, Date.now()))) return;
     const access = accessVersion.current;
     lock.current = true;
-    setActive(quick ? generation.id : "control");
+    setActive({ source: generation.id, quick });
+    let thicknessRefused = false;
     setFailure(null);
     try {
       const response = await fetch(`/api/projects/${projectId}/mesh`, {
@@ -205,6 +240,7 @@ export function useMeshEditor(projectId: string, generation: Generation | null, 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
+      thicknessRefused = quick === "thicken" && response.status === 422;
       const data = await readApiResponse(response);
       if (access !== accessVersion.current) return;
       if ("previewId" in body) {
@@ -215,13 +251,14 @@ export function useMeshEditor(projectId: string, generation: Generation | null, 
         onSaved(child);
         onPreview(null);
       } else {
-        if (!data.preview?.id || data.preview.parent !== generation.id)
+        if (!data.preview?.id || data.preview.parent !== generation.id ||
+            (quick && (data.preview.report?.operation !== quick || data.preview.original !== false)))
           throw new Error("Couldn’t match this preview to the selected version.");
         onPreview(data.preview);
       }
     } catch (error) {
       if (access === accessVersion.current) setFailure({
-        source: generation.id, quick, message: requestFailure(error),
+        source: generation.id, quick, thicknessRefused, message: requestFailure(error),
       });
     } finally {
       lock.current = false;
@@ -229,18 +266,13 @@ export function useMeshEditor(projectId: string, generation: Generation | null, 
     }
   }
   const busy = active !== null;
-  const quick = active === generation?.id;
+  const quick = active?.source === generation?.id ? active?.quick : undefined;
+  const controls = { busy: busy || !!preview, quick, request, generation, failure: error && !preview ? failure : null };
   return {
     busy, quick, request, clearError: () => setFailure(null),
     error: failure?.quick ? null : error,
-    repair: generation?.has_stl && <>
-      <button type="button" className="min-h-11 rounded-md border border-amber-300/60 px-3 text-amber-100 disabled:opacity-50"
-        disabled={busy || !!preview} onClick={() => void request({ generationId: generation.id, operation: "repair", original: false }, true)}>
-        Preview fixing holes
-      </button>
-      {quick && <p role="status">Trying a repair…</p>}
-      {error && failure?.quick && !preview && <EditFailure message={error} />}
-    </>,
+    repair: generation?.has_stl && <SuggestedEdit {...controls} operation="repair" />,
+    thicken: generation?.has_stl && <SuggestedEdit {...controls} operation="thicken" />,
   };
 }
 

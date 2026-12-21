@@ -1061,3 +1061,63 @@ test("a saved check retains prior repair history and does not steal focus",async
   await expect(page.getByText(report.refused,{exact:true})).toBeVisible();
   await expect(page.getByText("No issues found in these checks")).toHaveCount(0);
 });
+
+test("a checked thin shell offers an explicit preview that can refuse, retry and return to its source",async({page})=>{
+  await page.setViewportSize({width:320,height:680});
+  await fixture(page,{thin:true});
+  let attempts=0;
+  const held=Promise.withResolvers<void>();
+  await page.route("**/api/files/*/check",route=>route.fulfill({json:{generation:"version-a",result:{
+    ...inspection,quality:{...inspection.quality,status:"needs_review",thin_region_screen:{
+      ...inspection.quality.thin_region_screen,below_screening_distance:192,median_mm:.15,p05_mm:.1
+    }}
+  }}}));
+  await page.route("**/api/projects/qa-guided/mesh",async route=>{
+    expect(route.request().postDataJSON()).toEqual({operation:"thicken",generationId:"version-a"});
+    attempts++;
+    if(attempts===1) return route.fulfill({status:422,json:{error:"Thickness preview failed geometry checks"}});
+    if(attempts===2) return route.fulfill({json:{preview:{id:"other",parent:"version-a",report:{...report,operation:"repair"}}}});
+    await held.promise;
+    return route.fulfill({json:{preview:{id:"thicker",parent:"version-a",created:Date.now(),original:false,report:{
+      ...report,operation:"thicken",material_change:true,quality:{singular_vertices:0},thicken:{
+        before_mm:[1,1,1],after_mm:[2,2,2],pitch_mm:.15,offset_mm:.45,genus_before:1,genus_after:0
+      }
+    }}}});
+  });
+  const warning=page.getByRole("region",{name:"Print check"});
+  const button=warning.getByRole("button",{name:"Preview thicker walls"});
+  await expect(warning.getByText("Walls may disappear in print")).toBeVisible();
+  await expect(button).toHaveCount(0);
+  await select(page,1);
+  await guided(page);
+  await page.getByRole("button",{name:"Check this STL"}).click();
+  await expect(button).toBeVisible();
+  await expect(warning.getByRole("button",{name:"Show thin spots"})).toBeVisible();
+  await expect(warning.getByText(/Openings may close/)).toBeInViewport({ratio:1});
+  await expect(button).toBeInViewport({ratio:1});
+  await expect(warning.getByRole("button",{name:"Show thin spots"})).toBeInViewport({ratio:1});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  expect(attempts).toBe(0);
+  await button.press("Enter");
+  await expect(warning.getByText(/This version is unchanged/)).toBeVisible();
+  await expect(warning.getByText(/Thickness preview failed/)).not.toBeVisible();
+  await expect(page.getByRole("link",{name:"Download STL · Version 1"})).toHaveAttribute("href",/version-a/);
+  await button.click();
+  await expect(warning.getByText(/match this preview/)).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await button.click();
+  await expect(warning.getByText("Thickening walls…")).toBeVisible();
+  await expect(button).toBeDisabled();
+  await select(page,2);
+  await expect(button).toHaveCount(0);
+  await expect(page.getByText("Thickening walls…")).toHaveCount(0);
+  held.resolve();
+  const dialog=page.getByRole("dialog",{name:"Mesh operation preview"});
+  await expect(dialog.getByRole("button",{name:"Save as new version"})).toBeDisabled();
+  await dialog.getByRole("button",{name:"Return to source version"}).click();
+  await expect(dialog.getByRole("button",{name:"Compare a cut"})).toBeVisible();
+  await expect(dialog.getByRole("button",{name:"Save as new version"})).toBeDisabled();
+  await dialog.getByRole("button",{name:"Discard preview"}).click();
+  await expect(button).toHaveCount(0);
+  expect(attempts).toBe(3);
+});
