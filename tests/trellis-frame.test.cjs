@@ -333,17 +333,15 @@ test('a collector finishing during project cleanup leaves no published files',as
   };
   const collecting=trellis.completeRemoteJob(j,remote(j));
   await started.promise;
-  const unlink=fs.promises.rm;
   let interrupted=false;
-  t.mock.method(fs.promises,'rm', async (f,options)=>{
-    if(f===storage.stlPath(old.id)) {
-      interrupted=true;
-      resume.resolve();
-      await collecting;
-      assert.equal(q.getJob(j.id).generation_id,j.id);
-      assert.deepEqual(file(j.id),toPrintFrame(triangle()));
-    }
-    return unlink(f,options);
+  t.mock.method(mesh,'abandonRemoteJob',async id=>{
+    assert.equal(id,j.remote_job_id);
+    interrupted=true;
+    resume.resolve();
+    await collecting;
+    assert.equal(q.getJob(j.id).generation_id,j.id);
+    assert.deepEqual(file(j.id),toPrintFrame(triangle()));
+    return {ok:true};
   });
   await deleteProjectCompletely(p.id);
   assert.ok(interrupted);
@@ -382,4 +380,55 @@ for(const action of ['delete','collect']) test(action+' removes only its own int
   }
   assert.equal(fs.existsSync(parent),false);
   assert.ok(fs.existsSync(other));
+});
+
+test('a new reconstruction during abandonment preserves every saved file for retry',async t=>{
+  const {j,p}=await start();
+  const old=q.addGeneration(p.id,'',true,true,null);
+  const paths=[storage.scadPath,storage.stlPath,storage.thumbnailPath,storage.previewPath,storage.originalPath]
+    .map(file=>file(old.id));
+  for(const file of paths) fs.mkdirSync(path.dirname(file),{recursive:true});
+  for(const file of paths) fs.writeFileSync(file,'original '+file);
+  let next;
+  t.mock.method(mesh,'abandonRemoteJob',async id=>{
+    if(id===j.id && !next){
+      next=await trellis.startTrellisJob(p.id,Buffer.from('second'),'img.png');
+      stop();
+    }
+    return {ok:true};
+  });
+  await assert.rejects(deleteProjectCompletely(p.id),/reconstruction started/i);
+  assert.ok(q.getProject(p.id));
+  assert.ok(q.getGeneration(old.id));
+  for(const file of paths) assert.equal(fs.readFileSync(file,'utf8'),'original '+file);
+  assert.equal(fs.readFileSync(storage.referencePath(j.id),'utf8'),'image');
+  assert.equal(fs.readFileSync(storage.referencePath(next.id),'utf8'),'second');
+  await deleteProjectCompletely(p.id);
+  assert.equal(q.getProject(p.id),undefined);
+  for(const file of [...paths,storage.referencePath(j.id),storage.referencePath(next.id)])
+    assert.equal(fs.existsSync(file),false);
+});
+
+test('retry of the same job during abandonment also leaves the saved project intact',async t=>{
+  const {j,p}=await start();
+  const old=q.addGeneration(p.id,'',true,false,null);
+  fs.writeFileSync(storage.stlPath(old.id),'prior STL');
+  db.prepare("UPDATE jobs SET status='error',mesh_submission_json=? WHERE id=?")
+    .run(JSON.stringify({filename:'img.png',options:{}}),j.id);
+  let replay;
+  t.mock.method(mesh,'abandonRemoteJob',async id=>{
+    if(!replay){
+      replay=await trellis.retryPendingSubmission(q.getJob(id));
+      stop();
+      assert.equal(replay.remote_job_id,j.remote_job_id);
+      assert.ok(replay.created_at>j.created_at);
+    }
+    return {ok:true};
+  });
+  await assert.rejects(deleteProjectCompletely(p.id),/reconstruction started/i);
+  assert.equal(q.getJob(j.id).created_at,replay.created_at);
+  assert.equal(fs.readFileSync(storage.stlPath(old.id),'utf8'),'prior STL');
+  assert.equal(fs.readFileSync(storage.referencePath(j.id),'utf8'),'image');
+  await deleteProjectCompletely(p.id);
+  assert.equal(q.getProject(p.id),undefined);
 });
