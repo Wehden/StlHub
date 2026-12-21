@@ -5,9 +5,10 @@ import { probeSection, scanTriangles, sectionAxes, sectionBuffer, type SectionBu
 const axes = ["X", "Y", "Z"];
 const field = "rounded border border-border bg-background px-2 py-1 text-sm";
 const mm = (n: number) => Number(n.toPrecision(8));
-type Source = { vertices: Float32Array; min: number[]; max: number[] };
+type Source = { label: string; vertices: Float32Array; min: number[]; max: number[] };
 
-export function SectionInspector({ geometry }: { geometry: BufferGeometry }) {
+export function SectionInspector({ geometry, previewSide }: { geometry: BufferGeometry; previewSide?: "Before" | "After" }) {
+  const title = previewSide ? previewSide + " preview cross-section" : "Saved STL cross-section";
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   const box = geometry.boundingBox;
@@ -17,15 +18,15 @@ export function SectionInspector({ geometry }: { geometry: BufferGeometry }) {
   const initial = [2, 1, 0].find(i => max[i] > min[i]);
   if (initial === undefined) return null;
   return <>
-    <button type="button" aria-haspopup="dialog" aria-expanded={open} className={field}
+    <button type="button" aria-label={previewSide ? title : undefined} aria-haspopup="dialog" aria-expanded={open} className={field}
       onClick={() => { dialog.current?.showModal(); setOpen(true); }}>Cross-section</button>
-    <dialog ref={dialog} aria-label="Saved STL cross-section" onClose={() => setOpen(false)}
+    <dialog ref={dialog} aria-label={title} onClose={() => setOpen(false)}
       className="m-auto max-h-[94dvh] w-[min(94vw,42rem)] overflow-auto rounded-xl border border-border bg-surface p-4 text-sm text-neutral-200 backdrop:bg-black/70">
       <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-medium">Saved STL cross-section</h2>
+        <h2 className="font-medium">{title}</h2>
         <button type="button" className={field} onClick={() => dialog.current?.close()}>Close</button>
       </header>
-      {open && <Inspector source={{ vertices, min, max }} initial={initial} />}
+      {open && <Inspector source={{ vertices, min, max, label: previewSide ? previewSide + " preview" : "Saved STL" }} initial={initial} />}
     </dialog>
   </>;
 }
@@ -41,7 +42,7 @@ function Inspector({ source, initial }: { source: Source; initial: number }) {
   </>;
 }
 
-function Plane({ vertices, min, max, axis }: Source & { axis: number }) {
+function Plane({ label, vertices, min, max, axis }: Source & { axis: number }) {
   const [u, v] = sectionAxes(axis);
   const [cut, setCut] = useState(String((min[axis] + max[axis]) / 2));
   const [row, setRow] = useState(String((min[v] + max[v]) / 2));
@@ -67,15 +68,15 @@ function Plane({ vertices, min, max, axis }: Source & { axis: number }) {
     <p className="text-xs">{axes[u]} → {mm(min[u])} to {mm(max[u])} mm · {axes[v]} ↑ {mm(min[v])} to {mm(max[v])} mm</p>
     {probe === null && <p role="alert">Choose a probe row within the displayed vertical range.</p>}
     {position === null ? <p role="alert">Choose a cut between {mm(min[axis])} and {mm(max[axis])} mm.</p> :
-      <Plot key={position} vertices={vertices} axis={axis} position={position} probe={probe}
+      <Plot label={label} key={position} vertices={vertices} axis={axis} position={position} probe={probe}
         width={max[u] - min[u]} height={max[v] - min[v]} left={min[u]} top={max[v]} />}
   </div>;
 }
 
 // Fixed drawing coordinates scale together in CSS. Keep the frame independent of
 // the cut so the size of an opening can be compared across neighboring planes.
-function Plot({ vertices, axis, position, probe, width, height, left, top }: {
-  vertices: Float32Array; axis: number; position: number; probe: number | null;
+function Plot({ label, vertices, axis, position, probe, width, height, left, top }: {
+  label: string; vertices: Float32Array; axis: number; position: number; probe: number | null;
   width: number; height: number; left: number; top: number;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -126,7 +127,7 @@ function Plot({ vertices, axis, position, probe, width, height, left, top }: {
   const hits = ready && probe !== null ? probeSection(ready, probe) : null;
   return <>
     <div className="relative rounded bg-[#101722]">
-      <canvas ref={canvas} width={1200} height={720} role="img" aria-label={`Saved STL cut at ${axes[axis]} ${mm(position)} mm`}
+      <canvas ref={canvas} width={1200} height={720} role="img" aria-label={`${label} cut at ${axes[axis]} ${mm(position)} mm`}
         className={ready ? "block w-full" : "invisible block w-full"} />
       {ready && probe !== null && <div aria-hidden="true" className="absolute inset-x-0 border-t border-dashed border-amber-300"
         style={{ top: ((y0 + (top - probe) * scale) / 720) * 100 + "%" }} />}

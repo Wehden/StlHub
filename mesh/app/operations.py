@@ -96,7 +96,7 @@ def _resize(original, output_path, target):
 
 def operate(input_path: Path, output_path: Path, operation: str, strength="medium",
             rotation=None, target_longest_mm=None):
-    if operation not in {"repair", "smooth", "orient", "solidify", "resize"} or strength not in PASSES:
+    if operation not in {"repair", "smooth", "orient", "solidify", "resize", "thicken"} or strength not in PASSES:
         raise ValueError("Unknown operation or strength")
     if operation == "resize":
         if input_path.suffix.lower() != ".stl" or rotation is not None:
@@ -105,6 +105,8 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
             raise ValueError("Specify a longest side between 1 and 2000 mm")
     elif target_longest_mm is not None:
         raise ValueError("A target size is only valid for resize")
+    if operation == "thicken" and (input_path.suffix.lower() != ".stl" or rotation is not None):
+        raise ValueError("Thickening requires the saved STL without rotation")
     original = load_mesh(input_path)
     if len(original.faces) > 1_000_000:
         raise ValueError("Mesh exceeds one million faces")
@@ -158,6 +160,15 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
             f"Taubin {PASSES[strength]} passes; {len(pinned)} protected vertices; {len(restored)} restored to prevent turnover"
         )
         displacement = np.linalg.norm(result.vertices - original.vertices, axis=1)
+    elif operation == "thicken":
+        from .thicken import thicken, ThicknessRefusal
+        result, offset = thicken(original, output_path)
+        displacement = np.concatenate([distances(original, result), distances(result, original)])
+        details.append("Applied a 0.45 mm offset on a 0.15 mm grid with a smoothed boundary.")
+        if offset["restored_core_cells"] or offset["removed_pinhole_cells"]:
+            details.append(f"Solid core cells retained · {offset['restored_core_cells']}. "
+                           f"Enclosed pinhole cells filled · {offset['removed_pinhole_cells']}.")
+        warnings.append("Openings can close and nearby details can fuse. Check fit and sliced layers.")
     elif operation == "solidify":
         result, solid_details = make_solid(original)
         details.extend(solid_details)
@@ -208,15 +219,19 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
                         if operation == "resize" else
                         "Result is not watertight; orientation and smoothing do not repair topology.")
     quality = assess(result)
-    if operation == "solidify":
+    if operation in {"solidify", "thicken"}:
         screen = quality["thin_region_screen"]
         if (screen is None or screen["hits"] != screen["samples"]
                 or screen["below_screening_distance"] > screen["samples"] / 4):
-            raise ValueError("Make solid left widespread thin regions or an incomplete screen; source retained")
+            if operation == "thicken":
+                raise ThicknessRefusal("Thicker walls still failed the thin-region screen")
+            raise ValueError("Result left widespread thin regions or an incomplete screen; source retained")
     warnings.extend(quality["warnings"])
     warnings.append("Watertightness alone does not establish printability. Unchecked: " + ", ".join(quality["unchecked"]) + ".")
     if operation == "solidify" and (p95 > 0.5 or maximum > 1.5):
         raise ValueError("Make solid exceeded surface-change limits; source retained")
+    if operation == "thicken" and (not np.isfinite(displacement).all() or p95 > 0.75 or maximum > 1.5):
+        raise ThicknessRefusal("Thickening would change the shape too much")
     report = dict(
         quality=quality,
         operation=operation,
@@ -242,15 +257,17 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
             and result.is_watertight
             else None
         ),
-        material_change=material or operation in {"solidify", "resize"},
+        material_change=material or operation in {"solidify", "resize", "thicken"},
         details=details,
         warnings=warnings,
-        can_save=operation in {"smooth", "orient", "solidify", "resize"}
+        can_save=operation in {"smooth", "orient", "solidify", "resize", "thicken"}
         or bool(result.is_watertight and result.is_winding_consistent and not material),
     )
     original.export(output_path.parent / "baseline.stl")
     if operation == "resize":
         report["resize"] = resize
+    elif operation == "thicken":
+        report["thicken"] = offset
     else:
         result.export(output_path)
     return report
@@ -260,10 +277,16 @@ if __name__ == "__main__":
     import sys, resource
 
     resource.setrlimit(resource.RLIMIT_DATA, (4 * 2**30, 4 * 2**30))
-    Path(sys.argv[3]).write_text(
-        json.dumps(
-            operate(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[4], sys.argv[5],
-                    json.loads(sys.argv[6]) if len(sys.argv) > 6 else None,
-                    json.loads(sys.argv[7]) if len(sys.argv) > 7 else None)
-        )
-    )
+    report = Path(sys.argv[3])
+    try:
+        result = operate(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[4], sys.argv[5],
+                         json.loads(sys.argv[6]) if len(sys.argv) > 6 else None,
+                         json.loads(sys.argv[7]) if len(sys.argv) > 7 else None)
+    except ValueError as error:
+        # Only forward deliberate refusal reasons, never parser paths or raw errors.
+        if sys.argv[4] == "thicken":
+            from .thicken import ThicknessRefusal
+            if isinstance(error, ThicknessRefusal):
+                report.with_suffix(".refusal").write_text(str(error))
+        raise
+    report.write_text(json.dumps(result))

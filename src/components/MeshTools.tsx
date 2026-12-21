@@ -38,7 +38,8 @@ export function ThinRegionWarning({ quality }: { quality?: MeshQuality }) {
     <div role="alert" className="space-y-1 rounded-lg border border-amber-400/40 bg-amber-400/5 p-3 text-sm text-amber-200">
       <p className="font-medium">Thin walls may disappear in the slicer</p>
       <p>{screen.below_screening_distance} of {screen.samples} samples fell below {screen.screening_distance_mm} mm. Check for missing walls in layer preview before printing.</p>
-      <p>For a figurine, preview Make solid. For a hollow object, preserve the cavity and increase wall thickness in the design.</p>
+      {quality?.surface_components === 1 && screen.hits === screen.samples && screen.below_screening_distance >= screen.samples * 0.75 &&
+        <p>Try Thicken shell and inspect the openings.</p>}
     </div>
   );
 }
@@ -51,6 +52,17 @@ export function MeshReport({ report }: { report: OperationReport }) {
         {report.faces_in.toLocaleString()} → {report.faces_out.toLocaleString()}{" "}
         triangles
       </p>
+      {report.thicken && (
+        <div className="space-y-1 text-sm">
+          <p className="font-medium text-amber-300">
+            Surface topology (genus) · {report.thicken.genus_before} → {report.thicken.genus_after}
+            {report.thicken.genus_before !== report.thicken.genus_after ? " · Fewer surface tunnels. Check for closed passages." : ""}
+          </p>
+          <p>Genus counts surface tunnels. Check critical openings in both cross-sections, even if the count stayed the same.</p>
+          <p>Before (X × Y × Z) · {dimensions(report.thicken.before_mm)} mm</p>
+          <p>After (X × Y × Z) · {dimensions(report.thicken.after_mm)} mm</p>
+        </div>
+      )}
       {report.resize ? (
         <div className="space-y-1 text-sm">
           <p>Before (X × Y × Z) · {dimensions(report.resize.before_mm)} mm</p>
@@ -59,7 +71,7 @@ export function MeshReport({ report }: { report: OperationReport }) {
         </div>
       ) : (
         <p>
-          {(report.operation === "repair" || report.operation === "solidify")
+          {(report.operation === "repair" || report.operation === "solidify" || report.operation === "thicken")
             ? "Sampled surface change"
             : report.operation === "orient" ? "Shape deformation (rigid movement excluded)" : "Vertex movement"}
           : 95% ≤ {report.p95_displacement_mm.toFixed(3)} mm; maximum{" "}
@@ -202,9 +214,11 @@ export function MeshTools({
         </button>
       </div>
       <div className="space-y-2">
-        <p className="text-xs text-neutral-300">Check scale and wall thickness in your slicer. Step through the layers to see whether an opening reaches the intended chamber. Even a watertight model can have a blocked entrance.</p>
+        <p className="text-xs text-neutral-300">Check slicer layers for missing walls and whether an opening reaches the intended chamber.</p>
+        <button disabled={busy} onClick={() => void request({ generationId: generation.id, operation: "thicken" })} className="rounded border border-border px-3 py-2 text-xs disabled:opacity-40">Preview Thicken shell</button>
+        <p className="text-xs text-neutral-400">Expands a thin, closed shell by about 0.45 mm per side. Holes may close.</p>
         <button disabled={busy} onClick={() => void request({ generationId: generation.id, operation: "solidify" })} className="rounded border border-border px-3 py-2 text-xs disabled:opacity-40">Preview make solid</button>
-        <p className="text-xs text-neutral-400">Make solid fills cavities in a closed mesh and can bridge gaps. Avoid it when you need a hollow interior.</p>
+        <p className="text-xs text-neutral-400">Make solid fills cavities in a closed mesh and can bridge gaps.</p>
       </div>
       <div className="flex flex-wrap gap-2">
         <select aria-label="Rotation axis" value={axis} onChange={e => setAxis(e.target.value)} className="rounded bg-surface-2 px-2 text-xs">
@@ -236,7 +250,7 @@ export function MeshTools({
           <p className="text-xs">
             {preview.report.operation === "smooth"
               ? `${preview.report.strength} smoothing`
-              : preview.report.operation === "resize" ? "Resize" : preview.report.operation === "orient" ? "Orientation" : preview.report.operation === "solidify" ? "Make solid" : "Repair"}{" "}
+              : preview.report.operation === "resize" ? "Resize" : preview.report.operation === "orient" ? "Orientation" : preview.report.operation === "thicken" ? "Thicken shell" : preview.report.operation === "solidify" ? "Make solid" : "Repair"}{" "}
             preview · source version {preview.parent.slice(0, 8)}
             {preview.original ? " · original TRELLIS surface" : ""}
           </p>
@@ -255,6 +269,7 @@ export function MeshTools({
               <p className="mb-1 text-xs">Before</p>
               <div className="h-80">
                 <ModelViewer
+                  previewSide={preview.report.operation === "thicken" ? "Before" : undefined}
                   url={`/api/projects/${projectId}/mesh?preview=${preview.id}&original=1`}
                 />
               </div>
@@ -263,6 +278,7 @@ export function MeshTools({
               <p className="mb-1 text-xs">After</p>
               <div className="h-80">
                 <ModelViewer
+                  previewSide={preview.report.operation === "thicken" ? "After" : undefined}
                   url={`/api/projects/${projectId}/mesh?preview=${preview.id}`}
                 />
               </div>
@@ -284,6 +300,7 @@ export function MeshTools({
                 }
               />
               {preview.report.operation === "resize" ? "I accept the new size, including the scaled holes, clearances and wall thickness." :
+                preview.report.operation === "thicken" ? "I accept changed dimensions, narrower openings or full closures, and fused details." :
                 preview.report.operation === "solidify" ? "I inspected the preview and accept filling cavities and the reported surface changes." : "I inspected and accept the reported surface change."}
             </label>
           )}

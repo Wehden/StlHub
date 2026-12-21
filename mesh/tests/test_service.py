@@ -209,3 +209,44 @@ def test_resize_form_child_roundtrip(service):
         data = io.BytesIO(base64.b64decode(payload[name]))
         assert trimesh.load(data, file_type="stl").extents.tolist() == pytest.approx(expected)
     assert not main.jobs.surface_work_lock.locked()
+
+
+def test_thicken_rejects_mixed_or_raw_edits_before_lock(service):
+    main, client, _ = service
+    with main.jobs.surface_work_lock:
+        for name, extra in [("raw.glb", {}), ("input.stl", {"rotation": "{}"}),
+                            ("input.stl", {"target_longest_mm": "22"})]:
+            response = client.post("/operations", files={"mesh": (name, b"mesh")},
+                                   data={"operation": "thicken", **extra})
+            assert response.status_code == 400
+
+
+def test_thicken_child_roundtrip_and_refusal(service):
+    import base64
+    import io
+    import trimesh
+
+    main, client, monkeypatch = service
+    monkeypatch.chdir(Path(__file__).resolve().parents[1])
+
+    def post(mesh):
+        return client.post("/operations", files={"mesh": ("input.stl", mesh.export(file_type="stl"))},
+                           data={"operation": "thicken"})
+
+    # The unit cube has 2V/A = 1/3 mm but all sample rays are 1 mm.
+    screened = post(trimesh.creation.box())
+    assert screened.status_code == 422
+    assert "widespread thin regions" in screened.json()["detail"]
+    refusal = post(trimesh.creation.box(extents=[3, 3, 3]))
+    assert refusal.status_code == 422
+    assert "single thin closed surface" in refusal.json()["detail"]
+    assert "Original retained" in refusal.json()["detail"]
+    response = post(trimesh.creation.box(extents=[4, 5, .12]))
+    assert response.status_code == 200
+    payload = response.json()
+    report = payload["report"]
+    assert report["operation"] == "thicken" and report["material_change"]
+    for key, step in [("source_stl", "before_mm"), ("stl", "after_mm")]:
+        mesh = trimesh.load(io.BytesIO(base64.b64decode(payload[key])), file_type="stl")
+        assert mesh.is_volume and mesh.extents.tolist() == pytest.approx(report["thicken"][step])
+    assert not main.jobs.surface_work_lock.locked()

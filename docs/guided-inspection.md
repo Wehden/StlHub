@@ -28,7 +28,7 @@ entry points.
 2. **Refine.** Let the user choose an operation, inspect its Before/After preview,
    and save or discard it using the existing controls. Offer orientation for a
    different printable pose, repair for topology issues, smoothing for surface
-   noise, uniform resize for overall scale, and make solid for filling cavities. State each operation's limits and
+   noise, uniform resize for overall scale, thicken shell for thin sculptures, and make solid for filling cavities. State each operation's limits and
    preserve all existing warnings and acknowledgement requirements. A change to one feature, strength, or mechanism should lead to discussion of redesign,
    without implying these operations can implement it.
 3. **Export.** Repeat the selected saved version identity beside **Download STL**.
@@ -131,3 +131,26 @@ For a uniform change, enter a longest side from 1 to 2000 mm. Compare the
 before and after dimensions and the new thin-region screen. Saving makes a
 child version. A larger model also has larger holes and clearances. Rotating
 or resizing cannot repair an open mesh.
+
+## Thickening an existing shell
+
+Choose **Preview Thicken shell** for one closed model with widespread thin
+walls. Compare the same cut axis and position in Before and After. Inspect
+holes, sockets, small gaps and the outside dimensions. The preview uses a
+0.15 mm grid, a nominal 0.45 mm expansion on each side and a smoothed
+boundary. Actual dimensions vary. Narrow passages may close completely,
+nearby parts may fuse, and sharp corners may round over. Genus measures
+surface tunnels. Even an unchanged count cannot confirm fit.
+
+The preview requires one positive-volume surface, an area-based thickness
+estimate below 0.4 mm and at least 192 of 256 inward rays below 0.4 mm.
+It refuses incomplete screens, ambiguous cores, extra surface components,
+a net increase in genus, excessive surface movement or a result with more
+than 64 short rays. It can fill enclosed pinholes of up to eight grid cells
+each and 64 cells total. It refuses larger sealed cavities and grids over
+64 million cells. It never falls back to a coarser grid.
+
+Review the dimensions and warnings before accepting a new version. Check
+layer paths, supports and fit in a slicer. Use **Make solid** only when
+filling cavities is intentional. Repair and automatic processing never
+apply thickening.

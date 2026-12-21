@@ -200,7 +200,7 @@ async def mesh_operation(
     import asyncio, base64, json, signal, subprocess, sys, tempfile
     from pathlib import Path
 
-    if operation not in {"repair", "smooth", "orient", "solidify", "resize"} or strength not in {
+    if operation not in {"repair", "smooth", "orient", "solidify", "resize", "thicken"} or strength not in {
         "light",
         "medium",
         "strong",
@@ -215,6 +215,8 @@ async def mesh_operation(
     suffix = Path(mesh.filename or "").suffix.lower()
     if suffix not in {".stl", ".glb"}:
         raise HTTPException(400, "Expected STL or GLB")
+    if operation == "thicken" and (suffix != ".stl" or turn is not None):
+        raise HTTPException(400, "Thickening requires a saved STL without rotation")
     target = None
     if operation == "resize":
         if suffix != ".stl" or turn is not None:
@@ -268,6 +270,10 @@ async def mesh_operation(
                     pass
                 process.wait()
             if process.returncode or not report.exists():
+                if operation == "thicken":
+                    refusal = report.with_suffix(".refusal")
+                    reason = refusal.read_text() if refusal.is_file() else "Could not verify the thicker shell"
+                    raise HTTPException(422, f"{reason}. Original retained.")
                 raise HTTPException(422, "Mesh operation failed; original retained")
             return {
                 "source_stl": base64.b64encode(

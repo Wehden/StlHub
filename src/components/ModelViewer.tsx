@@ -10,7 +10,7 @@ import type { ColorPreview } from "@/lib/preview";
 
 type Part = { geometry: BufferGeometry; color: Color; opacity: number };
 
-type ViewerProps = { url: string; colorUrl?: string; showMeasurements?: boolean };
+type ViewerProps = { url: string; colorUrl?: string; showMeasurements?: boolean; previewSide?: "Before" | "After" };
 
 function savedMeasurements(geometry: BufferGeometry) {
   const vertices = geometry.getAttribute("position")?.count;
@@ -25,7 +25,7 @@ function savedMeasurements(geometry: BufferGeometry) {
   return `X × Y × Z · ${size} mm (assumed) · ${triangles.toLocaleString()} ${triangles === 1 ? "triangle" : "triangles"}`;
 }
 
-function LoadedViewer({ url, colorUrl, showMeasurements }: ViewerProps) {
+function LoadedViewer({ url, colorUrl, showMeasurements, previewSide }: ViewerProps) {
   const [measurements, setMeasurements] = useState("Measuring…");
   const [saved, setSaved] = useState<BufferGeometry | null>(null);
   const [parts, setParts] = useState<Part[]>([]);
@@ -47,7 +47,7 @@ function LoadedViewer({ url, colorUrl, showMeasurements }: ViewerProps) {
         if (controller.signal.aborted) return;
         const geometry = parse(data);
         // Color parts can differ from the printable STL. Measure only the download.
-        if (showMeasurements) {
+        if (showMeasurements || previewSide) {
           setMeasurements(savedMeasurements(geometry));
           setSaved(geometry);
         }
@@ -82,7 +82,7 @@ function LoadedViewer({ url, colorUrl, showMeasurements }: ViewerProps) {
       controller.abort();
       for (const geometry of geometries) geometry.dispose();
     };
-  }, [url, colorUrl, showMeasurements]);
+  }, [url, colorUrl, showMeasurements, previewSide]);
 
   return (
     <div className="flex h-full w-full flex-col">
@@ -105,17 +105,17 @@ function LoadedViewer({ url, colorUrl, showMeasurements }: ViewerProps) {
         </Canvas>
         {status && <p role="status" className="pointer-events-none absolute bottom-3 left-3 right-3 text-center text-xs text-neutral-400">{status}</p>}
       </div>
-      {showMeasurements && (
+      {(showMeasurements || previewSide) && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-xs text-neutral-300">
-          <p role="status" className="break-words">Saved STL · {measurements}</p>
-          {saved && <SectionInspector key={saved.uuid} geometry={saved} />}
+          <p role="status" className="break-words">{previewSide ? null : "Saved STL · "}{measurements}</p>
+          {saved && <SectionInspector key={saved.uuid} geometry={saved} previewSide={previewSide} />}
         </div>
       )}
     </div>
   );
 }
 
-export function ModelViewer({ url, colorUrl, showMeasurements }: Omit<ViewerProps, "url"> & { url: string | null }) {
+export function ModelViewer({ url, colorUrl, showMeasurements, previewSide }: Omit<ViewerProps, "url"> & { url: string | null }) {
   if (!url) {
     return (
       <div className="flex h-full items-center justify-center text-sm text-neutral-500">
@@ -123,5 +123,5 @@ export function ModelViewer({ url, colorUrl, showMeasurements }: Omit<ViewerProp
       </div>
     );
   }
-  return <LoadedViewer key={url} url={url} colorUrl={colorUrl} showMeasurements={showMeasurements} />;
+  return <LoadedViewer key={url} url={url} colorUrl={colorUrl} showMeasurements={showMeasurements} previewSide={previewSide} />;
 }

@@ -68,7 +68,8 @@ async function admittedPOST(
     }
     if (
       !body ||
-      !["repair", "smooth", "orient", "solidify", "resize"].includes(body.operation) ||
+      !["repair", "smooth", "orient", "solidify", "resize", "thicken"].includes(body.operation) ||
+      (body.operation === "thicken" && ((body.original ?? false) !== false || body.rotation !== undefined || body.strength !== undefined)) ||
       (body.operation === "orient" && (!["x", "y", "z"].includes(body.rotation?.axis) || ![-90, 90, 180].includes(body.rotation?.degrees))) ||
       !["light", "medium", "strong"].includes(body.strength ?? "medium") ||
       typeof body.generationId !== "string"
