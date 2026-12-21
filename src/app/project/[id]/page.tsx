@@ -943,6 +943,9 @@ function ProjectWorkspace({ id }: { id: string }) {
             ) : <ModelViewer key={scope}
               checkTarget={latestGeneration?.has_stl ? {
                 id: latestGeneration.id, version, disabled: !!meshPreview || editor.busy,
+                // A fresh STL check cannot compare the edited shape with its parent.
+                openingRisk: editReport?.operation === "thicken" && !!editReport.thicken &&
+                  editReport.thicken.genus_before > editReport.thicken.genus_after,
                 onResult: result => setInspection({ scope, result }),
               } : undefined}
               layerVersion={layers && latestGeneration ? { id: latestGeneration.id, version } : undefined}

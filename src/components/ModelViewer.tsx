@@ -243,7 +243,7 @@ function LoadedViewer({ url, repair, thicken, colorUrl, showMeasurements, previe
           {saved && <SectionInspector key={saved.uuid} geometry={saved} previewSide={previewSide} />}
         </div>
       )}
-      {report && <PrintCheck report={report} repair={repair} thicken={thicken} headingRef={heading => {
+      {report && <PrintCheck report={report} openingRisk={checkTarget?.openingRisk} repair={repair} thicken={thicken} headingRef={heading => {
         if (heading && focusResult.current && "schema" in report) {
           focusResult.current = false;
           heading.focus();

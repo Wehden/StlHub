@@ -7,6 +7,7 @@ export type CheckTarget = {
   id: string;
   version: number;
   disabled: boolean;
+  openingRisk: boolean;
   onResult: (result: StlCheck) => void;
 };
 

@@ -128,8 +128,6 @@ function EditOutcome({ report }: { report: OperationReport }) {
 export function MeshReport({ report, saved = false }: { report: OperationReport; saved?: boolean }) {
   return (
     <div className="space-y-1 text-xs text-neutral-300">
-      {saved && report.thicken && report.thicken.genus_before !== report.thicken.genus_after &&
-        <p className="text-amber-200">Some openings may have closed. Check a cross-section.</p>}
       <details>
       <summary className="cursor-pointer py-2">Edit details</summary>
       <p>

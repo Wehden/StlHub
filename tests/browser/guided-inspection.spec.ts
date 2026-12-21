@@ -967,6 +967,51 @@ const inspection = {
     thin_region_screen:{samples:256,hits:256,screening_distance_mm:0.4,below_screening_distance:0,p05_mm:1,median_mm:1} },
 };
 
+test("a saved thickening keeps its opening caution through checks, scoped to the selected version", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fixture(page);
+  function thickened(id: string, after: number) {
+    return { ...generation(id), operation_report: JSON.stringify({
+      ...report, operation: "thicken", rotation: null, material_change: true, quality: inspection.quality,
+      thicken: { before_mm: [1,1,1], after_mm: [2,2,2], pitch_mm: .15, offset_mm: .45, genus_before: 1, genus_after: after },
+    }) };
+  }
+  await page.route("**/api/projects/qa-guided", route => route.fulfill({ json: {
+    project: { id: "qa-guided", owner_identity: "qa@example.invalid", name: "Guided QA", created_at: 1000, updated_at: 1000 },
+    generations: [thickened("version-a", 1), thickened("version-b", 0)], messages: [], tasks: [], jobs: [], models: [],
+  } }));
+  await page.route("**/api/files/version-b/stl?*", route => route.fulfill({ body: stl, contentType: "model/stl" }));
+  let thin = false;
+  await page.route("**/api/files/version-b/check", route => route.fulfill({ json: {
+    generation: "version-b", result: thin ? { ...inspection, quality: { ...inspection.quality, status: "needs_review",
+      thin_region_screen: { ...inspection.quality.thin_region_screen, below_screening_distance: 32, p05_mm: .2 },
+    } } : inspection,
+  } }));
+  await page.reload();
+  const panel = page.getByRole("region", { name: "Print check" });
+  const caution = page.getByText(/Some openings may have closed/);
+  const check = page.getByRole("button", { name: "Check this STL" });
+  await expect(check).toBeEnabled();
+  await expect(panel.getByRole("heading", { name: "Some openings may have closed" })).toBeInViewport({ ratio: 1 });
+  await expect(caution).toHaveCount(1);
+  await expect(panel.getByText(/Check a cross-section/)).toBeVisible();
+  await check.press("Enter");
+  await expect(caution).toBeFocused();
+  await expect(panel.getByText("No issues found in these checks")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Download STL · Version 2" })).toHaveAttribute("href", /version-b/);
+  await select(page, 1);
+  await expect(caution).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Download STL · Version 1" })).toHaveAttribute("href", /version-a/);
+  thin = true;
+  await select(page, 2);
+  await guided(page);
+  await check.press("Enter");
+  await expect(panel.getByRole("heading", { name: "Walls may disappear in print" })).toBeFocused();
+  await expect(panel.getByRole("button", { name: "Show thin spots" })).toBeVisible();
+  await expect(caution).toHaveCount(1);
+  await expect(panel.getByText(/Some openings may have closed/)).toBeVisible();
+});
+
 test("inspect an ASCII import on a phone without touching the checklist or changing versions", async ({page})=>{
   await page.setViewportSize({width:320,height:700});
   await fixture(page);
