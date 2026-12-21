@@ -266,3 +266,22 @@ def test_thicken_child_roundtrip_and_refusal(service):
         mesh = trimesh.load(io.BytesIO(base64.b64decode(payload[key])), file_type="stl")
         assert mesh.is_volume and mesh.extents.tolist() == pytest.approx(report["thicken"][step])
     assert not main.jobs.surface_work_lock.locked()
+
+
+def test_fill_shows_specific_refusals_and_hides_child_errors(service):
+    import trimesh
+    _, client, monkeypatch = service
+    monkeypatch.chdir(Path(__file__).resolve().parents[1])
+
+    def post(stl):
+        response = client.post("/operations", files={"mesh": ("input.stl", stl)},
+                               data={"operation": "solidify"})
+        assert response.status_code == 422
+        return response.json()["detail"]
+
+    cube = trimesh.creation.box()
+    cube.update_faces(list(range(11)))
+    assert post(cube.export(file_type="stl")) == "Preview Fix holes first. Filling needs a closed, consistently oriented surface. Original retained."
+    large = trimesh.creation.box(extents=[200] * 3)
+    assert "too large to rebuild" in post(large.export(file_type="stl"))
+    assert post(b"bad fixture data") == "Mesh operation failed; original retained"

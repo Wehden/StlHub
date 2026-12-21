@@ -6,7 +6,7 @@ import numpy as np
 import trimesh
 from .condition import load_mesh, _mend, count_components
 from .quality import assess
-from .solidify import make_solid
+from .solidify import make_solid, RebuildRefusal
 from .cavities import CavityRefusal, fill_sealed
 
 PASSES = {"light": 10, "medium": 30, "strong": 80}
@@ -277,11 +277,11 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
                 or screen["below_screening_distance"] > screen["samples"] / 4):
             if operation == "thicken":
                 raise ThicknessRefusal("Thicker walls still failed the thin-region screen")
-            raise ValueError("Result left widespread thin regions or an incomplete screen; source retained")
+            raise RebuildRefusal("Couldn’t rule out widespread thin regions after filling")
     warnings.extend(quality["warnings"])
     warnings.append("Watertightness alone does not establish printability. Unchecked: " + ", ".join(quality["unchecked"]) + ".")
     if operation == "solidify" and (p95 > 0.5 or maximum > 1.5):
-        raise ValueError("Make solid exceeded surface-change limits; source retained")
+        raise RebuildRefusal("Rebuilding would change the shape too much. Check a cross-section before trying another edit")
     if operation == "thicken" and (not np.isfinite(displacement).all() or p95 > 0.75 or maximum > 1.5):
         raise ThicknessRefusal("Thickening would change the shape too much")
     report = dict(
@@ -338,7 +338,7 @@ if __name__ == "__main__":
                              json.loads(sys.argv[7]) if len(sys.argv) > 7 else None)
     except ValueError as error:
         # Only forward deliberate refusal reasons, never parser paths or raw errors.
-        if isinstance(error, (SurfaceRefusal, CavityRefusal)):
+        if isinstance(error, (SurfaceRefusal, CavityRefusal, RebuildRefusal)):
             report.with_suffix(".refusal").write_text(str(error))
         elif sys.argv[4] == "thicken":
             from .thicken import ThicknessRefusal
