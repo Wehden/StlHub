@@ -87,7 +87,7 @@ function LoadedViewer({ url, colorUrl, showMeasurements }: ViewerProps) {
   return (
     <div className="flex h-full w-full flex-col">
       <div className="relative min-h-0 flex-1">
-        <Canvas shadows camera={{ position: [120, 100, 120], up: [0, 0, 1], fov: 40 }}>
+        <Canvas frameloop="demand" shadows camera={{ position: [120, 100, 120], up: [0, 0, 1], fov: 40 }}>
           <color attach="background" args={["#111318"]} />
           <ambientLight intensity={0.7} />
           <directionalLight position={[80, 120, 60]} intensity={1.1} castShadow />
