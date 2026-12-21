@@ -75,43 +75,60 @@ export async function startTrellisJob(
   filename: string,
   options: StartTrellisOptions = {}
 ): Promise<JobRow | null> {
-  // A second writer must see either no job or its registered remote ID.
-  // No network requests while holding the local publication lock.
-  const job = db.transaction(() => {
-    if (!getProject(projectId)) return null;
-    const job = createJob(projectId, "trellis", {
-      requestedFrame: process.env.STL_TRELLIS_LEGACY_AXES === "1" ? null : printFrame,
-      prompt: options.prompt ?? null,
-      referenceSource: options.referenceSource ?? "upload",
-      referenceModel: options.referenceModel ?? null,
-    });
-    if (options.referenceBrief) updateJob(job.id, { reference_brief: options.referenceBrief });
+  const prepared = db.transaction(() =>
+    prepareTrellisJob(projectId, image, filename, options)).immediate();
+  if (!prepared || prepared.job.status === "error") return prepared?.job ?? null;
+  return submitPreparedJob(prepared);
+}
 
-    // Keep the reference alongside the job: for a generated image it is the only
-    // record of what was actually reconstructed, and it is what makes a bad
-    // reconstruction diagnosable after the fact.
-    try {
-      fs.writeFileSync(referencePath(job.id), image);
-    } catch (err) {
-      failJob(job.id, "Could not save the reference image. Reconstruction was not submitted.");
-      console.warn(`[trellis] could not store reference for job ${job.id}: ${String(err)}`);
-      return getJob(job.id)!;
-    }
+/** Register a fresh job within the caller's local publication transaction. */
+export function prepareTrellisJob(
+  projectId: string, image: Uint8Array, filename: string, options: StartTrellisOptions,
+) {
+  if (!db.inTransaction) throw new Error("Registration requires a transaction.");
+  if (!getProject(projectId)) return null;
+  const job = createJob(projectId, "trellis", {
+    requestedFrame: process.env.STL_TRELLIS_LEGACY_AXES === "1" ? null : printFrame,
+    prompt: options.prompt ?? null,
+    referenceSource: options.referenceSource ?? "upload",
+    referenceModel: options.referenceModel ?? null,
+  });
+  if (options.referenceBrief) updateJob(job.id, { reference_brief: options.referenceBrief });
 
+  // Keep the reference alongside the job: for a generated image it is the only
+  // record of what was actually reconstructed, and it is what makes a bad
+  // reconstruction diagnosable after the fact.
+  try {
+    fs.writeFileSync(referencePath(job.id), image);
+  } catch (err) {
+    failJob(job.id, "Could not save the reference image. Reconstruction was not submitted.");
+    console.warn(`[trellis] could not store reference for job ${job.id}: ${String(err)}`);
+    return { job: getJob(job.id)!, image, filename, options };
+  }
+
+  try {
     const registered = db.prepare(`UPDATE jobs SET remote_job_id = id, mesh_submission_json = ?
       WHERE id = ? AND project_id = ? AND created_at = ? AND remote_job_id IS NULL`)
       .run(JSON.stringify({ filename, options: options.trellis ?? {} }), job.id, projectId, job.created_at);
-    if (registered.changes !== 1) {
-      fs.rmSync(referencePath(job.id), { force: true });
-      throw new Error("Could not register reconstruction.");
-    }
-    return getJob(job.id)!;
-  }).immediate();
-  if (!job || job.status === "error") return job;
+    if (registered.changes !== 1) throw new Error("Could not register reconstruction.");
+    return { job: getJob(job.id)!, image, filename, options };
+  } catch (error) {
+    fs.rmSync(referencePath(job.id), { force: true });
+    throw error;
+  }
+}
+
+/** Only the creator dispatches, after the registration transaction commits. */
+export async function submitPreparedJob(
+  { job, image, filename, options }: NonNullable<ReturnType<typeof prepareTrellisJob>>,
+): Promise<JobRow | null> {
+  if (db.inTransaction) throw new Error("Commit registration before dispatch.");
   // A watcher can confirm or even finish this ID before the POST returns.
   // Only the still-pending admission may consume this response.
   const pending = `WHERE id = ? AND remote_job_id = id AND created_at = ?
     AND status = 'queued' AND generation_id IS NULL AND mesh_submission_json IS NOT NULL`;
+  if (!db.prepare(`SELECT 1 FROM jobs ${pending}`).get(job.id, job.created_at))
+    return getJob(job.id) ?? null;
   try {
     await submitTrellisJob(image, filename, options.trellis ?? {}, job.id);
     db.prepare(`UPDATE jobs SET mesh_submission_json = NULL, updated_at = ?,

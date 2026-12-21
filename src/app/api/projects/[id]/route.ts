@@ -2,6 +2,7 @@ import { layerPilotEnabled } from "@/lib/layerPilot";
 import { listReferenceSets } from "@/lib/referenceChoices";
 import { recoverMissingPreview } from "@/lib/previewRecovery";
 import { withAuthenticatedAdmission } from "@/lib/releaseControl";
+import { db } from "@/lib/db";
 import { listBuildTasks } from "@/lib/buildTasks";
 import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
 import { deleteProjectCompletely } from "@/lib/projectDeletion";
@@ -24,17 +25,12 @@ function getGenerations(id: string) {
   return generationRows(id).map(withOriginalAccess);
 }
 
-export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
-  const identity = requestIdentity(request);
-  if (!identity) return authenticationRequired();
-  const { id } = await params;
+// One read snapshot. A worker can publish a job and finish a selection
+// between SELECTs, leaving a reloaded page with no active work to watch.
+const projectSnapshot = db.transaction((id: string, identity: string) => {
   const project = getOwnedProject(id, identity);
-  if (!project) {
-    return privateJson({ error: "Project not found" }, { status: 404 });
-  }
-  // The project UI polls while previews are missing, including outside Kubernetes.
-  recoverMissingPreview(id);
-  return privateJson({
+  if (!project) return null;
+  return {
     project,
     messages: getMessages(id),
     generations: getGenerations(id),
@@ -42,6 +38,20 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     jobs: listJobs(id),
     tasks: listBuildTasks(id),
     referenceSets: listReferenceSets(id),
+  };
+});
+
+export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const identity = requestIdentity(request);
+  if (!identity) return authenticationRequired();
+  const { id } = await params;
+  const snapshot = projectSnapshot.deferred(id, identity);
+  if (!snapshot) {
+    return privateJson({ error: "Project not found" }, { status: 404 });
+  }
+  recoverMissingPreview(id);
+  return privateJson({
+    ...snapshot,
     models: await modelAvailability(),
     methods: buildMethods(),
     imageModels: IMAGE_MODELS,
