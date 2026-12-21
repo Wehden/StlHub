@@ -59,9 +59,16 @@ async function admittedPOST(
           body.acceptMaterialChange === true,
         ),
       });
+    if (body?.operation === "resize") {
+      if ((body.original !== undefined && body.original !== false) || body.rotation !== undefined ||
+          !Number.isFinite(body.targetLongestMm) || body.targetLongestMm < 1 || body.targetLongestMm > 2000)
+        return privateJson({ error: "Resize a saved STL without rotation. Set the longest side to 1–2000 mm." }, { status: 400 });
+    } else if (body?.targetLongestMm !== undefined) {
+      return privateJson({ error: "Only resize accepts a target length." }, { status: 400 });
+    }
     if (
       !body ||
-      !["repair", "smooth", "orient", "solidify"].includes(body.operation) ||
+      !["repair", "smooth", "orient", "solidify", "resize"].includes(body.operation) ||
       (body.operation === "orient" && (!["x", "y", "z"].includes(body.rotation?.axis) || ![-90, 90, 180].includes(body.rotation?.degrees))) ||
       !["light", "medium", "strong"].includes(body.strength ?? "medium") ||
       typeof body.generationId !== "string"
@@ -79,6 +86,7 @@ async function admittedPOST(
         body.strength ?? "medium",
         body.original === true,
         body.rotation,
+        body.targetLongestMm,
       ),
     });
   } catch (error) {

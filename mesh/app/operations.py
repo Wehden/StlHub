@@ -53,18 +53,71 @@ def distances(source, target):
     return np.asarray(chunks)
 
 
-def operate(input_path: Path, output_path: Path, operation: str, strength="medium", rotation=None):
-    if operation not in {"repair", "smooth", "orient", "solidify"} or strength not in PASSES:
+def _resize(original, output_path, target):
+    # Scale around the STL origin, preserving relative spacing and orientation.
+    before = original.extents
+    if not np.isfinite(before).all() or max(before) <= 0:
+        raise ValueError("Cannot resize a mesh without finite positive extent")
+    factor = float(target / max(before))
+    scaled = original.vertices * factor
+    if not np.isfinite(scaled).all() or np.abs(scaled).max() > np.finfo(np.float32).max:
+        raise ValueError("Resized coordinates exceed STL precision")
+    candidate = original.copy()
+    candidate.vertices = scaled
+    candidate.export(output_path)
+
+    # Binary STL stores float32 coordinates. Check the exact bytes to be saved,
+    # including vertex welding on reimport, rather than trusting float64 bounds.
+    result = load_mesh(output_path)
+    if (not np.array_equal(result.faces, original.faces)
+            or result.vertices.shape != original.vertices.shape
+            or not np.isfinite(result.vertices).all()
+            or not np.allclose(result.extents, before * factor, rtol=1e-5, atol=0)):
+        raise ValueError("STL precision changed the resized topology or dimensions")
+    residual = np.linalg.norm(result.vertices - scaled, axis=1)
+    if residual.max() > target * 1e-5:
+        raise ValueError("Resized vertices exceed STL precision")
+    # Reject collapsed or flipped facets even if overall dimensions survived.
+    for start in range(0, len(original.faces), 16384):
+        faces = original.faces[start:start + 16384]
+        edges = []
+        for vertices in (scaled, result.vertices):
+            a, b, c = vertices[faces].transpose(1, 0, 2)
+            edges.append(np.cross(b - a, c - a))
+        if np.any(np.einsum("ij,ij->i", *edges) <= 0):
+            raise ValueError("Resize would retain or create a degenerate or flipped triangle")
+    return result, residual, {
+        "before_mm": before.tolist(),
+        "after_mm": result.extents.tolist(),
+        "factor": factor,
+        "target_longest_mm": target,
+    }
+
+
+def operate(input_path: Path, output_path: Path, operation: str, strength="medium",
+            rotation=None, target_longest_mm=None):
+    if operation not in {"repair", "smooth", "orient", "solidify", "resize"} or strength not in PASSES:
         raise ValueError("Unknown operation or strength")
+    if operation == "resize":
+        if input_path.suffix.lower() != ".stl" or rotation is not None:
+            raise ValueError("Resize requires the saved STL without rotation")
+        if type(target_longest_mm) not in (int, float) or not 1 <= target_longest_mm <= 2000:
+            raise ValueError("Specify a longest side between 1 and 2000 mm")
+    elif target_longest_mm is not None:
+        raise ValueError("A target size is only valid for resize")
     original = load_mesh(input_path)
     if len(original.faces) > 1_000_000:
         raise ValueError("Mesh exceeds one million faces")
     if input_path.suffix == ".glb":
         original.apply_scale(60.0 / max(original.extents))
     original.remove_unreferenced_vertices()
-    result = original.copy()
     details = []
     warnings = []
+    if operation == "resize":
+        result, displacement, resize = _resize(original, output_path, target_longest_mm)
+        warnings.append("Uniform resizing changes walls, openings and clearances together. Check scale, fit and sliced layers before printing.")
+    else:
+        result = original.copy()
     if operation == "orient":
         if not isinstance(rotation, dict) or rotation.get("axis") not in ("x", "y", "z") or rotation.get("degrees") not in (-90, 90, 180):
             raise ValueError("Specify an axis and a quarter or half turn")
@@ -110,7 +163,7 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
         details.extend(solid_details)
         displacement = np.concatenate([distances(original, result), distances(result, original)])
         warnings.append("Cavities are intentionally filled. Small gaps may be bridged and fine surface detail changed. Inspect the preview and sliced toolpaths before printing.")
-    else:
+    elif operation == "repair":
         if not (result.is_watertight and result.is_winding_consistent):
             result.update_faces(result.unique_faces())
             result.update_faces(result.nondegenerate_faces())
@@ -144,14 +197,16 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
     if not np.isfinite(result.vertices).all():
         raise ValueError("Non-finite coordinates")
     p95, maximum = float(np.percentile(displacement, 95)), float(displacement.max())
-    material = p95 > 0.15 or maximum > 0.5
+    material = operation != "resize" and (p95 > 0.15 or maximum > 0.5)
     if material:
         warnings.append(
             "Surface change exceeds the fidelity threshold (0.15 mm at 95% or 0.5 mm maximum). "
             + ("Repair rejected; original retained." if operation == "repair" else "Inspect before saving.")
         )
     if not result.is_watertight:
-        warnings.append("Result is not watertight; orientation and smoothing do not repair topology.")
+        warnings.append("Result is not watertight. Resizing does not repair topology."
+                        if operation == "resize" else
+                        "Result is not watertight; orientation and smoothing do not repair topology.")
     quality = assess(result)
     if operation == "solidify":
         screen = quality["thin_region_screen"]
@@ -176,6 +231,7 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
         displacement_measure=(
             "corresponding vertices"
             if operation == "smooth"
+            else "STL rounding after uniform scaling" if operation == "resize"
             else "rigid transform; no deformation" if operation == "orient"
             else "bidirectional sampled vertex-to-surface (up to 4096 each way)"
         ),
@@ -186,14 +242,17 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
             and result.is_watertight
             else None
         ),
-        material_change=material or operation == "solidify",
+        material_change=material or operation in {"solidify", "resize"},
         details=details,
         warnings=warnings,
-        can_save=operation in {"smooth", "orient", "solidify"}
+        can_save=operation in {"smooth", "orient", "solidify", "resize"}
         or bool(result.is_watertight and result.is_winding_consistent and not material),
     )
     original.export(output_path.parent / "baseline.stl")
-    result.export(output_path)
+    if operation == "resize":
+        report["resize"] = resize
+    else:
+        result.export(output_path)
     return report
 
 
@@ -203,6 +262,8 @@ if __name__ == "__main__":
     resource.setrlimit(resource.RLIMIT_DATA, (4 * 2**30, 4 * 2**30))
     Path(sys.argv[3]).write_text(
         json.dumps(
-            operate(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[4], sys.argv[5], json.loads(sys.argv[6]) if len(sys.argv) > 6 else None)
+            operate(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[4], sys.argv[5],
+                    json.loads(sys.argv[6]) if len(sys.argv) > 6 else None,
+                    json.loads(sys.argv[7]) if len(sys.argv) > 7 else None)
         )
     )

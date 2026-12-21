@@ -195,11 +195,12 @@ async def mesh_operation(
     operation: str = Form(...),
     strength: str = Form("medium"),
     rotation: str = Form("null"),
+    target_longest_mm: str | None = Form(None),
 ) -> dict:
     import asyncio, base64, json, signal, subprocess, sys, tempfile
     from pathlib import Path
 
-    if operation not in {"repair", "smooth", "orient", "solidify"} or strength not in {
+    if operation not in {"repair", "smooth", "orient", "solidify", "resize"} or strength not in {
         "light",
         "medium",
         "strong",
@@ -214,6 +215,18 @@ async def mesh_operation(
     suffix = Path(mesh.filename or "").suffix.lower()
     if suffix not in {".stl", ".glb"}:
         raise HTTPException(400, "Expected STL or GLB")
+    target = None
+    if operation == "resize":
+        if suffix != ".stl" or turn is not None:
+            raise HTTPException(400, "Resize requires the saved STL without rotation")
+        try:
+            target = json.loads(target_longest_mm or "null")
+            if type(target) not in (int, float) or not 1 <= target <= 2000:
+                raise ValueError()
+        except (ValueError, RecursionError):
+            raise HTTPException(400, "Specify a longest side between 1 and 2000 mm")
+    elif target_longest_mm is not None:
+        raise HTTPException(400, "A target size is only valid for resize")
     data = await mesh.read(64 * 1024 * 1024 + 1)
     if not data or len(data) > 64 * 1024 * 1024:
         raise HTTPException(413, "Mesh must be between 1 byte and 64 MiB")
@@ -238,6 +251,7 @@ async def mesh_operation(
                     operation,
                     strength,
                     rotation,
+                    json.dumps(target),
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

@@ -36,7 +36,7 @@ export type RemoteJobStatus = {
 
 /** What the conditioning ladder did, surfaced to the user rather than hidden. */
 export type MeshReport = {
-  quality?: { status: string; warnings: string[]; unchecked: string[]; surface_components: number; boundary_edges: number; nonmanifold_edges: number };
+  quality?: import("./types").MeshQuality;
   watertight: boolean;
   bodies_in: number;
   bodies_out: number;
@@ -157,11 +157,13 @@ export async function fetchOriginalMesh(remoteJobId: string): Promise<Buffer | n
   return Buffer.from(await res.arrayBuffer());
 }
 
-export async function operateMesh(bytes: Buffer, filename: string, operation: string, strength: string, rotation?: import("./meshOperations").Rotation): Promise<{ stl: string; source_stl: string; report: import("./meshOperations").OperationReport }> {
+export async function operateMesh(bytes: Buffer, filename: string, operation: string, strength: string, rotation?: import("./meshOperations").Rotation, targetLongestMm?: number): Promise<{ stl: string; source_stl: string; report: import("./meshOperations").OperationReport }> {
   const form = new FormData();
   form.set("mesh", new Blob([new Uint8Array(bytes)]), filename);
   form.set("operation", operation); form.set("strength", strength);
   if (rotation) form.set("rotation", JSON.stringify(rotation));
+  if (operation === "resize" && targetLongestMm !== undefined)
+    form.set("target_longest_mm", String(targetLongestMm));
   const response = await fetch(`${BASE_URL}/operations`, { method: "POST", body: form, signal: AbortSignal.timeout(200_000) });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));

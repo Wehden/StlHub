@@ -9,7 +9,23 @@ import type { ColorPreview } from "@/lib/preview";
 
 type Part = { geometry: BufferGeometry; color: Color; opacity: number };
 
-function LoadedViewer({ url, colorUrl }: { url: string; colorUrl?: string }) {
+type ViewerProps = { url: string; colorUrl?: string; showMeasurements?: boolean };
+
+function savedMeasurements(geometry: BufferGeometry) {
+  const vertices = geometry.getAttribute("position")?.count;
+  if (!vertices || vertices % 3 !== 0) throw new Error("Incomplete STL triangles");
+  geometry.computeBoundingBox();
+  const box = geometry.boundingBox;
+  if (!box) throw new Error("Missing STL bounds");
+  const dimensions = [box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z];
+  if (!dimensions.every(Number.isFinite)) throw new Error("Invalid STL bounds");
+  const size = dimensions.map(value => Number(value.toPrecision(6))).join(" × ");
+  const triangles = vertices / 3;
+  return `X × Y × Z · ${size} mm (assumed) · ${triangles.toLocaleString()} ${triangles === 1 ? "triangle" : "triangles"}`;
+}
+
+function LoadedViewer({ url, colorUrl, showMeasurements }: ViewerProps) {
+  const [measurements, setMeasurements] = useState("Measuring…");
   const [parts, setParts] = useState<Part[]>([]);
   const [status, setStatus] = useState("Loading model…");
   useEffect(() => {
@@ -27,10 +43,16 @@ function LoadedViewer({ url, colorUrl }: { url: string; colorUrl?: string }) {
         if (!response.ok) throw new Error('STL unavailable');
         const data = await response.arrayBuffer();
         if (controller.signal.aborted) return;
-        setParts([{ geometry: parse(data), color: new Color('#4271ae'), opacity: 1 }]);
+        const geometry = parse(data);
+        // Color parts can differ from the printable STL. Measure only the download.
+        if (showMeasurements) setMeasurements(savedMeasurements(geometry));
+        setParts([{ geometry, color: new Color('#4271ae'), opacity: 1 }]);
         setStatus(colorUrl ? 'Loading colors…' : '');
       } catch {
-        if (!controller.signal.aborted) setStatus('Unable to load this model.');
+        if (!controller.signal.aborted) {
+          setMeasurements("Size unavailable");
+          setStatus("Unable to load this model.");
+        }
         return;
       }
       if (!colorUrl) return;
@@ -54,32 +76,39 @@ function LoadedViewer({ url, colorUrl }: { url: string; colorUrl?: string }) {
       controller.abort();
       for (const geometry of geometries) geometry.dispose();
     };
-  }, [url, colorUrl]);
+  }, [url, colorUrl, showMeasurements]);
 
   return (
-    <div className="relative h-full w-full">
-      <Canvas shadows camera={{ position: [120, 100, 120], up: [0, 0, 1], fov: 40 }}>
-        <color attach="background" args={["#111318"]} />
-        <ambientLight intensity={0.7} />
-        <directionalLight position={[80, 120, 60]} intensity={1.1} castShadow />
-        <directionalLight position={[-80, -40, -60]} intensity={0.3} />
-        {parts.length > 0 && (
-          <Bounds key={parts.map(p => p.geometry.uuid).join(',')} fit clip observe margin={1.8}>
-            {parts.map(part => (
-              <mesh key={part.geometry.uuid} geometry={part.geometry} castShadow receiveShadow>
-                <meshStandardMaterial color={part.color} opacity={part.opacity} transparent={part.opacity < 1} roughness={0.65} metalness={0} />
-              </mesh>
-            ))}
-          </Bounds>
-        )}
-        <OrbitControls makeDefault enableDamping dampingFactor={0.1} />
-      </Canvas>
-      {status && <p role="status" className="pointer-events-none absolute bottom-3 left-3 right-3 text-center text-xs text-neutral-400">{status}</p>}
+    <div className="flex h-full w-full flex-col">
+      <div className="relative min-h-0 flex-1">
+        <Canvas shadows camera={{ position: [120, 100, 120], up: [0, 0, 1], fov: 40 }}>
+          <color attach="background" args={["#111318"]} />
+          <ambientLight intensity={0.7} />
+          <directionalLight position={[80, 120, 60]} intensity={1.1} castShadow />
+          <directionalLight position={[-80, -40, -60]} intensity={0.3} />
+          {parts.length > 0 && (
+            <Bounds key={parts.map(p => p.geometry.uuid).join(',')} fit clip observe margin={1.8}>
+              {parts.map(part => (
+                <mesh key={part.geometry.uuid} geometry={part.geometry} castShadow receiveShadow>
+                  <meshStandardMaterial color={part.color} opacity={part.opacity} transparent={part.opacity < 1} roughness={0.65} metalness={0} />
+                </mesh>
+              ))}
+            </Bounds>
+          )}
+          <OrbitControls makeDefault enableDamping dampingFactor={0.1} />
+        </Canvas>
+        {status && <p role="status" className="pointer-events-none absolute bottom-3 left-3 right-3 text-center text-xs text-neutral-400">{status}</p>}
+      </div>
+      {showMeasurements && (
+        <p role="status" className="shrink-0 break-words border-t border-border px-4 py-2 text-xs text-neutral-300">
+          Saved STL · {measurements}
+        </p>
+      )}
     </div>
   );
 }
 
-export function ModelViewer({ url, colorUrl }: { url: string | null; colorUrl?: string }) {
+export function ModelViewer({ url, colorUrl, showMeasurements }: Omit<ViewerProps, "url"> & { url: string | null }) {
   if (!url) {
     return (
       <div className="flex h-full items-center justify-center text-sm text-neutral-500">
@@ -87,5 +116,5 @@ export function ModelViewer({ url, colorUrl }: { url: string | null; colorUrl?: 
       </div>
     );
   }
-  return <LoadedViewer key={url} url={url} colorUrl={colorUrl} />;
+  return <LoadedViewer key={url} url={url} colorUrl={colorUrl} showMeasurements={showMeasurements} />;
 }
