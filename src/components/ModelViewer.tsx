@@ -1,8 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { SavedStlCheck, type CheckTarget } from "./SavedStlCheck";
+import type { StlCheck } from "@/lib/stlCheck";
 import { LayerPreview } from "./LayerPreview";
 import { PrintCheck, printCheck } from "./PrintCheck";
+import { viewerStl } from "@/lib/stlAscii";
 import { wallSpots } from "@/lib/wallSpots";
 import type { MeshReport } from "@/lib/types";
 import type { OperationReport } from "@/lib/meshOperations";
@@ -20,7 +23,8 @@ export type PreviewDraw = (status: PreviewStatus, geometry?: BufferGeometry) => 
 type ViewerProps = {
   onPreviewStatus?: PreviewDraw;
   layerVersion?: { id: string; version: number };
-  report?: MeshReport | OperationReport;
+  report?: MeshReport | OperationReport | StlCheck;
+  checkTarget?: CheckTarget;
   repair?: ReactNode;
   url: string;
   colorUrl?: string;
@@ -59,8 +63,10 @@ function checkPreview(geometry: BufferGeometry) {
   throw new Error("Empty preview");
 }
 
-function LoadedViewer({ url, repair, colorUrl, showMeasurements, previewSide, report, layerVersion, onPreviewStatus }: ViewerProps) {
+function LoadedViewer({ url, repair, colorUrl, showMeasurements, previewSide, report, layerVersion, checkTarget, onPreviewStatus }: ViewerProps) {
   const rendered = useRef(false);
+  const focusResult = useRef(false);
+  const keepSource = !!layerVersion || !!checkTarget;
   const activeCanvas = useRef<HTMLCanvasElement | null>(null);
   const observeCanvas = useCallback((canvas: HTMLCanvasElement | null) => {
     if (!onPreviewStatus || !canvas) return;
@@ -98,7 +104,7 @@ function LoadedViewer({ url, repair, colorUrl, showMeasurements, previewSide, re
     const geometries: BufferGeometry[] = [];
     const loader = new STLLoader();
     function parse(data: ArrayBuffer) {
-      const geometry = loader.parse(data);
+      const geometry = loader.parse(viewerStl(data));
       geometries.push(geometry);
       return geometry;
     }
@@ -108,19 +114,13 @@ function LoadedViewer({ url, repair, colorUrl, showMeasurements, previewSide, re
         if (!response.ok) throw new Error('STL unavailable');
         const data = await response.arrayBuffer();
         if (controller.signal.aborted) return;
-        if (onPreviewStatus) {
-          // Avoid handing an invalid binary face count to the loader.
-          const ascii = new TextDecoder().decode(data.slice(0, 9)).trimStart().startsWith("solid");
-          if (!ascii && (data.byteLength < 134 || 84 + 50 * new DataView(data).getUint32(80, true) !== data.byteLength))
-            throw new Error("Invalid preview");
-        }
         const geometry = parse(data);
         if (onPreviewStatus) checkPreview(geometry);
         // Color parts can differ from the printable STL. Measure only the download.
         if (showMeasurements || previewSide) {
           setMeasurements(savedMeasurements(geometry));
           setSaved(geometry);
-          if (layerVersion?.id) setSource(data);
+          if (keepSource) setSource(data);
         }
         setParts([{ geometry, color: new Color('#80afe0'), opacity: 1 }]);
         setStatus(colorUrl ? 'Loading colors…' : '');
@@ -154,12 +154,12 @@ function LoadedViewer({ url, repair, colorUrl, showMeasurements, previewSide, re
       controller.abort();
       for (const geometry of geometries) geometry.dispose();
     };
-  }, [url, colorUrl, showMeasurements, previewSide, layerVersion?.id, onPreviewStatus]);
+  }, [url, colorUrl, showMeasurements, previewSide, keepSource, onPreviewStatus]);
 
   const visible = active && saved ? [{ geometry: saved, color: new Color("#80afe0"), opacity: 1 }] : parts;
   return (
     <div className="flex h-full w-full flex-col">
-      <div className={showMeasurements ? "relative h-[clamp(230px,46dvh,560px)] lg:h-[clamp(300px,calc(100dvh-390px),700px)]" : "relative min-h-0 flex-1"}>
+      <div className={showMeasurements ? "relative h-[clamp(200px,42dvh,560px)] lg:h-[clamp(300px,calc(100dvh-390px),700px)]" : "relative min-h-0 flex-1"}>
         <Canvas ref={observeCanvas} key={reset} frameloop="demand" shadows camera={{ position: [120, 100, 120], up: [0, 0, 1], fov: 40 }}>
           <color attach="background" args={["#111318"]} />
           <ambientLight intensity={1.15} />
@@ -218,12 +218,20 @@ function LoadedViewer({ url, repair, colorUrl, showMeasurements, previewSide, re
       {(showMeasurements || previewSide) && (
         <div className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-xs text-neutral-300 ${previewSide ? "min-h-24" : ""}`}>
           <p role="status" className="break-words">{previewSide ? null : "Saved STL · "}{measurements}</p>
+          {saved && source && checkTarget && !(report && "schema" in report) &&
+            <SavedStlCheck key={saved.uuid + checkTarget.disabled} target={checkTarget} source={source}
+              onFocusResult={() => { focusResult.current = true; }} faces={saved.getAttribute("position").count / 3} />}
           {saved && source && layerVersion && <LayerPreview geometry={saved} generation={layerVersion.id} version={layerVersion.version} source={source} />}
           {saved && <SectionInspector key={saved.uuid} geometry={saved} previewSide={previewSide} />}
         </div>
       )}
-      {report && <PrintCheck report={report} repair={repair} inspect={canInspect && (
-        <button className="rounded-md border border-amber-300/60 px-3 py-1 text-sm text-amber-100 hover:bg-amber-400/10" aria-pressed={active}
+      {report && <PrintCheck report={report} repair={repair} headingRef={heading => {
+        if (heading && focusResult.current && "schema" in report) {
+          focusResult.current = false;
+          heading.focus();
+        }
+      }} inspect={canInspect && (
+        <button className="rounded-md border border-amber-300/60 min-h-11 px-3 py-1 text-sm text-amber-100 hover:bg-amber-400/10" aria-pressed={active}
           onClick={() => { setInspect(!active); setFailed(false); setSpots(null); }}>
           {active ? "Hide thin spots" : "Show thin spots"}
         </button>
@@ -239,7 +247,7 @@ function LoadedViewer({ url, repair, colorUrl, showMeasurements, previewSide, re
   );
 }
 
-export function ModelViewer({ url, repair, colorUrl, showMeasurements, previewSide, report, layerVersion, onPreviewStatus }: Omit<ViewerProps, "url"> & { url: string | null }) {
+export function ModelViewer({ url, repair, colorUrl, showMeasurements, previewSide, report, layerVersion, checkTarget, onPreviewStatus }: Omit<ViewerProps, "url"> & { url: string | null }) {
   if (!url) {
     return (
       <div className="flex min-h-56 items-center justify-center text-sm text-neutral-500">
@@ -247,5 +255,5 @@ export function ModelViewer({ url, repair, colorUrl, showMeasurements, previewSi
       </div>
     );
   }
-  return <LoadedViewer repair={repair} onPreviewStatus={onPreviewStatus} key={url + (layerVersion?.id ?? "")} layerVersion={layerVersion} report={report} url={url} colorUrl={colorUrl} showMeasurements={showMeasurements} previewSide={previewSide} />;
+  return <LoadedViewer checkTarget={checkTarget} repair={repair} onPreviewStatus={onPreviewStatus} key={url + (layerVersion?.id ?? "")} layerVersion={layerVersion} report={report} url={url} colorUrl={colorUrl} showMeasurements={showMeasurements} previewSide={previewSide} />;
 }

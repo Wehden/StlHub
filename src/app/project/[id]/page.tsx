@@ -15,6 +15,7 @@ import EngineeringReview from "@/components/EngineeringReview";
 import GuidedInspection from "@/components/GuidedInspection";
 import { MeshTools, useMeshEditor, MeshReport as OperationReportView } from "@/components/MeshTools";
 import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
+import type { StlCheck } from "@/lib/stlCheck";
 import { ModelViewer } from "@/components/ModelViewer";
 import type {
   BuildMethod,
@@ -392,7 +393,12 @@ function ProjectWorkspace({ id }: { id: string }) {
   const editReport = parseJson<OperationReport>(latestGeneration?.operation_report ?? null);
   const sourceReport = parseJson<MeshReport>(sourceJob?.report_json ?? null);
 
-  const selectedReport = editReport ?? sourceReport;
+  // Results only live for one uninterrupted view of these saved bytes.
+  const scope = JSON.stringify([project?.owner_identity, id, latestGeneration?.id, !!latestGeneration?.scad_code, layers]);
+  const [inspection, setInspection] = useState<{ scope: string; result?: StlCheck }>({ scope });
+  if (inspection.scope !== scope) setInspection({ scope });
+  const checked = inspection.scope === scope ? inspection.result : undefined;
+  const selectedReport = checked ? { ...sourceReport, ...checked } : editReport ?? sourceReport;
   const editor = useMeshEditor(id, latestGeneration, meshPreview, setMeshPreview, child => {
     // The save receipt already includes the complete version. Invalidate older
     // reads and select it before refreshing optional project data.
@@ -642,14 +648,14 @@ function ProjectWorkspace({ id }: { id: string }) {
         >
           ← Gallery
         </Link>
-        <h1 className="min-w-0 max-w-full truncate text-lg font-medium">{project?.name ?? "Loading…"}</h1>
+        <h1 className="min-w-0 max-w-[calc(100%-11rem)] truncate text-lg font-medium sm:max-w-full">{project?.name ?? "Loading…"}</h1>
         {(latestGeneration?.source === "trellis" || latestGeneration?.source === "imported") && (
           <span className="hidden sm:inline max-w-full break-words rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-neutral-400">
             {latestGeneration?.source === "imported" ? "Imported STL" : "reconstructed"}
           </span>
         )}
 
-        <div role="group" aria-label="Project view" className="flex flex-wrap gap-2">
+        <div role="group" aria-label="Project view" className="order-last flex w-full flex-wrap gap-2 sm:order-none sm:w-auto">
           <button aria-pressed={!guided} onClick={() => setGuided(false)} className="rounded border border-border px-3 py-2 text-xs aria-pressed:border-accent aria-pressed:text-accent">Expert</button>
           <button aria-pressed={guided} onClick={() => setGuided(true)} className="rounded border border-border px-3 py-2 text-xs aria-pressed:border-accent aria-pressed:text-accent">Guided inspection</button>
         </div>
@@ -698,7 +704,11 @@ function ProjectWorkspace({ id }: { id: string }) {
                 <p>The selected version is unavailable. Refresh or select a saved version.</p>
                 <button type="button" className="min-h-11 underline" onClick={() => void load()}>Refresh versions</button>
               </div>
-            ) : <ModelViewer
+            ) : <ModelViewer key={scope}
+              checkTarget={latestGeneration?.has_stl ? {
+                id: latestGeneration.id, version, disabled: !!meshPreview || editor.busy,
+                onResult: result => setInspection({ scope, result }),
+              } : undefined}
               layerVersion={layers && latestGeneration ? { id: latestGeneration.id, version } : undefined}
               report={selectedReport ?? undefined}
               repair={editor.repair}
@@ -779,7 +789,7 @@ function ProjectWorkspace({ id }: { id: string }) {
         )}
         <div className="min-w-0 space-y-3">
         {showViewer && <section className="overflow-hidden rounded-xl border border-border bg-surface">
-          <GuidedInspection active={guided} project={project} generation={latestGeneration} version={version} sourceReport={sourceReport} preview={meshPreview}>
+          <GuidedInspection active={guided} project={project} generation={latestGeneration} version={version} preview={meshPreview}>
           <MeshTools version={version} quality={selectedReport?.quality} alternateView={guided ? "Expert" : "Guided inspection"} onToggleView={() => setGuided(value => !value)} onSelectSource={setPinnedGenerationId} projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} editor={editor} />
           {editReport && <div className="px-4 pb-2"><OperationReportView key={latestGeneration?.id} report={editReport} saved/></div>}
           <EngineeringReview key={latestGeneration?.id} projectId={id} generation={latestGeneration} busy={busy} onQueued={task => setTasks(previous => [task, ...previous.filter(t => t.id !== task.id)])} />

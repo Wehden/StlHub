@@ -1,7 +1,7 @@
 "use client";
 import { useSyncExternalStore, type ReactNode } from "react";
-import type { Project, Generation, MeshReport } from "@/lib/types";
-import type { OperationReport, MeshPreview } from "@/lib/meshOperations";
+import type { Project, Generation } from "@/lib/types";
+import type { MeshPreview } from "@/lib/meshOperations";
 import { INSPECTION_CHECKS, inspectionKey, parseInspectionChecks } from "@/lib/guidedInspection";
 
 const memory = new Map<string, string>();
@@ -17,18 +17,14 @@ function snapshot(key: string) {
   try { return window.sessionStorage.getItem(key) ?? ""; }
   catch { return memory.get(key) ?? "unavailable"; }
 }
-function parse<T>(raw: string | null): T | null {
-  try { return raw ? JSON.parse(raw) as T : null; } catch { return null; }
-}
 
-export default function GuidedInspection({ active, project, generation, version, sourceReport, preview, children }: {
+export default function GuidedInspection({ active, project, generation, version, preview, children }: {
   active: boolean; project: Project | null; generation: Generation | null;
-  version: number; sourceReport: MeshReport | null; preview: MeshPreview | null; children: ReactNode;
+  version: number; preview: MeshPreview | null; children: ReactNode;
 }) {
   const key = project && generation ? inspectionKey(project.owner_identity, project.id, generation.id) : "";
   const raw = useSyncExternalStore(subscribe, () => key ? snapshot(key) : "", () => "");
   const checks = parseInspectionChecks(raw);
-  const report = parse<OperationReport>(generation?.operation_report ?? null);
   function check(index: number, value: boolean) {
     const next = [...checks]; next[index] = value;
     const encoded = JSON.stringify(next);
@@ -41,7 +37,6 @@ export default function GuidedInspection({ active, project, generation, version,
       <h2 className="font-medium">Inspect version {version || "—"} · {checks.filter(Boolean).length}/3</h2>
       {generation ? <>
         <p>Drag to look around. Choose Rotate to change how the model sits on the print bed.</p>
-        {!report && !sourceReport && <p className="text-amber-200">Surface not checked.</p>}
         <fieldset className="space-y-2"><legend className="font-medium mb-2">Your checks for this version</legend>
           {INSPECTION_CHECKS.map((label, index) => <label key={label} className="flex gap-2"><input type="checkbox" checked={checks[index]} onChange={e => check(index, e.target.checked)} />{label}</label>)}
         </fieldset>

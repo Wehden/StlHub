@@ -182,3 +182,13 @@ export async function meshActivity() {
 export async function abandonRemoteJob(id: string) {
   return request<{ ok: boolean }>(`/jobs/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
+
+export async function inspectStl(bytes: Buffer) {
+  const form = new FormData();
+  form.set("mesh", new Blob([new Uint8Array(bytes)]), "version.stl");
+  form.set("operation", "inspect");
+  return fetch(`${BASE_URL}/operations`, {
+    method: "POST", body: form, signal: AbortSignal.timeout(75_000),
+    cache: "no-store", redirect: "error",
+  });
+}
