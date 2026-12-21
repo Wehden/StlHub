@@ -15,12 +15,13 @@ type Props = {
   brief?: string | null;
   activeJob?: Job;
   refreshing?: boolean;
+  sourceJobId?: string | null;
   task?: BuildTask;
   submittingId?: string | null;
   onGenerate: (brief: string) => void;
 };
 
-export default function ReferenceChoices({ refreshing, projectId, sets, brief, activeJob, task, submittingId, busy, canGenerate = true, onSelect, onGenerate }: Props) {
+export default function ReferenceChoices({ refreshing, sourceJobId, projectId, sets, brief, activeJob, task, submittingId, busy, canGenerate = true, onSelect, onGenerate }: Props) {
   const [view, setView] = useState<{ latest: string; id: string } | null>(null);
   const [inspecting, setInspecting] = useState<{ setId: string; id: string } | null>(null);
   const [zoomError, setZoomError] = useState<string | null>(null);
@@ -61,6 +62,18 @@ export default function ReferenceChoices({ refreshing, projectId, sets, brief, a
   }
 
   const focus = inspecting?.setId === set.id ? set.candidates.find(c => c.id === inspecting.id && c.status === "ready") : null;
+  const pending = !!(pendingSet || activeSet);
+  const matchesVersion = !!sourceJobId && sourceJobId === set.job_id;
+  const actions = (
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm">
+        {!pending && canGenerate && brief && set.id === latest.id && latest.status !== "generating" && latest.status !== "starting" && (
+          <div className="ml-auto max-w-full">
+            {brief !== set.brief && <p className="max-h-32 overflow-auto whitespace-pre-wrap break-words text-sm">Current brief · {brief}</p>}
+            <button type="button" disabled={busy} onClick={() => onGenerate(brief)} className="ml-auto min-h-10 text-neutral-300 underline underline-offset-4 disabled:opacity-40">Generate 3 more paid images</button>
+          </div>
+        )}
+      </div>
+  );
   const grid = (
     <>
       <p className="my-3 max-h-28 overflow-auto whitespace-pre-wrap break-words text-sm text-neutral-300">{set.brief}</p>
@@ -117,7 +130,7 @@ export default function ReferenceChoices({ refreshing, projectId, sets, brief, a
   );
 
   return (
-    <section aria-label="Reference image choices" className="mb-4 rounded-xl border border-border bg-surface-2 p-4">
+    <section aria-label="Reference image choices" className={`mb-3 rounded-xl border border-border bg-surface-2 ${selected ? "px-3 py-1.5" : "p-4"}`}>
       <dialog key={set.id} ref={dialog} aria-label="Image preview" onClose={() => {
         setZoomError(null);
         setInspecting(null);
@@ -145,29 +158,39 @@ export default function ReferenceChoices({ refreshing, projectId, sets, brief, a
         </div>}
       </dialog>
       {waiting}
-      {selected && (pendingSet || activeSet) && (
-        <p role="status" className="mb-2 text-sm font-medium text-accent">
-          Image {position} · {refreshing ? "Selected" : activeSet ? (activeJob?.status === "queued" ? "Queued" : "Building in 3D") : task?.status === "queued" ? "Selection queued" : "Submitting selection"}
-          {!refreshing && !activeSet && task && <RequestTiming createdAt={task.created_at} />}
+      {sets.length > 1 && !pending && <label className="mb-1 flex flex-wrap items-center gap-2 text-sm">Recent proposals
+        <select className="min-h-11 max-w-full rounded border border-border bg-surface p-2" value={set.id}
+          onChange={e => setView({ latest: latest.id, id: e.target.value })}>
+          {sets.map((s, i) => <option key={s.id} value={s.id}>{i ? `Set ${sets.length - i}` : "Latest"} · {s.candidates.filter(c => c.status === "ready").length} ready</option>)}
+        </select>
+      </label>}
+      {selected && pending && !refreshing && (
+        <p role="status" className="mt-1 text-sm font-medium text-accent">
+          Image {position} · {activeSet ? (activeJob?.status === "queued" ? "Queued" : "Building in 3D") : task?.status === "queued" ? "Selection queued" : "Submitting selection"}
+          {!activeSet && task && <RequestTiming createdAt={task.created_at} />}
         </p>
       )}
       {selected ? (
-        <details key={set.id}>
+        <details key={set.id + selected.id}>
           <summary className="cursor-pointer text-sm">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img className="mx-2 inline-block h-12 w-12 rounded object-contain" src={src(selected.id)} alt={`Selected image ${position} from ${selected.model}`} />
-            Selected for 3D build · View proposals
+            <img className="mx-2 inline-block h-11 w-11 rounded object-contain" src={src(selected.id)} alt={`Selected image ${position} from ${selected.model}`} />
+            {pending && !refreshing ? "View references" : matchesVersion || pending
+              ? `Image ${position} · View references`
+              : `${set === latest ? "Latest" : "Earlier"} images · View references`}
           </summary>
           {grid}
+          {actions}
         </details>
       ) : <>
         <h2 className="text-lg font-medium" aria-live="polite">
           {generating ? `Creating images · ${completed} of ${set.candidates.length} finished` : available ? "Choose one image to build" : "No images available"}
         </h2>
         {generating ? <p className="text-sm text-neutral-300">Choose once all results are in. Work continues if you leave.{task && <RequestTiming createdAt={task.created_at} />} {returnLink}</p>
-          : available ? <p className="text-sm text-neutral-300">Longest side ≈ 60 mm.</p>
+          : available ? <p className="text-sm text-neutral-300">Longest side ≈ 60 mm. Resize after building.</p>
           : <p role="alert" className="text-sm text-amber-300">No images were generated. Review the errors before trying again.</p>}
         {grid}
+        {actions}
       </>}
       {!refreshing && activeSet && activeJob && <div className="mt-2 text-sm">
         {activeJob.stage && activeJob.stage.toLowerCase() !== activeJob.status && <p>{activeJob.stage}</p>}
@@ -178,20 +201,6 @@ export default function ReferenceChoices({ refreshing, projectId, sets, brief, a
         <p className="mt-1 text-neutral-300">You can leave and return.</p>
       </div>}
       {set.status === "starting" && <p role="status" className="text-sm text-amber-300">Selection recorded. Check build status before retrying.</p>}
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm">
-        {sets.length > 1 && !pendingSet && !activeSet && <label>Recent proposals
-          <select className="ml-2 rounded border border-border bg-surface p-2" value={set.id}
-            onChange={e => setView({ latest: latest.id, id: e.target.value })}>
-            {sets.map((s, i) => <option key={s.id} value={s.id}>{i ? `Set ${sets.length - i}` : "Latest"} · {s.candidates.filter(c => c.status === "ready").length} ready</option>)}
-          </select>
-        </label>}
-        {!activeSet && !pendingSet && canGenerate && brief && set.id === latest.id && latest.status !== "generating" && latest.status !== "starting" && (
-          <div className="ml-auto max-w-full">
-            {(selected || brief !== set.brief) && <p className="max-h-32 overflow-auto whitespace-pre-wrap break-words text-sm">Current brief · {brief}</p>}
-            <button type="button" disabled={busy} onClick={() => onGenerate(brief)} className="ml-auto min-h-10 text-neutral-300 underline underline-offset-4 disabled:opacity-40">Generate 3 more paid images</button>
-          </div>
-        )}
-      </div>
     </section>
   );
 }

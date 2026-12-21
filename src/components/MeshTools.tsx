@@ -181,9 +181,9 @@ function EditFailure({ message, thicknessRefused }: { message: string; thickness
       <p>{message}</p>
     </details>
   </div>;
-  if (!message.startsWith("Repair rejected:")) return <p role="alert" className="text-sm text-red-300">{message}</p>;
+  if (!message.startsWith("Repair rejected:") && !message.startsWith("Collapsed triangles remain.")) return <p role="alert" className="text-sm text-red-300">{message}</p>;
   return <div role="alert" className="space-y-1 text-sm text-amber-200">
-    <p>Repair couldn’t keep the shape intact. This version is unchanged.</p>
+    <p>{message.startsWith("Collapsed triangles remain.") ? "Some faces collapsed to a line or point." : "Repair couldn’t keep the shape intact."} This version is unchanged.</p>
     <p>Inspect a cross-section for missing walls before trying a different edit.</p>
     <details className="text-xs text-neutral-300">
       <summary className="cursor-pointer py-1">Why repair stopped</summary>

@@ -81,6 +81,21 @@ async function guided(page: Page) {
   await page.getByRole("button", { name: "Guided inspection", exact: true }).click();
 }
 
+test("a previous slicer check never acknowledges supports", async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => sessionStorage.setItem(
+    JSON.stringify(["stlhub-inspection", 1, "qa@example.invalid", "qa-guided", "version-a"]),
+    "[true,true,true]"));
+  await guided(page);
+  await select(page, 1);
+  await expect(page.getByText("Inspect version 1 · 2/3")).toBeVisible();
+  const check = page.getByRole("checkbox", { name: /supports in my slicer/ });
+  await expect(check).not.toBeChecked();
+  await check.check();
+  await page.reload(); await guided(page); await select(page, 1);
+  await expect(check).toBeChecked();
+});
+
 test("checks follow the selected saved version across modes and reloads", async ({ page }) => {
   const state = await fixture(page);
   await guided(page);
@@ -101,7 +116,9 @@ test("checks follow the selected saved version across modes and reloads", async 
   await page.reload(); await guided(page); await select(page, 1);
   await expect(check).not.toBeChecked();
   await expect(page.getByRole("link", { name: "Download STL · Version 1", exact: true })).toHaveAttribute("href", "/api/files/version-a/stl?private=1");
-  await expect(page.getByText("Saved STL · X × Y × Z · 1 × 1 × 1 mm (assumed) · 4 triangles")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Download STL/ })).toHaveCount(1);
+  await page.getByText("X × Y × Z · 1 × 1 × 1 mm").click();
+  await expect(page.getByText(/Saved STL · X 1 · Y 1 · Z 1 mm · 4 triangles/)).toBeVisible();
   await page.getByRole("button", {name:"Fill interior"}).click();
   await expect(page.getByText(/Fills hollow spaces in a closed model/)).toBeVisible();
   const downloading = page.waitForEvent("download");
@@ -114,8 +131,10 @@ test("saved measurements follow printable vertices across colors and modes", asy
   const state = await fixture(page, { colored: true });
   await expect.poll(state.colorLoaded).toBe(true);
   await expect(page.getByText("Loading colors…")).toHaveCount(0);
-  const size = page.getByText("Saved STL · X × Y × Z · 3 × 5 × 10 mm (assumed) · 1 triangle", { exact: true });
+  const size = page.getByText("X × Y × Z · 3 × 5 × 10 mm", { exact: true });
   await expect(size).toBeVisible();
+  await size.click();
+  await expect(page.getByText(/Saved STL · X 3 · Y 5 · Z 10 mm · 1 triangle/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Cross-section" })).toBeVisible();
   await guided(page);
   await expect(size).toBeVisible();
@@ -131,7 +150,7 @@ test("invalid printable coordinates do not inherit measurements or block downloa
   await select(page, 2);
   await expect(page.getByText("Saved STL · Size unavailable")).toBeVisible();
   await expect(page.getByText(/1 × 1 × 1 mm/)).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "Download STL", exact: true })).toHaveAttribute("href", /version-b/);
+  await expect(page.getByRole("link", { name: /^Download STL · Version \d+$/ })).toHaveAttribute("href", /version-b/);
 });
 
 test("late previews keep their source and saving selects a fresh child", async ({ page }) => {
@@ -215,7 +234,7 @@ test("narrow-screen keyboard flow and missing STL remain usable", async ({ page 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.unrouteAll({ behavior: "wait" });
   await fixture(page, { empty: true }); await guided(page);
-  await expect(page.getByText("No STL is available to inspect.", { exact: false })).toBeVisible();
+  await expect(page.getByText("Inspection starts when the STL is saved.", { exact: false })).toBeVisible();
   await expect(page.getByRole("button", { name: "Rotate", exact: true })).toHaveCount(0);
   await expect(page.getByRole("link", { name: /Download STL/ })).toHaveCount(0);
 });
@@ -329,7 +348,7 @@ test("returning to a tab restores the same unsaved preview only after revalidati
   await page.getByRole("button",{name:"Try again"}).click();
   await check.check();
   await save.click();
-  await expect(page.getByRole("link",{name:"Download STL",exact:true})).toHaveAttribute("href",/version-c/);
+  await expect(page.getByRole("link",{name: /^Download STL · Version \d+$/})).toHaveAttribute("href",/version-c/);
   expect(posts).toHaveLength(2);
   expect(posts[1]).toMatchObject({previewId:"preview-1"});
 });
@@ -447,7 +466,7 @@ test("a previous owner's delayed review cannot start polling in a new session",a
 test("a later saved version supersedes the last chat preview on reload", async ({ page }) => {
   await fixture(page, { stalePreview: true });
   await page.reload();
-  await expect(page.getByText(/Saved STL · X × Y × Z/)).toBeVisible();
+  await expect(page.getByText(/X × Y × Z/)).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
@@ -457,8 +476,8 @@ test("image proposals preserve the selected version and next edit source", async
   await page.getByRole("button", { name: "Generate 3 more paid images" }).click();
   await page.getByText("Model details",{exact:true}).click();
   await expect(page.getByText("New images",{exact:true})).toBeVisible();
-  await expect(page.getByRole("link", { name: "Download STL", exact: true })).toHaveAttribute("href", /version-a/);
-  await expect(page.getByText(/Saved STL · X × Y × Z · 1 × 1 × 1/)).toBeVisible();
+  await expect(page.getByRole("link", { name: /^Download STL · Version \d+$/ })).toHaveAttribute("href", /version-a/);
+  await expect(page.getByText(/X × Y × Z · 1 × 1 × 1/)).toBeVisible();
   const pending = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/mesh"));
   await page.getByRole("button", { name: "Rotate", exact: true }).click();
   await page.getByRole("button", { name: "Preview change", exact: true }).click();
@@ -841,7 +860,7 @@ test("a saved child stays selected even when the project refresh fails", async (
   await save.click();
   await expect.poll(state.saved).toBe(true);
   await expect.poll(()=>reads).toBeGreaterThan(0);
-  const link = page.getByRole("link",{name:"Download STL",exact:true});
+  const link = page.getByRole("link",{name: /^Download STL · Version \d+$/});
   await expect(link).toHaveAttribute("href", /version-c/);
   await expect(page.getByText(/1 × 1 × 2 mm/)).toBeVisible();
   await button("Rotate").click();
@@ -871,7 +890,7 @@ test("a delayed refresh cannot substitute a different version for the saved chil
     if (reads===2) return route.fallback();
     return route.fulfill({status:403});
   });
-  const link=page.getByRole("link",{name:"Download STL",exact:true});
+  const link=page.getByRole("link",{name: /^Download STL · Version \d+$/});
   try {
     await save.click();
     await expect.poll(()=>reads).toBe(1);
@@ -900,7 +919,7 @@ test("a receipt for another parent cannot select its child", async ({page}) => {
   await save.click();
   await expect(page.getByRole("alert").filter({hasText:/confirm the saved version/})).toBeVisible();
   await page.getByRole("button",{name:"Discard preview"}).click();
-  await expect(page.getByRole("link",{name:"Download STL",exact:true})).toHaveAttribute("href",/version-a/);
+  await expect(page.getByRole("link",{name: /^Download STL · Version \d+$/})).toHaveAttribute("href",/version-a/);
 });
 
 test("an absent pinned version offers refresh without substituting another download or edit", async ({page}) => {
@@ -914,7 +933,7 @@ test("an absent pinned version offers refresh without substituting another downl
   const refresh=page.getByRole("button",{name:"Refresh versions"});
   await expect(refresh).toBeVisible();
   await expect(page.getByText("No successful render yet")).toHaveCount(0);
-  const link=page.getByRole("link",{name:"Download STL",exact:true});
+  const link=page.getByRole("link",{name: /^Download STL · Version \d+$/});
   await expect(link).toHaveCount(0);
   await expect(page.getByRole("button",{name:"Fix holes"})).toHaveCount(0);
   await expect(page.getByRole("button",{name:/^Version 1,/})).toHaveAttribute("aria-pressed","false");

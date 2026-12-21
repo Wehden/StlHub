@@ -922,14 +922,14 @@ function ProjectWorkspace({ id }: { id: string }) {
           refresh.missing ? "No selection confirmed yet." :
           refresh.expected.generationId ? "Build finished. Couldn’t load the version." : "Can’t confirm progress."}
         {!refresh.checking && <button type="button" className="min-h-11 text-accent underline"
-          onClick={() => void load()}>Check build status</button>}
+          onClick={() => void load()}>{refresh.expected.generationId ? "Refresh versions" : "Check build status"}</button>}
         {refresh.missing && refresh.failures > 3 && <button type="button"
           className="min-h-11 underline" onClick={() => {
             required.current = null;
             setRefresh(null);
           }}>Back to images</button>}
       </div>}
-      <ReferenceChoices refreshing={!!refresh} projectId={id} brief={project?.brief} task={activeTask} submittingId={submittingId ?? refresh?.expected.candidateId} activeJob={chosenJob} sets={referenceSets} busy={busy || activeJobs.length > 0} canGenerate={canGenerate && !showDraft && !unconfirmed && !refresh} onSelect={candidateId=>void selectReference(candidateId)} onGenerate={brief=>void generateImages(brief)} />
+      <ReferenceChoices sourceJobId={sourceJob?.id} refreshing={!!refresh} projectId={id} brief={project?.brief} task={activeTask} submittingId={submittingId ?? refresh?.expected.candidateId} activeJob={chosenJob} sets={referenceSets} busy={busy || activeJobs.length > 0} canGenerate={canGenerate && !showDraft && !unconfirmed && !refresh} onSelect={candidateId=>void selectReference(candidateId)} onGenerate={brief=>void generateImages(brief)} />
 
       <div className={showViewer ? "grid flex-1 grid-cols-1 content-start gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]" : "mx-auto w-full max-w-3xl"}>
         {showViewer && (
@@ -997,13 +997,12 @@ function ProjectWorkspace({ id }: { id: string }) {
             </div>
           )}
 
-          <div className="flex items-center justify-between border-t border-border px-4 py-3">
-            <span className="text-xs text-neutral-500">
-              {latestGeneration
-                ? `Version ${version}`
-                : selectionMissing ? "Choose a saved version" : lastGeneration?.error ? "Last generation failed to compile" : "No successful render yet"}
-            </span>
-            <div className="flex gap-3">
+          <div className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-3">
+            {!latestGeneration && <span className="text-xs text-neutral-400">
+              {selectionMissing ? "Choose a saved version" : lastGeneration?.error ? "Last generation failed to compile" : "No saved STL yet"}
+            </span>}
+            {meshPreview && latestGeneration && <span role="status" className="text-xs text-amber-300">Download includes only the saved version.</span>}
+            <div className="ml-auto flex flex-wrap gap-3">
               {latestGeneration?.scad_code && <button
                 onClick={() => setShowCode((v) => !v)}
                 disabled={!latestGeneration?.scad_code}
@@ -1016,7 +1015,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                   href={`/api/files/${latestGeneration.id}/stl?private=1`}
                   className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white"
                 >
-                  Download STL
+                  Download STL · Version {version}
                 </a>
               )}
             </div>
@@ -1026,7 +1025,7 @@ function ProjectWorkspace({ id }: { id: string }) {
         )}
         <div key={viewEpoch} className="min-w-0 space-y-3">
         {showViewer && <section className="overflow-hidden rounded-xl border border-border bg-surface">
-          <GuidedInspection active={guided} project={project} generation={latestGeneration} version={version} preview={meshPreview}>
+          <GuidedInspection active={guided} project={project} generation={latestGeneration} version={version}>
           <MeshTools version={version} quality={selectedReport?.quality} alternateView={guided ? "Expert" : "Guided inspection"} onToggleView={() => setGuided(value => !value)} onSelectSource={setPinnedGenerationId} projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} editor={editor} />
           {editReport && <div className="px-4 pb-2"><OperationReportView key={latestGeneration?.id} report={editReport} saved/></div>}
           <EngineeringReview key={latestGeneration?.id} projectId={id} generation={latestGeneration} busy={busy} onQueued={task => {
@@ -1174,7 +1173,9 @@ function ProjectWorkspace({ id }: { id: string }) {
                     : "bg-surface-2 text-neutral-200"
                 }`}
               >
-                <MessageContent content={m.content} role={m.role} />
+                <MessageContent role={m.role} content={m.role === "user" && referenceSets.some(set =>
+                  m.content === `[Reference choices] ${set.brief}`)
+                  ? m.content.slice("[Reference choices] ".length) : m.content} />
                 <ModelProvenance value={m.model_attribution} />
               </div>
             ))}

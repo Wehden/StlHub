@@ -42,9 +42,13 @@ function savedMeasurements(geometry: BufferGeometry) {
   if (!box) throw new Error("Missing STL bounds");
   const dimensions = [box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z];
   if (!dimensions.every(Number.isFinite)) throw new Error("Invalid STL bounds");
-  const size = dimensions.map(value => Number(value.toPrecision(6))).join(" × ");
+  const short = dimensions.map(value => Number(value < 1 ? value.toPrecision(3) : value.toFixed(1)));
+  const precise = dimensions.map((value, i) => `${"XYZ"[i]} ${Number(value.toPrecision(6))}`).join(" · ");
   const triangles = vertices / 3;
-  return `X × Y × Z · ${size} mm (assumed) · ${triangles.toLocaleString()} ${triangles === 1 ? "triangle" : "triangles"}`;
+  return {
+    size: `X × Y × Z ${dimensions.some((v,i) => short[i] !== v) ? "≈" : "·"} ${short.join(" × ")} mm`,
+    detail: `${precise} mm · ${triangles.toLocaleString()} ${triangles === 1 ? "triangle" : "triangles"}`,
+  };
 }
 
 // STLLoader can return an empty geometry or triangles that collapse to a line.
@@ -80,7 +84,7 @@ function LoadedViewer({ url, repair, thicken, colorUrl, showMeasurements, previe
       canvas.removeEventListener("webglcontextlost", lost);
     };
   }, [onPreviewStatus]);
-  const [measurements, setMeasurements] = useState("Measuring…");
+  const [measurements, setMeasurements] = useState<string | ReturnType<typeof savedMeasurements>>("Measuring…");
   const [saved, setSaved] = useState<BufferGeometry | null>(null);
   const [source, setSource] = useState<ArrayBuffer | null>(null);
   // A facet ordinal is meaningful only for the exact checked buffer, even
@@ -222,7 +226,12 @@ function LoadedViewer({ url, repair, thicken, colorUrl, showMeasurements, previe
       </div>
       {(showMeasurements || previewSide) && (
         <div className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2 text-xs text-neutral-300 ${previewSide ? "min-h-24" : ""}`}>
-          <p role="status" className="break-words">{previewSide ? null : "Saved STL · "}{measurements}</p>
+          {typeof measurements === "string" ?
+            <p role="status">{previewSide ? null : "Saved STL · "}{measurements}</p> :
+            <details className="max-w-full break-words">
+              <summary className="cursor-pointer py-2">{previewSide ? "Mesh details" : measurements.size}</summary>
+              <p className="pb-2">{previewSide ? null : "Saved STL · "}{measurements.detail}. STL units assumed to be mm.</p>
+            </details>}
           {saved && source && checkTarget && !(report && "schema" in report) &&
             <SavedStlCheck key={saved.uuid + checkTarget.disabled} source={source}
               target={{ ...checkTarget, onResult: result => {

@@ -38,10 +38,10 @@ test('compare previews, select one, and retain that choice after reload',async({
   await expect(enlarge).toBeFocused();
   expect(submissions).toBe(0);
   await comparison.getByRole('button',{name:'Build 3D from image 3'}).click();
-  await comparison.getByText("Selected for 3D build · View proposals").click();
+  await comparison.getByText(/View references/).click();
   await expect(comparison.getByRole('button',{name:'Selected for 3D build'})).toBeDisabled();
   await page.reload();
-  await comparison.getByText("Selected for 3D build · View proposals").click();
+  await comparison.getByText(/View references/).click();
   await expect(comparison.getByRole('button',{name:'Selected for 3D build'})).toBeDisabled();
   expect(submissions).toBe(1);
   await expect(page.getByRole('combobox',{name:'Image model',exact:true})).toHaveCount(0);
@@ -116,6 +116,7 @@ test('older proposals stay accessible without paying for an unrelated brief', as
       methods: [{value: 'generated-image', available: true}], tasks: [], messages: [], jobs: [], generations: [],
       referenceSets: [
         { id: 'latest', status: 'ready', brief: 'New attempt', candidates: [{ id: 'x', model: 'A', status: 'error', error: 'No result' }] },
+        { id: 'used', status: 'selected', selected_id:'z', brief:'Old selection', candidates:[{id:'z',model:'C',status:'ready'}] },
         { id: 'old', status: 'ready', brief: 'Previous design', candidates: [{ id: 'y', model: 'B', status: 'ready' }] },
       ],
     } });
@@ -123,7 +124,13 @@ test('older proposals stay accessible without paying for an unrelated brief', as
   await page.goto('/project/prior');
   const reroll = page.getByRole('button', {name: 'Generate 3 more paid images'});
   await expect(page.getByText(/Current brief · Current birdhouse/)).toBeVisible();
-  await page.getByLabel('Recent proposals').selectOption('old');
+  const history = page.getByLabel('Recent proposals');
+  await history.focus();
+  await history.selectOption('used');
+  await expect(history).toBeFocused();
+  await expect(page.getByText(/Earlier images · View references/)).toBeVisible();
+  await history.selectOption('old');
+  await expect(history).toBeFocused();
   await expect(page.getByText('Previous design')).toBeVisible();
   await expect(reroll).toHaveCount(0);
   await expect(page.getByRole('button', {name:/Build 3D from image/})).toBeEnabled();
@@ -192,7 +199,10 @@ test('a dismissed draft stays dismissed on reload and regeneration names the act
   await page.goto('/project/discard');
   await page.getByRole('button',{name:'Dismiss'}).click();
   await page.reload();
-  await expect(page.getByText('Current brief · Current brief text')).toBeVisible();
+  const section = page.getByRole('region',{name:'Reference image choices'});
+  await expect(section.getByRole('button',{name:'Generate 3 more paid images'})).toHaveCount(0);
+  await section.getByText(/View references/).press('Enter');
+  await expect(section.getByText('Current brief text', {exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Generate 3 more paid images'})).toBeEnabled();
   await expect(page.getByRole('region',{name:'Review image brief'})).toHaveCount(0);
 });

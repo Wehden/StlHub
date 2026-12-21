@@ -27,7 +27,7 @@ async function setup(page: Page) {
 
 test("lost task and job refreshes recover the chosen STL without reordering", async ({page}) => {
   const writes = await setup(page);
-  const retry = page.getByRole("button", { name: "Check build status" });
+
   let reads = 0;
   await page.route("**/api/projects/holder", route => {
     switch (++reads) {
@@ -46,6 +46,7 @@ test("lost task and job refreshes recover the chosen STL without reordering", as
   await expect(chosen).toBeVisible();
   const buy = page.getByRole("button", { name: /Generate 3 more paid/ });
   for (const interval of [2200, 4200]) {
+    const retry = page.getByRole("button", {name: interval === 2200 ? "Check build status" : "Refresh versions"});
     await page.clock.fastForward(interval);
     await expect(retry).toBeVisible();
     await expect(chosen).toBeVisible();

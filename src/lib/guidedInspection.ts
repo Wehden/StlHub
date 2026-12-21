@@ -1,11 +1,11 @@
 export const INSPECTION_CHECKS = [
   "I inspected the shape",
-  "I checked the intended base/orientation",
-  "I checked scale and layers in my slicer",
+  "I checked how it sits on the bed",
+  "I checked size, layers and supports in my slicer",
 ] as const;
 export type InspectionChecks = [boolean, boolean, boolean];
-export function inspectionKey(identity: string, project: string, generation: string): string {
-  return JSON.stringify(["stlhub-inspection", 1, identity, project, generation]);
+export function inspectionKey(identity: string, project: string, generation: string, schema: 1 | 2 = 2): string {
+  return JSON.stringify(["stlhub-inspection", schema, identity, project, generation]);
 }
 export function parseInspectionChecks(raw: string | null): InspectionChecks {
   try {
