@@ -1,3 +1,6 @@
+// This stage is persisted across restarts. Only retry the download.
+export const COLLECTION_HELD = "Check the saved result";
+
 export type ModelChoice = "qwen" | "openrouter" | "openai" | "auto" | `openrouter:${string}`;
 
 export type ModelAttribution = {
