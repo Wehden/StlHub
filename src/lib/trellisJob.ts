@@ -332,34 +332,12 @@ export async function completeRemoteJob(job: JobRow, remote: RemoteJobStatus): P
 
 /** The conditioning result, in the chat, in plain language. */
 export function describeOutcome(report: import("./mesh").MeshReport | null): string {
-  if (!report) {
-    return "Reconstructed a mesh from your image with TRELLIS and converted it to an STL.";
+  const lines = ["STL created."];
+  if (report && (!report.watertight || report.refused)) {
+    lines.push("Automatic repair was incomplete. Check the model before printing.");
   }
-
-  const lines: string[] = [
-    `Reconstructed a mesh from your image with TRELLIS and converted it to an STL.`,
-    ``,
-    `- Watertight: ${report.watertight ? "yes" : "no"}`,
-    `- Bodies: ${report.bodies_in} in, ${report.bodies_out} out`,
-    `- Faces: ${report.faces_in.toLocaleString()} in, ${report.faces_out.toLocaleString()} out`,
-  ];
-  if (report.volume_drift_pct !== null) {
-    lines.push(`- Volume drift: ${report.volume_drift_pct.toFixed(4)}%`);
+  if (report?.rungs.some(r => r.name === "voxel remesh" && r.result === "applied")) {
+    lines.push("The voxel rebuild may have removed detail or closed gaps.");
   }
-  lines.push("", "Watertight means closed edges; it does not establish printability. Wall thickness, self-intersections, supports, and slicer behavior still need checking.");
-  for (const warning of report.quality?.warnings ?? []) lines.push(`- ${warning}`);
-  const applied = report.rungs.filter((r) => r.result === "applied").map((r) => r.name);
-  if (applied.length > 0) {
-    lines.push(`- Repairs applied: ${applied.join(", ")}`);
-  }
-  if (report.rungs.some((r) => r.name === "voxel remesh" && r.result === "applied")) {
-    lines.push("", "The surface was rebuilt on a voxel grid. Fine detail may be lost and gaps bridged; watertight does not mean the shape was preserved.");
-  }
-  if (report.refused) {
-    lines.push(
-      ``,
-      `The conditioning ladder refused a repair: ${report.refused}. Inspect and repair the mesh before printing.`
-    );
-  }
-  return lines.join("\n");
+  return lines.join(" ");
 }

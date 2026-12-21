@@ -15,6 +15,7 @@
     "src/components/ModelSelector.tsx",
     "src/components/AdminNavLink.tsx",
     "src/components/EngineeringReview.tsx",
+    "src/components/MessageContent.tsx",
     "src/components/ReferenceChoices.tsx"
   ],
   "exclude": [
