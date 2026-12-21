@@ -90,6 +90,7 @@ test('comparison presents model attribution, errors, and explicit build controls
   const React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
   const View=require('../.test-build/components/ReferenceChoices').default;
   const html=renderToStaticMarkup(React.createElement(View,{projectId:'p',sets:[{id:'s',brief:'A donkey',status:'ready',candidates:[{id:'a',model:'google/a',status:'ready'},{id:'b',model:'openai/b',status:'error',error:'Provider unavailable'}]}],busy:false,onSelect:()=>{}}));
-  assert.match(html,/Build 3D from image 1/);assert.match(html,/Provider unavailable/);assert.match(html,/google\/a/);assert.match(html,/Choose one design/);
+  assert.match(html,/Build 3D from image 1/);assert.match(html,/Provider unavailable/);assert.match(html,/google\/a/);assert.match(html,/Choose one image to build/);
+  assert.match(html,/Longest side ≈ 60 mm/);
 });
 after(()=>{db.close();fs.rmSync(dir,{recursive:true,force:true});});
