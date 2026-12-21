@@ -31,6 +31,12 @@ export async function deleteProjectCompletely(id: string): Promise<void> {
   // would otherwise be orphaned on disk with nothing left pointing at them.
   for (const job of listJobs(id)) {
     await fs.promises.rm(referencePath(job.id), { force: true });
+    // A collector can have written the download before rendering finished
+    // or before a crash. There may be no generation row for it yet.
+    if (!job.generation_id) {
+      for (const file of [originalPath(job.id), stlPath(job.id), thumbnailPath(job.id)])
+        await fs.promises.rm(file, { force: true });
+    }
   }
   fs.rmSync(editDirectory(id), { recursive: true, force: true });
   deleteProject(id);

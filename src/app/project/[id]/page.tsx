@@ -16,6 +16,7 @@ import GuidedInspection from "@/components/GuidedInspection";
 import { MeshTools, MeshReport as OperationReportView } from "@/components/MeshTools";
 import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
 import { ModelViewer } from "@/components/ModelViewer";
+import { COLLECTION_HELD } from "@/lib/types";
 import type {
   BuildMethod,
   Generation,
@@ -958,7 +959,7 @@ function ProjectWorkspace({ id }: { id: string }) {
                         if (!response.ok) throw new Error(result.error || "Retry unavailable");
                         await load();
                       } catch (error) { setError(requestFailure(error)); }
-                    }}>Retry saved reference</button>}
+                    }}>{job.stage === COLLECTION_HELD ? "Retry download" : "Retry saved reference"}</button>}
                     {job.error && <p className="mt-1 text-red-400">{job.error}</p>}
                     {report?.refused && (
                       <p className="mt-1 text-amber-400">Ladder refused: {report.refused}</p>

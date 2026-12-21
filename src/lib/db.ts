@@ -93,6 +93,8 @@ function migrate(db: Database.Database) {
   addColumn(db, "generations", "operation_report", "TEXT");
   addColumn(db, "generations", "engineering_review", "TEXT");
   addColumn(db, "generations", "parent_generation_id", "TEXT");
+  addColumn(db, "generations", "stl_frame", "TEXT");
+  addColumn(db, "generations", "original_sha256", "TEXT");
   addColumn(db, "generations", "raw_available", "INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "projects", "model", "TEXT NOT NULL DEFAULT 'qwen'");
   // The canonical instruction set for a model group. Every version in the group
@@ -230,6 +232,7 @@ function migrate(db: Database.Database) {
   addColumn(db, "jobs", "mesh_acked", "INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "jobs", "mesh_retry_safe", "INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "jobs", "mesh_submission_json", "TEXT");
+  addColumn(db, "jobs", "requested_frame", "TEXT");
   addColumn(db, "jobs", "prompt", "TEXT");
   // 'upload' — the user attached an image; 'generated' — a frontier image model
   // drew the reference from a text prompt.
@@ -284,6 +287,8 @@ export type GenerationRow = {
   operation_report: string | null;
   parent_generation_id: string | null;
   raw_available: number;
+  stl_frame: string | null;
+  original_sha256: string | null;
   model_attribution: string | null;
   id: string;
   project_id: string;
@@ -307,6 +312,7 @@ export type JobStatus = "queued" | "running" | "done" | "error";
 export type ReferenceSource = "upload" | "generated";
 
 export type JobRow = {
+  requested_frame: string | null;
   id: string;
   project_id: string;
   kind: JobKind;
