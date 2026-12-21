@@ -901,13 +901,17 @@ function ProjectWorkspace({ id }: { id: string }) {
                     )}
                     <JobTiming job={job} />
                     {job.status === "error" && <button type="button" className="mt-2 rounded border border-border px-3 py-2" onClick={async () => {
+                      const version = accessVersion.current;
                       setError(null);
                       try {
                         const response = await fetch(`/api/jobs/${job.id}/retry`, { method: "POST" });
                         const result = await response.json();
+                        if (version !== accessVersion.current) return;
                         if (!response.ok) throw new Error(result.error || "Retry unavailable");
                         await load();
-                      } catch (error) { setError(requestFailure(error)); }
+                      } catch (error) {
+                        if (version === accessVersion.current) setError(requestFailure(error));
+                      }
                     }}>{job.stage === COLLECTION_HELD ? "Retry download" : "Retry saved reference"}</button>}
                     {job.error && <p className="mt-1 text-red-400">{job.error}</p>}
                     {report?.refused && (
