@@ -25,18 +25,19 @@ export async function deleteProjectCompletely(id: string): Promise<void> {
     }
   }
   const published = (key: string) => [scadPath(key), stlPath(key), thumbnailPath(key), previewPath(key), originalPath(key)];
-  const removed = new Set<string>();
-  // Do the bulk of the file I/O without holding a database write lock.
-  for (const gen of getGenerations(id)) {
-    for (const file of published(gen.id)) await fs.promises.rm(file, { force: true });
-    removed.add(gen.id);
-  }
-  // Collection can finish while an earlier version is being unlinked.
-  // Serialize the last sweep and cascade with its publication transaction.
+  // Abandonment can yield to a fresh submission or a completed collection.
+  // Check the entire snapshot under the publication lock before the first
+  // unlink. A failed admission check must leave every saved version intact.
+  // Explicit retries reuse both IDs but advance created_at.
+  const known = new Map(jobs.map(job => [job.id, job]));
   db.transaction(() => {
-    for (const job of listJobs(id)) {
-      if (job.remote_job_id && !jobs.some(prior => prior.id === job.id && prior.remote_job_id === job.remote_job_id))
+    const current = listJobs(id);
+    for (const job of current) {
+      const prior = known.get(job.id);
+      if (!prior || prior.remote_job_id !== job.remote_job_id || prior.created_at !== job.created_at)
         throw new Error("A reconstruction started during deletion. Retry shortly.");
+    }
+    for (const job of current) {
       fs.rmSync(referencePath(job.id), { force: true });
       fs.rmSync(collectionDirectory(job.id), { recursive: true, force: true });
       // Publication may have stopped between a file rename and SQLite commit.
@@ -44,8 +45,7 @@ export async function deleteProjectCompletely(id: string): Promise<void> {
         for (const file of published(job.id)) fs.rmSync(file, { force: true });
     }
     for (const gen of getGenerations(id)) {
-      if (!removed.has(gen.id))
-        for (const file of published(gen.id)) fs.rmSync(file, { force: true });
+      for (const file of published(gen.id)) fs.rmSync(file, { force: true });
     }
     fs.rmSync(editDirectory(id), { recursive: true, force: true });
     deleteProject(id);
