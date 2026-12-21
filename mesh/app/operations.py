@@ -111,7 +111,11 @@ def operate(input_path: Path, output_path: Path, operation: str, strength="mediu
         raise ValueError("A target size is only valid for resize")
     if operation == "thicken" and (input_path.suffix.lower() != ".stl" or rotation is not None):
         raise ValueError("Thickening requires the saved STL without rotation")
-    original = load_mesh(input_path)
+    if input_path.suffix.lower() == ".stl":
+        from .inspection import load_saved_stl
+        original, _ = load_saved_stl(input_path)
+    else:
+        original = load_mesh(input_path)
     if len(original.faces) > 1_000_000:
         raise ValueError("Mesh exceeds one million faces")
     if input_path.suffix == ".glb":
@@ -295,9 +299,13 @@ if __name__ == "__main__":
     resource.setrlimit(resource.RLIMIT_DATA, (4 * 2**30, 4 * 2**30))
     report = Path(sys.argv[3])
     try:
-        result = operate(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[4], sys.argv[5],
-                         json.loads(sys.argv[6]) if len(sys.argv) > 6 else None,
-                         json.loads(sys.argv[7]) if len(sys.argv) > 7 else None)
+        if sys.argv[4] == "inspect":
+            from .inspection import inspect_stl
+            result = inspect_stl(Path(sys.argv[1]))
+        else:
+            result = operate(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[4], sys.argv[5],
+                             json.loads(sys.argv[6]) if len(sys.argv) > 6 else None,
+                             json.loads(sys.argv[7]) if len(sys.argv) > 7 else None)
     except ValueError as error:
         # Only forward deliberate refusal reasons, never parser paths or raw errors.
         if isinstance(error, SurfaceRefusal):
@@ -307,4 +315,4 @@ if __name__ == "__main__":
             if isinstance(error, ThicknessRefusal):
                 report.with_suffix(".refusal").write_text(str(error))
         raise
-    report.write_text(json.dumps(result))
+    report.write_text(json.dumps(result, allow_nan=sys.argv[4] != "inspect"))
