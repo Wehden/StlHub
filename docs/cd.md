@@ -373,3 +373,25 @@ recreate those GLBs. Preserve the live data volume.
    and an STL-based edit on restored copies. Never start a restored worker or
    replay outstanding requests without reconciling the live provider and
    worker state. This archive excludes `/work`, including withdrawal markers.
+
+### Edit saves and the backup inventory
+
+A save reserves its destination in `mesh_saves` before writing the STL.
+The child and committed receipt share a transaction. A replay checks the
+owner, lineage and any required consent. The thumbnail can finish later.
+During a release, wait for admissions to drain. Do not mix writers across
+this change. An older writer may miss a completed save after a crash.
+
+After installing the updated ConfigMap, compare the restored `app.db`
+SHA-256 with `manifest.json` **before opening SQLite**. Obtain PVC, node
+and image identity from the actual Job and release receipt. Earlier manifests
+had static deployment values. Preserve the last verified archive outside
+rotation until restore succeeds.
+
+Check every registered STL and every committed edit receipt against the
+restored files. The backup checks stability and any digests recorded by sealed
+edits or engineering reviews. Legacy files may lack a digest. A pending
+reservation can remain in a snapshot without a file. A fresh preview is
+needed after restoration because temporary edits are excluded. Uncommitted
+files in a running installation are cleaned up on a later preview after
+expiry or on project deletion. Never treat a reservation as a saved version.

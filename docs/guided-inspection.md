@@ -66,6 +66,28 @@ require returning to that source before saving. Do not relabel late responses as
 results for the newly selected version. Expired previews require a fresh preview;
 failed or rejected operations never advance progress or become downloadable output.
 
+## Filling enclosed spaces
+
+**Fill interior** defaults to the existing rebuild. The separate sealed-space
+method accepts only the selected saved binary STL with up to 250,000 triangles.
+It requires one outer surface and one to seven disjoint inner surfaces. Open
+edges, inconsistent orientation, contacts, intersections, nested islands and
+ambiguous containment stop the preview. The worker checks geometry, including
+all candidate triangle pairs within its time and work limits. The app verifies
+the selected file, comparison baseline, retained records and content hashes.
+
+The preview shows the increase in model volume. The exterior can look exactly
+the same, so **Compare a cut** must show a visible area of added material
+before acceptance. A single cut only shows one height. A user who needs an
+internal cavity should discard the preview. Choosing the rebuild needs a
+separate action. Neither operation can establish printer fit or strength.
+
+A save requires the source version and consent to all sealed spaces. An
+interrupted save can be retried for that preview. Concurrent requests share
+one child. Once committed, the save can be recovered from SQLite even after
+preview expiry. Confirm the selected version beside the download before
+trying a new edit.
+
 ## Implementation seams
 
 - `src/app/project/[id]/page.tsx`: own guided/expert view selection and pass the

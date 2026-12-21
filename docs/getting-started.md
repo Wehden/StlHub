@@ -43,6 +43,18 @@ Choose **Preview change**. For a surface warning, **Preview fixing holes** runs 
 
 For a repair, smoothing, thicker walls or a filled interior, open **Compare a cut**. Set a height above the original base. Dashed lines show the old shape and solid lines show the proposed edit. Switch between **Before** and **After** to check small features. For example, follow the entrance of a birdhouse at several heights. If the opening disappears, discard the edit. These lines show geometry. Your slicer determines where the printer lays material.
 
+For a hollow model, **Fill interior** has two methods.
+
+- **Rebuild and fill** can change the outside and close narrow passages.
+- **Fill sealed spaces only** keeps the outside and open passages. It removes
+  every enclosed space, including a sealed reservoir. In **Compare a cut**,
+  look for the shaded area. Switch heights or zoom in to see small changes.
+  Check any space you need to keep before accepting the edit.
+
+For a paper towel rack, check the post diameter and base width separately.
+Resizing changes both in the same proportion. If only one fits, change the
+design. Filling changes the model’s volume. Set infill in your slicer.
+
 When thickening walls, use **Find filled gaps** inside **Compare a cut**. The dot marks a spot where material replaced air. Switch between **Before** and **After** to see what changed there. Choose **Fit** to find that spot on the whole cut. The search samples a few heights and can miss changes. Check any opening that needs to fit another part.
 
 After both views load, choose **Save as new version** or **Discard preview**. Saving selects the new version and keeps the original. Some changes need your confirmation. If a view fails to load, retry it without repeating the edit.
