@@ -86,6 +86,23 @@ class ReleaseTests(unittest.TestCase):
         self.assertLess(next(i for i,c in enumerate(calls) if c[0]=='wait'),next(i for i,c in enumerate(calls) if c[0]=='patch'))
         self.assertEqual(len(receipt['previous']),3)
 
+    def test_only_welcome_waits_for_endpoint_changes(self):
+        calls, _ = self.exercise()
+        patches = {call[2]: json.loads(call[-1])['spec'] for call in calls if call[0] == 'patch'}
+        self.assertEqual(set(patches), set(r.COMPONENTS.values()))
+        for deployment, spec in patches.items():
+            container = spec['template']['spec']['containers'][0]
+            if deployment == 'stlhub-welcome':
+                self.assertEqual(spec['minReadySeconds'], 5)
+                self.assertEqual(container['name'], 'welcome')
+                self.assertEqual(container['lifecycle'], {'preStop': {'sleep': {'seconds': 5}}})
+            else:
+                self.assertNotIn('minReadySeconds', spec)
+                self.assertNotIn('lifecycle', container)
+            self.assertNotIn('strategy', spec)
+            self.assertNotIn('replicas', spec)
+            self.assertNotIn('readinessProbe', container)
+
     def test_admin_allowlist_is_wired_into_app_promotion_only(self):
         calls, _ = self.exercise()
         for call in calls:
@@ -168,6 +185,31 @@ class ControlWaitTests(unittest.TestCase):
                 r.wait_for_control('fixture')
         self.assertNotIsInstance(error.exception, r.ControlJobFailed)
         self.assertEqual(clock[0], 30)
+
+    def test_slow_status_get_and_sleep_respect_teardown_budget(self):
+        target = {'type': 'FailureTarget', 'status': 'True', 'reason': 'BackoffLimitExceeded'}
+        state = json.dumps({'status': {'conditions': [target]}})
+        for blocked in (True, False):
+            clock = [0]
+            def advance(seconds):
+                clock[0] += seconds
+
+            def get(*args, timeout=120):
+                if clock[0]:
+                    self.assertEqual(timeout, 27)
+                    if blocked:
+                        advance(timeout)
+                        raise r.subprocess.TimeoutExpired('kubectl', timeout)
+                    advance(26)
+                return state
+
+            with self.subTest(blocked=blocked), patch.object(r, 'kubectl', side_effect=get), \
+                    patch.object(r.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    patch.object(r.time, 'sleep', side_effect=advance):
+                with self.assertRaisesRegex(RuntimeError, 'FailureTarget.*BackoffLimitExceeded') as error:
+                    r.wait_for_control('fixture')
+                self.assertNotIsInstance(error.exception, r.ControlJobFailed)
+                self.assertEqual(clock[0], 30)
 
     def test_terminal_failure_during_teardown_wins(self):
         target = {'type':'FailureTarget', 'status':'True', 'reason':'BackoffLimitExceeded'}
