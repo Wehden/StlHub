@@ -41,6 +41,10 @@ export async function deleteProjectCompletely(id: string) {
       if (!job.generation_id)
         for (const file of published(job.id)) fs.rmSync(file, { force: true });
     }
+    // A mesh edit may have published its STL just before its writer died.
+    const pending = db.prepare("SELECT generation_id FROM mesh_saves WHERE project_id = ? AND committed = 0")
+      .all(id) as { generation_id: string }[];
+    for (const row of pending) fs.rmSync(stlPath(row.generation_id), { force: true });
     for (const gen of getGenerations(id)) {
       for (const file of published(gen.id)) fs.rmSync(file, { force: true });
     }

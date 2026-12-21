@@ -201,7 +201,7 @@ for(const operation of ['repair','smooth']) test(operation+' from original rotat
   const view=await invoke();
   assert.deepEqual(edits.previewBytes(p.id,view.id,true),toPrintFrame(triangle()));
   assert.deepEqual(edits.previewBytes(p.id,view.id),changed);
-  const child=await edits.saveMeshPreview(p.id,view.id,false);
+  const child=await edits.saveMeshPreview(p.id,view.id,false,owner);
   assert.equal(child.raw_available,0);
   assert.deepEqual(file(child.id),changed);
   mesh.operateMesh=async(bytes,name)=>{

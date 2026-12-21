@@ -57,8 +57,8 @@ async function admittedPOST(
           id,
           body.previewId,
           body.acceptMaterialChange === true,
-          body.generationId,
           identity,
+          body.generationId,
         ),
       });
     if (body?.operation === "resize") {

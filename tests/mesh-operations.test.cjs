@@ -635,6 +635,11 @@ test("sealed fills bind exact records to the selected source, consent and child"
     assert.equal(generation.parent_generation_id,g.id);
     assert.deepEqual(fs.readFileSync(storage.stlPath(generation.id)),after);
     assert.deepEqual(fs.readFileSync(storage.stlPath(g.id)),source);
+    assert.equal(fs.existsSync(path.join(dir,preview.id+".json")),false);
+    fs.unlinkSync(path.join(dir,preview.id+".cavities.json"));
+    for (const override of [{generationId:generation.id},{generationId:undefined},{acceptMaterialChange:false}])
+      assert.equal((await send({...save,...override})).status,422);
+    assert.equal((await api.POST(req("other@example.org",save),ctx(p.id))).status,404);
     assert.equal((await (await send(save)).json()).generation.id,generation.id);
     assert.equal(q.getGenerations(p.id).length,2);
   } finally {mesh.operateMesh=previous;}

@@ -62,7 +62,7 @@ export function readMeshPreview(projectId: string, id: string): MeshPreview {
   const preview = JSON.parse(fs.readFileSync(metadata(projectId, id, sealed), "utf8")) as MeshPreview;
   if (sealed !== (preview.report.operation === "cavities") || (sealed && preview.id !== id))
     throw new Error("Preview does not match this operation");
-  if (Date.now() - preview.created > TTL)
+  if (!Number.isSafeInteger(preview.created) || Date.now() - preview.created > TTL)
     throw new Error("Preview expired; generate another preview");
   return preview;
 }
@@ -230,6 +230,18 @@ export async function previewMeshOperation(
   else if (result.report.cavities) throw new Error("Unexpected fill result.");
   if (framed && operation === "smooth")
     verifySmoothedPair(before, after, result.report.max_displacement_mm);
+  // Use the same cleanup cadence as preview files. Serialize with publication
+  // so an expired reservation can never unlink a concurrently saved child.
+  db.transaction(() => {
+    if (!getOwnedProject(projectId, identity)) throw new Error("Project was deleted");
+    const expired = db.prepare(`SELECT generation_id FROM mesh_saves
+      WHERE project_id = ? AND committed = 0 AND expires_at < ?`)
+      .all(projectId, Date.now()) as { generation_id: string }[];
+    for (const row of expired) {
+      fs.rmSync(stlPath(row.generation_id), { force: true });
+      db.prepare("DELETE FROM mesh_saves WHERE generation_id = ?").run(row.generation_id);
+    }
+  }).immediate();
   const directory = editDirectory(projectId);
   fs.mkdirSync(directory, { recursive: true });
   for (const name of fs.readdirSync(directory)) {
@@ -252,63 +264,155 @@ export async function previewMeshOperation(
   );
   return preview;
 }
+
+type SaveReceipt = {
+  parent_id: string;
+  generation_id: string;
+  fingerprint: string;
+  committed: number;
+};
+
+function receipt(projectId: string, id: string) {
+  return db.prepare("SELECT * FROM mesh_saves WHERE project_id = ? AND preview_id = ?")
+    .get(projectId, id) as SaveReceipt | undefined;
+}
+
+function requireConsent(report: OperationReport, acceptMaterialChange: boolean,
+  parent: string, selected: string | undefined, original: boolean) {
+  if (report.operation === "cavities" && (original || selected !== parent || !acceptMaterialChange))
+    throw new Error("Select the source version and confirm filling all enclosed spaces.");
+  if (report.operation === "resize" && !acceptMaterialChange)
+    throw new Error("Acknowledge the new size and scaled features before saving");
+  if ((report.material_change || report.operation === "solidify" || report.operation === "thicken") && !acceptMaterialChange)
+    throw new Error("Inspect and acknowledge the surface change before saving");
+}
+
+function savedChild(projectId: string, parentId: string, generationId: string, accepted: boolean, selected?: string) {
+  const child = getGeneration(generationId);
+  if (getGeneration(parentId)?.project_id !== projectId || !child || child.project_id !== projectId ||
+      child.parent_generation_id !== parentId || !child.operation_report || !child.has_stl ||
+      !fs.existsSync(stlPath(child.id)))
+    throw new Error("Saved version no longer available");
+  const saved = JSON.parse(child.operation_report);
+  requireConsent(saved, accepted, parentId, selected, saved.from_original);
+  return child;
+}
+
 export async function saveMeshPreview(
   projectId: string,
   id: string,
   acceptMaterialChange: boolean,
+  identity: string,
   selectedId?: string,
-  identity?: string,
 ) {
-  const preview = readMeshPreview(projectId, id);
-  if (preview.report.operation === "cavities" && (preview.original || !identity ||
-      !getOwnedProject(projectId, identity) || selectedId !== preview.parent || !acceptMaterialChange))
-    throw new Error("Select the original version and confirm filling all enclosed spaces.");
-  if (preview.savedId) return getGeneration(preview.savedId);
-  if (!preview.report.can_save || (preview.report.operation === "repair" && preview.report.material_change))
-    throw new Error("Repair is incomplete; the original has been retained");
-  const refusal = contactRefusal(preview.report);
-  if (refusal) throw new Error(refusal);
-  if (preview.report.operation === "resize" && !acceptMaterialChange)
-    throw new Error("Acknowledge the new size and scaled features before saving");
-  if ((preview.report.material_change || preview.report.operation === "solidify" || preview.report.operation === "thicken") && !acceptMaterialChange)
-    throw new Error("Inspect and acknowledge the surface change before saving");
-  const parent = getGeneration(preview.parent);
-  if (!parent || parent.project_id !== projectId)
-    throw new Error("Source version no longer exists");
-  const output = previewBytes(projectId, id);
-  if (preview.report.operation === "cavities")
-    verifyCavities(preview.report, fs.readFileSync(stlPath(parent.id)), previewBytes(projectId, id, true), output);
-  const generationId = randomUUID();
-  fs.writeFileSync(stlPath(generationId), output);
-  // Mesh operations have no SCAD source, even when their parent did.
-  addGeneration(
-    projectId,
-    "",
-    true,
-    false,
-    null,
-    generationId,
-    parent.source === "imported" ? "imported" : "trellis",
-    parent.method,
-  );
-  setMeshMetadata(generationId, {
-    parent: parent.id,
-    report: JSON.stringify({
-      ...preview.report,
-      from_original: preview.original,
-    }),
-  });
-  preview.savedId = generationId;
-  fs.writeFileSync(metadata(projectId, id, preview.report.operation === "cavities"), JSON.stringify(preview));
-  touchProject(projectId);
-  // Publish the version before awaiting the renderer: duplicate saves reuse its ID.
-  // Missing previews are also recovered by the health worker after a restart.
-  const thumbnail = await renderStlThumbnail(generationId);
-  if (!getGeneration(generationId)) {
+  if (db.inTransaction) throw new Error("Mesh saves require an independent transaction");
+  const checkOwner = () => {
+    if (!getOwnedProject(projectId, identity)) throw new Error("Project not found");
+  };
+  // A reservation is durable before the rename. Death between rename and
+  // SQLite commit leaves one known path to replace on retry or unlink on delete.
+  const claim = db.transaction(() => {
+    checkOwner();
+    const existing = receipt(projectId, id);
+    if (existing?.committed)
+      return { saved: savedChild(projectId, existing.parent_id, existing.generation_id, acceptMaterialChange, selectedId) };
+
+    const preview = readMeshPreview(projectId, id);
+    if (preview.id !== id)
+      throw new Error("Invalid mesh preview");
+    if (preview.savedId && !existing) {
+      // Upgrade an old file-only marker only after validating the full lineage.
+      const saved = savedChild(projectId, preview.parent, preview.savedId, acceptMaterialChange, selectedId);
+      db.prepare(`INSERT INTO mesh_saves(project_id, preview_id, parent_id, generation_id, fingerprint, expires_at, committed)
+        VALUES (?, ?, ?, ?, '', 0, 1)`).run(projectId, id, preview.parent, saved.id);
+      return { saved };
+    }
+    if (preview.report.can_save !== true || (preview.report.operation === "repair" && preview.report.material_change))
+      throw new Error("Repair is incomplete; the original has been retained");
+    const refusal = contactRefusal(preview.report);
+    if (refusal) throw new Error(refusal);
+    requireConsent(preview.report, acceptMaterialChange, preview.parent, selectedId, preview.original);
+    const parent = getGeneration(preview.parent);
+    if (!parent || parent.project_id !== projectId || !parent.has_stl)
+      throw new Error("Source version no longer exists");
+    const output = fs.readFileSync(file(projectId, id, "stl"));
+    if (!output.length) throw new Error("The edited STL is empty");
+    if (preview.report.operation === "cavities")
+      verifyCavities(preview.report, fs.readFileSync(stlPath(parent.id)), previewBytes(projectId, id, true), output);
+    const fingerprint = rawDigest(Buffer.from(JSON.stringify([preview, rawDigest(output)])));
+    if (existing && (existing.parent_id !== parent.id || existing.fingerprint !== fingerprint))
+      throw new Error("Preview changed; generate another preview");
+    const generationId = existing?.generation_id ?? randomUUID();
+    if (!existing)
+      db.prepare(`INSERT INTO mesh_saves(project_id, preview_id, parent_id, generation_id, fingerprint, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?)`).run(projectId, id, parent.id, generationId, fingerprint, preview.created + TTL);
+    return { generationId, preview, output };
+  }).immediate();
+  if (claim.saved) return claim.saved;
+
+  const { generationId, preview, output } = claim;
+  const replay = db.transaction(() => {
+    checkOwner();
+    const current = receipt(projectId, id);
+    if (!current || current.generation_id !== generationId || current.parent_id !== preview.parent)
+      throw new Error("Preview no longer available");
+    if (current.committed)
+      return savedChild(projectId, current.parent_id, generationId, acceptMaterialChange, selectedId);
+    const parent = getGeneration(preview.parent);
+    if (!parent || parent.project_id !== projectId || !parent.has_stl || getGeneration(generationId))
+      throw new Error("Source or destination changed");
+    if (Date.now() - preview.created > TTL) throw new Error("Preview expired; generate another preview");
+
+    const staged = file(projectId, id, "publishing");
+    const dest = stlPath(generationId);
+    try {
+      fs.writeFileSync(staged, output, { flush: true });
+      fs.renameSync(staged, dest);
+      const directory = fs.openSync(path.dirname(dest), "r");
+      try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+      addGeneration(projectId, "", true, false, null, generationId,
+        parent.source === "imported" ? "imported" : "trellis", parent.method);
+      setMeshMetadata(generationId, {
+        parent: parent.id,
+        report: JSON.stringify({ ...preview.report, from_original: preview.original }),
+      });
+      touchProject(projectId);
+      const committed = db.prepare("UPDATE mesh_saves SET committed = 1 WHERE project_id = ? AND preview_id = ?")
+        .run(projectId, id);
+      if (committed.changes !== 1) throw new Error("Mesh save was interrupted");
+    } catch (error) {
+      // Remove only while still holding the writer lock. Commit errors and
+      // process exits leave the durable reservation available for recovery.
+      if (db.inTransaction) {
+        fs.rmSync(staged, { force: true });
+        fs.rmSync(dest, { force: true });
+      }
+      throw error;
+    }
+  }).immediate();
+  if (replay) return replay;
+
+  // Older readers only know the file marker. It is a cache, never our commit point.
+  const marker = metadata(projectId, id, preview.report.operation === "cavities");
+  try {
+    fs.writeFileSync(marker + ".tmp", JSON.stringify({ ...preview, savedId: generationId }));
+    fs.renameSync(marker + ".tmp", marker);
+  } catch {
+    console.warn("[mesh] Could not cache the committed preview ID");
+  }
+  // Renderer recovery can run separately after a crash. Never hold a writer lock here.
+  let thumbnail = false;
+  try {
+    thumbnail = await renderStlThumbnail(generationId);
+  } catch {
+    console.warn("[mesh] Saved STL thumbnail deferred to preview recovery");
+  }
+  if (thumbnail) db.prepare("UPDATE generations SET has_thumbnail = 1 WHERE id = ?").run(generationId);
+  const saved = getGeneration(generationId);
+  if (!saved) {
     fs.rmSync(stlPath(generationId), { force: true });
     fs.rmSync(thumbnailPath(generationId), { force: true });
     throw new Error("The saved version was deleted during rendering");
   }
-  if (thumbnail) db.prepare("UPDATE generations SET has_thumbnail = 1 WHERE id = ?").run(generationId);
-  return getGeneration(generationId);
+  return saved;
 }

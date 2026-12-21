@@ -78,6 +78,19 @@ function migrate(db: Database.Database) {
       created_at INTEGER NOT NULL
     );
 
+    -- Reserve a publication path before touching the filesystem. A committed
+    -- receipt outlives its preview, even when the client loses the response.
+    CREATE TABLE IF NOT EXISTS mesh_saves (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      preview_id TEXT NOT NULL,
+      parent_id TEXT NOT NULL,
+      generation_id TEXT NOT NULL UNIQUE,
+      fingerprint TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      committed INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(project_id, preview_id)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_messages_project ON messages(project_id);
     CREATE INDEX IF NOT EXISTS idx_generations_project ON generations(project_id);
   `);
