@@ -224,10 +224,11 @@ data:
     );
     NODE
 
-    printf '{"createdAt":"%s","source":"stlhub-data","node":"pragmatic","imageDigest":"%s"}\n' \
-      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      'sha256:d7a365d6d9faaaf6cb8d4ea6ea20a5f1c0297582bc38b016177b19ff632eecdd' \
-      > "${stage}/manifest.json"
+    # The mount can move independently of this ConfigMap. Identify the
+    # snapshot by its bytes. Deployment identity belongs to the Job receipt.
+    snapshot=$(sha256sum "${stage}/app.db")
+    printf '{"createdAt":"%s","source":"app.db","databaseSha256":"%s","node":null,"imageDigest":null}\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${snapshot%% *}" > "${stage}/manifest.json"
 
     tar -C "${stage}" -czf "${partial}" .
     tar -tzf "${partial}" >/dev/null

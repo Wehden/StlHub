@@ -87,6 +87,11 @@ function backup(t, mode) {
   execFileSync('tar', ['-C', 'restore', '-xzf', archive], {cwd:root});
   const restore = path.join(root, 'restore');
   const read = name => fs.readFileSync(path.join(restore, name), 'utf8');
+  const metadata = JSON.parse(read('manifest.json'));
+  assert.equal(metadata.node, null);
+  assert.equal(metadata.imageDigest, null);
+  assert.equal(metadata.databaseSha256,
+    createHash('sha256').update(fs.readFileSync(path.join(restore,'app.db'))).digest('hex'));
   assert.equal(read('stl/source.stl'), 'input');
   if (mode === 'stl-current') {
     assert.equal(read('stl/child.stl'), 'saved');
