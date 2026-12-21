@@ -1,4 +1,3 @@
-import { hasFramedSource } from "@/lib/trellisFrame";
 import { listReferenceSets } from "@/lib/referenceChoices";
 import { recoverMissingPreview } from "@/lib/previewRecovery";
 import { withAuthenticatedAdmission } from "@/lib/releaseControl";
@@ -6,18 +5,23 @@ import { listBuildTasks } from "@/lib/buildTasks";
 import { requestIdentity, authenticationRequired, privateJson } from "@/lib/identity";
 import { deleteProjectCompletely } from "@/lib/projectDeletion";
 import {
-  getGenerations,
+  getGenerations as generationRows,
   getMessages,
   getOwnedProject,
   listJobs,
   renameProject,
   setProjectModel,
 } from "@/lib/queries";
+import { withOriginalAccess } from "@/lib/trellisFrame";
 import { isModelChoice } from "@/lib/modelChoices";
 import { modelAvailability } from "@/lib/design";
 import { IMAGE_MODELS, buildMethods, defaultImageModel } from "@/lib/methods";
 
 export const runtime = "nodejs";
+
+function getGenerations(id: string) {
+  return generationRows(id).map(withOriginalAccess);
+}
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const identity = requestIdentity(request);
@@ -32,12 +36,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   return privateJson({
     project,
     messages: getMessages(id),
-    generations: getGenerations(id).map(row => ({
-      ...row,
-      // Only readers that understand this frame may offer the archived GLB.
-      raw_available: row.stl_frame === null ? row.raw_available : Number(hasFramedSource(row)),
-      original_sha256: undefined,
-    })),
+    generations: getGenerations(id),
     jobs: listJobs(id),
     tasks: listBuildTasks(id),
     referenceSets: listReferenceSets(id),

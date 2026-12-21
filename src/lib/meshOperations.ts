@@ -2,7 +2,7 @@ import { db } from "./db";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { hasFramedSource, rawDigest, toPrintFrame, verifySmoothedPair } from "./trellisFrame";
+import { withOriginalAccess, rawDigest, toPrintFrame, verifySmoothedPair } from "./trellisFrame";
 import { operateMesh } from "./mesh";
 import { editDirectory, originalPath, stlPath, thumbnailPath } from "./storage";
 import {
@@ -70,21 +70,22 @@ export async function previewMeshOperation(
 ) {
   if (!getOwnedProject(projectId, identity))
     throw new Error("Project not found");
-  const parent = getGeneration(parentId);
+  const sourceRow = getGeneration(parentId);
+  const parent = sourceRow && withOriginalAccess(sourceRow);
   if (!parent || parent.project_id !== projectId || !parent.has_stl)
     throw new Error("Version not found");
-  const framed = original && hasFramedSource(parent);
-  if (original && !framed && (!parent.raw_available || parent.stl_frame !== null || parent.original_sha256 !== null))
+  if (original && !parent.raw_available)
     throw new Error(
       "Original reconstruction is not available for this version",
     );
   const source = original ? originalPath(parent.id) : stlPath(parent.id);
+  const framed = original && parent.stl_frame !== null;
   if (framed && (rotation !== undefined || !["repair", "smooth"].includes(operation)))
     throw new Error("Choose repair or smoothing to use the original model.");
   if (framed && !fs.existsSync(source))
     throw new Error("The original model is unavailable. Use the saved STL.");
   const bytes = fs.readFileSync(source);
-  if (framed && rawDigest(bytes) !== parent.original_sha256)
+  if (framed && rawDigest(bytes) !== sourceRow.original_sha256)
     throw new Error("The original model changed. Use the saved STL.");
   const result = await operateMesh(
     bytes,
