@@ -26,6 +26,7 @@ type ViewerProps = {
   report?: MeshReport | OperationReport | StlCheck;
   checkTarget?: CheckTarget;
   repair?: ReactNode;
+  thicken?: ReactNode;
   url: string;
   colorUrl?: string;
   showMeasurements?: boolean;
@@ -63,7 +64,7 @@ function checkPreview(geometry: BufferGeometry) {
   throw new Error("Empty preview");
 }
 
-function LoadedViewer({ url, repair, colorUrl, showMeasurements, previewSide, report, layerVersion, checkTarget, onPreviewStatus }: ViewerProps) {
+function LoadedViewer({ url, repair, thicken, colorUrl, showMeasurements, previewSide, report, layerVersion, checkTarget, onPreviewStatus }: ViewerProps) {
   const rendered = useRef(false);
   const focusResult = useRef(false);
   const keepSource = !!layerVersion || !!checkTarget;
@@ -225,15 +226,16 @@ function LoadedViewer({ url, repair, colorUrl, showMeasurements, previewSide, re
           {saved && <SectionInspector key={saved.uuid} geometry={saved} previewSide={previewSide} />}
         </div>
       )}
-      {report && <PrintCheck report={report} repair={repair} headingRef={heading => {
+      {report && <PrintCheck report={report} repair={repair} thicken={thicken} headingRef={heading => {
         if (heading && focusResult.current && "schema" in report) {
           focusResult.current = false;
           heading.focus();
         }
       }} inspect={canInspect && (
-        <button className="rounded-md border border-amber-300/60 min-h-11 px-3 py-1 text-sm text-amber-100 hover:bg-amber-400/10" aria-pressed={active}
+        <button className={thicken ? "min-h-11 text-sm text-amber-100 underline underline-offset-4"
+          : "rounded-md border border-amber-300/60 min-h-11 px-3 py-1 text-sm text-amber-100 hover:bg-amber-400/10"} aria-pressed={active}
           onClick={() => { setInspect(!active); setFailed(false); setSpots(null); }}>
-          {active ? "Hide thin spots" : "Show thin spots"}
+          {active ? "Hide" : "Show"} <span className={thicken ? "sr-only" : undefined}>thin </span>spots
         </button>
       )} />}
       {active && <div className="flex flex-wrap items-center gap-2 px-3 py-2">
@@ -247,7 +249,7 @@ function LoadedViewer({ url, repair, colorUrl, showMeasurements, previewSide, re
   );
 }
 
-export function ModelViewer({ url, repair, colorUrl, showMeasurements, previewSide, report, layerVersion, checkTarget, onPreviewStatus }: Omit<ViewerProps, "url"> & { url: string | null }) {
+export function ModelViewer({ url, repair, thicken, colorUrl, showMeasurements, previewSide, report, layerVersion, checkTarget, onPreviewStatus }: Omit<ViewerProps, "url"> & { url: string | null }) {
   if (!url) {
     return (
       <div className="flex min-h-56 items-center justify-center text-sm text-neutral-500">
@@ -255,5 +257,5 @@ export function ModelViewer({ url, repair, colorUrl, showMeasurements, previewSi
       </div>
     );
   }
-  return <LoadedViewer checkTarget={checkTarget} repair={repair} onPreviewStatus={onPreviewStatus} key={url + (layerVersion?.id ?? "")} layerVersion={layerVersion} report={report} url={url} colorUrl={colorUrl} showMeasurements={showMeasurements} previewSide={previewSide} />;
+  return <LoadedViewer checkTarget={checkTarget} repair={repair} thicken={thicken} onPreviewStatus={onPreviewStatus} key={url + (layerVersion?.id ?? "")} layerVersion={layerVersion} report={report} url={url} colorUrl={colorUrl} showMeasurements={showMeasurements} previewSide={previewSide} />;
 }

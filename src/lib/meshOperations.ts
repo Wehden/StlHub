@@ -62,6 +62,21 @@ export function previewBytes(projectId: string, id: string, original = false) {
     file(projectId, id, original ? "original.stl" : "stl"),
   );
 }
+// A partial worker response must not publish an edit that crashes either
+// the comparison or the saved version when the report is displayed.
+function completeThickeningReport(report: OperationReport) {
+  const strings = (value: unknown) => Array.isArray(value) && value.every(s => typeof s === "string");
+  const q = report.quality;
+  return !report.resize && report.input_watertight === true &&
+    [report.faces_in, report.faces_out].every(n => Number.isSafeInteger(n) && n > 0) &&
+    Number.isFinite(report.p95_displacement_mm) && report.p95_displacement_mm >= 0 &&
+    Number.isFinite(report.max_displacement_mm) && report.max_displacement_mm >= report.p95_displacement_mm &&
+    typeof report.displacement_measure === "string" &&
+    (report.volume_change_pct === null || Number.isFinite(report.volume_change_pct)) &&
+    strings(report.details) && strings(report.warnings) && strings(q?.warnings) && strings(q?.unchecked) &&
+    q?.degenerate_faces === 0 && q.boundary_edges === 0 && q.nonmanifold_edges === 0;
+}
+
 export async function previewMeshOperation(
   projectId: string,
   identity: string,
@@ -100,7 +115,8 @@ export async function previewMeshOperation(
   if (operation === "thicken") {
     const { thicken, quality, watertight, material_change, can_save } = result.report;
     const screen = quality?.thin_region_screen;
-    if (result.report.operation !== operation || !thicken || thicken.offset_mm !== 0.45 || thicken.pitch_mm !== 0.15 ||
+    if (result.report.operation !== operation || !completeThickeningReport(result.report) ||
+        !thicken || thicken.offset_mm !== 0.45 || thicken.pitch_mm !== 0.15 ||
         !Number.isSafeInteger(thicken.genus_before) || !Number.isSafeInteger(thicken.genus_after) ||
         thicken.genus_after < 0 || thicken.genus_after > thicken.genus_before ||
         !dimensions(thicken.before_mm) || !dimensions(thicken.after_mm) || watertight !== true ||
