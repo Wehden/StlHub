@@ -260,3 +260,51 @@ def test_closed_assembly_keeps_disjoint_speck_verbatim(tmp_path):
     original, result, report = run(tmp_path, source)
     assert report.bodies_out == 2 and not report.dropped_bodies
     np.testing.assert_array_equal(result.triangles, original.triangles.astype(np.float32))
+
+
+def point_contacts():
+    model = trimesh.creation.box(extents=(120, 60, 60)).subdivide().subdivide()
+    corners = ((np.abs(model.vertices[:, 0]) == 30) & (model.vertices[:, 1] == 0)
+               & (np.abs(model.vertices[:, 2]) == 30))
+    model.vertices[corners, 2] = 0
+    model.merge_vertices()
+    assert model.is_volume and c.count_components(model) == 1
+    return model
+
+
+def test_closed_source_keeps_its_contacts_with_warning(tmp_path):
+    baseline, final, report = run(tmp_path, point_contacts())
+    assert np.array_equal(baseline.triangles, final.triangles)
+    assert report.quality["singular_vertices"] == 2
+    assert report.quality["status"] == "needs_review"
+    assert not any(r.result == "applied" for r in report.rungs)
+
+
+@pytest.mark.parametrize("voxel", [False, True])
+def test_serialized_point_contacts_refuse_proposal_and_reassess_source(tmp_path, monkeypatch, voxel):
+    model = point_contacts()
+    source = model.copy()
+    source.update_faces(np.arange(len(model.faces)-1))
+    candidate = model.apply_scale(.5)
+    monkeypatch.setattr(c, "_propose", lambda *args: candidate)
+    monkeypatch.setattr(c, "check_surface", lambda *args: None)
+    attempted = []
+    def rebuild(*args):
+        attempted.append(True)
+        return candidate, c.Rung("voxel remesh", "applied", "rebuilt")
+    monkeypatch.setattr(c, "rung_voxel_remesh", rebuild)
+    result = run(tmp_path, source, allow_voxel_remesh=voxel)
+    assert_rollback(result)
+    assert bool(attempted) == voxel
+    report = result[2]
+    assert "touch only at a point" in report.refused
+    assert report.quality["singular_vertices"] is None
+    assert report.quality["boundary_edges"] == 3
+
+
+@pytest.mark.parametrize("missing", [None, False, -1, "0"])
+def test_unknown_contact_evidence_is_never_zero(monkeypatch, missing):
+    from app import quality
+    monkeypatch.setattr(quality, "assess", lambda _: dict(degenerate_faces=0, singular_vertices=missing))
+    with pytest.raises(c.Refusal, match="point contacts"):
+        c._check_candidate(trimesh.creation.box(), float("inf"))
