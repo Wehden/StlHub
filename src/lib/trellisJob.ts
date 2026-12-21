@@ -1,4 +1,4 @@
-import { collectTerminalMeshJobs } from "./meshCollection";
+import { collectTerminalMeshJobs, NOT_ADMITTED_STAGE } from "./meshCollection";
 import { trackAcceptedWork } from "./releaseControl";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,6 +10,7 @@ import { renderStlThumbnail } from "./openscad";
 import {
   acknowledgeRemoteJob,
   MeshTerminalError,
+  ExportAdmissionError,
   fetchJobStl,
   getRemoteJob,
   submitTrellisJob,
@@ -103,6 +104,12 @@ export async function startTrellisJob(
       progress: 0,
     });
   } catch (err) {
+    if (err instanceof ExportAdmissionError) {
+      // Only the initial submission can use this response. Keep the original
+      // reference and deterministic ID for an explicit retry. No stop proof.
+      updateJob(job.id, { status: "error", stage: NOT_ADMITTED_STAGE, error: err.message });
+      return getJob(job.id)!;
+    }
     // The provider may have accepted the deterministic ID before a response was lost.
     updateJob(job.id, { stage: "confirming reconstruction submission" });
     console.warn(`[trellis] submission response unavailable for ${job.id}: ${String(err)}`);
@@ -121,8 +128,9 @@ export async function retryPendingSubmission(job: JobRow): Promise<JobRow | null
   const image = fs.readFileSync(referencePath(job.id));
   // Start a new observation window for this explicit retry. Persist before the
   // request so a crash or lost response leaves the same ID under observation.
+  // Advance the window even for a retry within the original millisecond.
   db.prepare(`UPDATE jobs SET status = 'queued', stage = 'confirming reconstruction submission',
-    error = NULL, poll_failing_since = NULL, created_at = ?, mesh_acked = 0 WHERE id = ?`)
+    error = NULL, poll_failing_since = NULL, created_at = MAX(created_at + 1, ?), mesh_acked = 0 WHERE id = ?`)
     .run(Date.now(), job.id);
   try {
     await submitTrellisJob(image, submission.filename, submission.options, job.id);
@@ -173,6 +181,13 @@ export function ensureWatcher(): void {
   globalThis.__stlhubJobWatcher = timer;
 }
 
+// A poll may outlive the admission response or an explicit same-ID retry.
+function isCurrentPoll(job: JobRow): boolean {
+  const current = getJob(job.id);
+  return !!current && (current.status === "queued" || current.status === "running")
+    && current.remote_job_id === job.remote_job_id && current.created_at === job.created_at;
+}
+
 let ticking = false;
 
 async function tick(): Promise<void> {
@@ -182,11 +197,13 @@ async function tick(): Promise<void> {
     const active = listActiveJobs();
 
     for (const job of active) {
+      if (!isCurrentPoll(job)) continue;
       try {
         await trackAcceptedWork(() => advance(job));
         // A poll that succeeds ends any failure streak.
-        if (job.poll_failing_since !== null) updateJob(job.id, { poll_failing_since: null });
+        if (job.poll_failing_since !== null && isCurrentPoll(job)) updateJob(job.id, { poll_failing_since: null });
       } catch (err) {
+        if (!isCurrentPoll(job)) continue;
         const message = err instanceof Error ? err.message : "Job failed while being watched.";
 
         // The service answered and the job is gone for good.
@@ -240,8 +257,8 @@ async function advance(job: JobRow): Promise<void> {
   }
 
   const remote = await getRemoteJob(job.remote_job_id);
+  if (!isCurrentPoll(job)) return;
   db.prepare("UPDATE jobs SET mesh_submission_json = NULL WHERE id = ?").run(job.id);
-  if (!getJob(job.id)) return;
 
   if (remote.status === "error") {
     failJob(job.id, remote.error ?? "The mesh service reported an error.");
@@ -343,6 +360,7 @@ export function describeOutcome(report: import("./mesh").MeshReport | null): str
     `- Bodies: ${report.bodies_in} in, ${report.bodies_out} out`,
     `- Faces: ${report.faces_in.toLocaleString()} in, ${report.faces_out.toLocaleString()} out`,
   ];
+  if (report.export_mode === "surface-v1") lines.push("- TRELLIS export mode: surface-v1");
   if (report.volume_drift_pct !== null) {
     lines.push(`- Volume drift: ${report.volume_drift_pct.toFixed(4)}%`);
   }

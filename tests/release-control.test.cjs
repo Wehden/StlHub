@@ -80,7 +80,7 @@ test('release collection acknowledges recorded safe errors and persists retry pr
   q.updateJob(j.id,{status:'error',remote_job_id:j.id});
   const originalFetch=global.fetch, acknowledgements=[];
   try {
-    global.fetch=async(url,init)=>{
+    global.fetch=async(url)=>{
       if(String(url).endsWith('/activity')) return Response.json({active:0,uncollected:0,recovery_held:false});
       if(String(url).endsWith('/ack')) { acknowledgements.push(String(url)); return Response.json({ok:true}); }
       return Response.json({status:'error',retry_safe:true});
@@ -242,3 +242,114 @@ test('never-confirmed submission retries the same ID, reference, and options',as
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM jobs WHERE project_id=?').get(p.id).n,1);
   } finally {global.fetch=originalFetch;clearInterval(global.__stlhubJobWatcher);global.__stlhubJobWatcher=undefined;}
 });
+
+test('only a matching first-call export rejection is definitive, no stopped proof on replay', async () => {
+  const trellis = require('../.test-build/lib/trellisJob');
+  const p = q.createProject('owner@example.invalid', 'surface export', 'auto');
+  const original = global.fetch;
+  const submitted = [];
+  let match = true;
+  try {
+    const polled = [];
+    global.fetch = async (url, init) => {
+      if (!init?.body) {
+        polled.push(String(url).split('/').pop());
+        return new Response('', {status:404});
+      }
+      const key = init.body.get('request_id');
+      submitted.push(key);
+      return Response.json({detail: {code:'export_unavailable_before_admission', request_id:match ? key : 'different'}}, {status:503});
+    };
+    const rejected = await trellis.startTrellisJob(p.id, Buffer.from('ref'), 'ref.png');
+    assert.equal(rejected.status, 'error');
+    assert.match(rejected.error, /could not confirm support/);
+    match = false;
+    const lost = await trellis.startTrellisJob(p.id, Buffer.from('ref'), 'ref.png');
+    assert.equal(lost.stage, 'confirming reconstruction submission');
+    q.failJob(lost.id, 'receipt unavailable');
+    match = true;
+    const replay = await trellis.retryPendingSubmission(q.getJob(lost.id));
+    assert.equal(replay.stage, 'confirming reconstruction submission');
+    assert.deepEqual(submitted, [rejected.id, lost.id, lost.id]);
+    const collect = require('../.test-build/lib/meshCollection').collectTerminalMeshJobs;
+    q.failJob(lost.id, 'replay still uncertain');
+    await collect();
+    await collect();
+    assert.equal(polled.filter(id => id === rejected.id).length, 0);
+    assert.equal(polled.filter(id => id === lost.id).length, 2);
+    for (const job of [rejected, lost]) {
+      const row = db.prepare('SELECT mesh_retry_safe, mesh_acked, mesh_submission_json FROM jobs WHERE id=?').get(job.id);
+      assert.equal(row.mesh_retry_safe, 0);
+      assert.equal(row.mesh_acked, 0);
+      assert.ok(row.mesh_submission_json);
+    }
+    const retry = await trellis.retryPendingSubmission(rejected);
+    assert.equal(submitted.at(-1), rejected.id);
+    assert.equal(retry.stage, 'confirming reconstruction submission');
+    q.failJob(rejected.id, 'explicit retry unconfirmed');
+    await collect();
+    assert.equal(polled.filter(id => id === rejected.id).length, 1);
+  } finally {
+    global.fetch = original;
+    clearInterval(global.__stlhubJobWatcher);
+    global.__stlhubJobWatcher = undefined;
+  }
+});
+
+test('only a confirmed surface report labels the saved reconstruction', () => {
+  const { describeOutcome } = require('../.test-build/lib/trellisJob');
+  const report = { watertight: true, bodies_in: 1, bodies_out: 1, faces_in: 12, faces_out: 12,
+    volume_drift_pct: null, rungs: [], refused: null };
+  assert.doesNotMatch(describeOutcome(report), /surface-v1/);
+  assert.match(describeOutcome({...report, export_mode: 'surface-v1'}), /TRELLIS export mode: surface-v1/);
+});
+
+for (const [pollStatus, retry] of [[404, false], [503, false], [503, true], [200, true]]) {
+  test(`delayed GET ${pollStatus} cannot overwrite ${retry ? 'same-ID retry' : 'first refusal'}`, async () => {
+    const trellis = require('../.test-build/lib/trellisJob');
+    const { collectTerminalMeshJobs, NOT_ADMITTED_STAGE } = require('../.test-build/lib/meshCollection');
+    const project = q.createProject('owner@example.invalid', 'delayed poll', 'auto');
+    const originalFetch = global.fetch, originalTimer = global.setInterval, now = Date.now;
+    const admission = Promise.withResolvers(), poll = Promise.withResolvers(), started = Promise.withResolvers();
+    let runTick, id, gets = 0;
+    try {
+      const clock = now();
+      Date.now = () => clock; // A retry can start in the same millisecond.
+      global.setInterval = callback => { runTick = callback; return {}; };
+      trellis.ensureWatcher();
+      global.setInterval = originalTimer;
+      global.fetch = async (url, init) => {
+        if (init?.method === 'POST') {
+          if (id) return Response.json({job_id:id});
+          id = init.body.get('request_id');
+          return admission.promise;
+        }
+        if (String(url).endsWith('/jobs/' + id) && ++gets === 1) {
+          started.resolve();
+          return poll.promise;
+        }
+        return new Response('', {status:404});
+      };
+      const result = trellis.startTrellisJob(project.id, Buffer.from('ref'), 'ref.png');
+      runTick();
+      await started.promise;
+      admission.resolve(Response.json({detail:{code:'export_unavailable_before_admission', request_id:id}}, {status:503}));
+      const rejected = await result;
+      assert.equal(rejected.stage, NOT_ADMITTED_STAGE);
+      if (retry) await trellis.retryPendingSubmission(rejected);
+      const before = q.getJob(id);
+      poll.resolve(Response.json({status:'running', progress:0.4}, {status:pollStatus}));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(q.getJob(id), before);
+      await collectTerminalMeshJobs();
+      await collectTerminalMeshJobs();
+      assert.equal(gets, 1);
+    } finally {
+      global.setInterval = originalTimer;
+      global.fetch = originalFetch;
+      Date.now = now;
+      global.__stlhubJobWatcher = undefined;
+      if (id) db.prepare('DELETE FROM jobs WHERE id=?').run(id);
+    }
+  });
+}
