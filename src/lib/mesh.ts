@@ -118,11 +118,18 @@ export async function submitTrellisJob(
   if (options.decimationTarget !== undefined) {
     form.append("decimation_target", String(options.decimationTarget));
   }
-  return request<{ job_id: string }>("/jobs", { method: "POST", body: form });
+  const submitted = await request<{ job_id: string }>("/jobs", { method: "POST", body: form });
+  if (requestId && submitted?.job_id !== requestId)
+    throw new Error("The mesh service did not confirm this submission ID.");
+  return submitted;
 }
 
 export async function getRemoteJob(remoteJobId: string): Promise<RemoteJobStatus> {
-  return request<RemoteJobStatus>(`/jobs/${encodeURIComponent(remoteJobId)}`);
+  const job = await request<RemoteJobStatus>(`/jobs/${encodeURIComponent(remoteJobId)}`);
+  // Only the requested job can provide completion or safe retry evidence.
+  if (job?.job_id !== remoteJobId || !["queued", "running", "done", "error"].includes(job.status))
+    throw new Error("The mesh service did not confirm this job's status.");
+  return job;
 }
 
 /** The conditioned, printable STL. Only valid once the job reports `done`. */
