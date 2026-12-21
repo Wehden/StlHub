@@ -11,7 +11,7 @@ export function sectionBuffer(faces: number) {
 export type SectionBuffer = ReturnType<typeof sectionBuffer>;
 
 export function scanTriangles(vertices: Float32Array, normal: number, plane: number,
-  start: number, end: number, out: SectionBuffer) {
+  start: number, end: number, out: SectionBuffer, oriented = false) {
   const [u, v] = sectionAxes(normal);
   const points = out.segments;
   for (let i = start * 9; i < end * 9; i += 9) {
@@ -35,6 +35,15 @@ export function scanTriangles(vertices: Float32Array, normal: number, plane: num
       } else if (x !== px || y !== py) {
         if (out.count >= limit) throw new Error("Section too dense. Try another cut.");
         const offset = 4 * out.count++;
+        // On a horizontal section, the downward edge starts the segment
+        // that has material on its left for outward-facing triangles.
+        if (oriented && normal === 2 && from > plane) {
+          points[offset] = px;
+          points[offset + 1] = py;
+          points[offset + 2] = x;
+          points[offset + 3] = y;
+          continue;
+        }
         points[offset] = x;
         points[offset + 1] = y;
         points[offset + 2] = px;
