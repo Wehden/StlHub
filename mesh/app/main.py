@@ -13,7 +13,7 @@ import os
 import threading
 import time
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from . import durable_trellis, jobs, trellis
@@ -198,6 +198,7 @@ _operation_lock = jobs.surface_work_lock
 
 @app.post("/operations")
 async def mesh_operation(
+    request: Request,
     mesh: UploadFile = File(...),
     operation: str = Form(...),
     strength: str = Form("medium"),
@@ -207,7 +208,14 @@ async def mesh_operation(
     import base64, json, signal, subprocess, sys, tempfile
     from pathlib import Path
 
-    if operation not in {"repair", "smooth", "orient", "solidify", "resize", "thicken"} or strength not in {
+    form = await request.form()
+    inspecting = operation == "inspect"
+    if "inspect" in form.getlist("operation"):
+        # Reject even explicit defaults and duplicate fields.
+        if (sorted(key for key, _ in form.multi_items()) != ["mesh", "operation"]
+                or Path(mesh.filename or "").suffix.lower() != ".stl"):
+            raise HTTPException(400, "Inspection requires an STL without edit parameters")
+    if operation not in {"inspect", "repair", "smooth", "orient", "solidify", "resize", "thicken"} or strength not in {
         "light",
         "medium",
         "strong",
@@ -268,7 +276,7 @@ async def mesh_operation(
                 env={**os.environ, "OPENBLAS_NUM_THREADS": "1"},
             )
             try:
-                process.wait(timeout=180)
+                process.wait(timeout=60 if inspecting else 180)
             finally:
                 # MeshFix is a grandchild; terminate the entire group on timeout.
                 try:
@@ -277,13 +285,19 @@ async def mesh_operation(
                     pass
                 process.wait()
             if process.returncode or not report.exists():
+                if inspecting:
+                    raise HTTPException(422, "Could not inspect this STL")
                 refusal = report.with_suffix(".refusal")
                 if operation in {"thicken", "solidify"} and refusal.is_file():
                     raise HTTPException(422, f"{refusal.read_text()}. Original retained.")
                 if operation == "thicken":
                     raise HTTPException(422, "Could not verify the thicker shell. Original retained.")
                 raise HTTPException(422, "Mesh operation failed; original retained")
+            if inspecting and report.stat().st_size > 16 * 1024:
+                raise HTTPException(422, "Invalid inspection report")
             result = json.loads(report.read_text())
+            if inspecting:
+                return result
             if operation in {"repair", "solidify", "thicken"} and result["watertight"]:
                 if result["quality"]["degenerate_faces"]:
                     raise HTTPException(422, "Collapsed triangles remain. Original retained.")

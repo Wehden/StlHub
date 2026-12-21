@@ -119,6 +119,7 @@ export type MeshQuality = {
   unchecked: string[];
   surface_components: number;
   singular_vertices?: number | null;
+  degenerate_faces?: number;
   boundary_edges: number;
   nonmanifold_edges: number;
   thin_region_screen?: {
@@ -126,6 +127,7 @@ export type MeshQuality = {
     hits: number;
     screening_distance_mm: number;
     below_screening_distance: number;
+    p05_mm?: number | null;
     median_mm: number | null;
   } | null;
 };

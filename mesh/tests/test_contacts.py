@@ -162,8 +162,8 @@ def test_repair_checks_serialized_result_even_after_in_memory_split(tmp_path, mo
         trimesh.creation.box(extents=[10] * 3).apply_translation([10, 10, 10]),
     ])
     assert quality._singular_vertices(split) == 0
-    monkeypatch.setattr(operations, "load_mesh",
-                        lambda path: split if path == source else load_mesh(path))
+    from app import inspection
+    monkeypatch.setattr(inspection, "load_saved_stl", lambda path: (split, "fixture"))
     report = operations.operate(source, tmp_path / "out.stl", "repair")
     assert report["quality"]["singular_vertices"] == 1
     assert not report["can_save"]

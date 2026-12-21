@@ -31,6 +31,7 @@ import tempfile
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path
 
 import numpy as np
@@ -168,13 +169,14 @@ class ConditionReport:
         }
 
 
-def load_mesh(path: Path) -> trimesh.Trimesh:
+def load_mesh(path: Path | BytesIO) -> trimesh.Trimesh:
     """Load a GLB (or any trimesh-readable file) as one concatenated mesh.
 
     TRELLIS returns a textured GLB, which trimesh reads as a Scene. Printing wants
     geometry only, so the scene graph is flattened and materials discarded.
     """
-    loaded = trimesh.load(str(path), process=False)
+    loaded = (trimesh.load(path, file_type="stl", process=False) if isinstance(path, BytesIO)
+              else trimesh.load(str(path), process=False))
     if isinstance(loaded, trimesh.Scene):
         if len(loaded.geometry) == 0:
             raise ValueError("The reconstructed file contains no geometry.")

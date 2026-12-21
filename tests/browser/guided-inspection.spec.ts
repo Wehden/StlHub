@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test, expect, type Page } from "@playwright/test";
 
@@ -626,4 +627,126 @@ test("point contacts preserve wall warnings and constrain only the affected edit
   await expect(warning).toHaveCount(0);
   await page.getByRole("button", {name:"Thicken walls"}).click();
   await expect(page.getByRole("button", {name:"Preview change"})).toBeEnabled();
+});
+
+const digest = (input: string | Buffer) => createHash("sha256").update(input).digest("hex");
+const inspection = {
+  schema:1, flat:false, sha256:digest(stl), faces:4, watertight:true, winding_consistent:true, positive_volume:true,
+  quality:{ status:"basic_topology_passed", boundary_edges:0, nonmanifold_edges:0, surface_components:1,
+    singular_vertices:0, degenerate_faces:0, warnings:[], unchecked:["supports"],
+    thin_region_screen:{samples:256,hits:256,screening_distance_mm:0.4,below_screening_distance:0,p05_mm:1,median_mm:1} },
+};
+
+test("inspect an ASCII import on a phone without touching the checklist or changing versions", async ({page})=>{
+  await page.setViewportSize({width:320,height:700});
+  await fixture(page);
+  let calls=0;
+  const raw = stl.toUpperCase();
+  await page.route("**/api/files/version-a/stl?*",route=>route.fulfill({body:raw,contentType:"model/stl"}));
+  await page.route("**/api/files/*/check", async route=>{
+    expect(route.request().headers()["x-stl-sha256"]).toEqual(digest(raw));
+    expect(route.request().method()).toBe("POST");
+    calls++;
+    await route.fulfill({json:{generation:"version-a",result:{...inspection,sha256:digest(raw)}}});
+  });
+  await select(page,1);
+  await guided(page);
+  const checkbox=page.getByRole("checkbox",{name:"I inspected the shape"});
+  await checkbox.check();
+  const button=page.getByRole("button",{name:"Check this STL"});
+  await expect(button).toBeEnabled();
+  expect(calls).toBe(0);
+  await button.press("Enter");
+  await expect(page.getByText("No issues found in these checks")).toBeFocused();
+  await expect(checkbox).toBeChecked();
+  await expect(page.getByRole("heading",{name:/Inspect version 1 · 1\/3/})).toBeVisible();
+  await expect(page.getByRole("link",{name:"Download STL · Version 1"})).toHaveAttribute("href",/version-a/);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await select(page,2);
+  await expect(page.getByText("No issues found in these checks")).toHaveCount(0);
+  await select(page,1);
+  await expect(button).toBeEnabled();
+  expect(calls).toBe(1);
+});
+
+test("read only the selected STL and recover from an invalid check without a paid call", async ({page})=>{
+  await fixture(page,{colored:true});
+  const hash=digest(binaryTriangle(3));
+  let calls=0;
+  await page.route("**/api/files/*/check",async route=>{
+    calls++;
+    expect(route.request().headers()["x-stl-sha256"]).toEqual(hash);
+    const result={...inspection,faces:1,flat:true,watertight:false,positive_volume:null,sha256:hash,
+      quality:{...inspection.quality,status:"needs_review",boundary_edges:3,singular_vertices:null,thin_region_screen:null}};
+    const generation=calls===1 ? "version-a" : "version-b";
+    await route.fulfill({json:{generation,result}});
+  });
+  await page.getByRole("button",{name:"Check this STL"}).click();
+  await expect(page.getByText(/Couldn’t verify this check/)).toBeVisible();
+  await expect(page.getByRole("button",{name:"Preview fixing holes"})).toHaveCount(0);
+  await page.getByRole("button",{name:"Try again"}).click();
+  await expect(page.getByText("This shape is flat")).toBeVisible();
+  await expect(page.getByRole("button",{name:"Preview fixing holes"})).toHaveCount(0);
+  await page.getByRole("button",{name:"Thicken walls"}).click();
+  await expect(page.getByRole("button",{name:"Preview change"})).toHaveCount(0);
+  expect(calls).toBe(2);
+});
+
+test("a late inspection cannot attach after leaving and returning or opening an edit",async({page})=>{
+  await fixture(page);
+  await select(page,1);
+  const check=page.getByRole("button",{name:"Check this STL"});
+  let calls=0;
+  let release: (()=>void) | undefined;
+  await page.route("**/api/files/*/check",async route=>{
+    calls++;
+    await new Promise<void>(resolve=>{release=resolve;});
+    await route.fulfill({json:{generation:"version-a",result:inspection}}).catch(()=>{});
+  });
+  for (const edit of [false,true]) {
+    await check.click();
+    await expect.poll(()=>calls).toBe(edit?2:1);
+    await expect(page.getByRole("button",{name:/Checking version 1/})).toBeDisabled();
+    if(edit) {
+      await page.getByRole("button",{name:"Rotate",exact:true}).click();
+      await page.getByRole("button",{name:"Preview change"}).click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await page.getByRole("button",{name:"Discard preview"}).click();
+    } else {
+      await select(page,2);
+      await select(page,1);
+    }
+    release?.();
+    await expect(check).toBeEnabled();
+    await expect(page.getByText("No issues found in these checks")).toHaveCount(0);
+  }
+});
+
+test("a saved check retains prior repair history and does not steal focus",async({page})=>{
+  await fixture(page);
+  const report = {watertight:true, faces_in:4,faces_out:4,bodies_in:1,bodies_out:1,volume_drift_pct:null,
+    refused:"A repair removed detail. The original was kept.",rungs:[{name:"voxel remesh",result:"refused"}]};
+  await page.route("**/api/projects/qa-guided",async route=>route.fulfill({json:{
+    project:{id:"qa-guided",owner_identity:"qa@example.invalid",name:"Guided QA",created_at:1000,updated_at:1000},
+    generations:[generation("version-a","trellis")],messages:[],tasks:[],models:[],
+    jobs:[{id:"original",generation_id:"version-a",status:"done",report_json:JSON.stringify(report)}],
+  }}));
+  let release: (()=>void) | undefined;
+  await page.route("**/api/files/*/check",async route=>{
+    await new Promise<void>(resolve=>{release=resolve;});
+    await route.fulfill({json:{generation:"version-a",result:{...inspection,rungs:{},refused:null}}});
+  });
+  await page.reload();
+  await expect(page.getByText("Automatic repair stopped")).toBeVisible();
+  await page.getByRole("button",{name:"Check this STL"}).press("Enter");
+  await expect.poll(()=>!!release).toBe(true);
+  const reset=page.getByRole("button",{name:"Reset view"});
+  await reset.focus();
+  release?.();
+  await expect(page.getByRole("button",{name:/Checking version/})).toHaveCount(0);
+  await expect(reset).toBeFocused();
+  await expect(page.getByText("Automatic repair stopped")).toBeVisible();
+  await page.getByText("Show checks").click();
+  await expect(page.getByText(report.refused,{exact:true})).toBeVisible();
+  await expect(page.getByText("No issues found in these checks")).toHaveCount(0);
 });
