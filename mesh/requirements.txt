@@ -31,7 +31,7 @@ Pillow>=13.0.0
 # fragmented reconstruction stays open.
 scikit-image>=0.22
 # Apache-2.0, so it may link in process where the GPL mesh tools may not.
-manifold3d>=3.5.2
+manifold3d>=4.0.0
 # GPL (MeshFix). Invoked ONLY as a child process from app/mend_child.py, never
 # imported by the service — see that module's docstring and REQ-POL-001.
 # Floor is 0.18: repair() dropped its `verbose` kwarg there and exposes
