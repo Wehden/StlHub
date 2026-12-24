@@ -16,14 +16,14 @@
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
     "better-sqlite3": "^13.2.0",
-    "next": "16.5.2",
+    "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "three": "^0.187.0"
   },
   "devDependencies": {
     "@eslint/compat": "^2.1.1",
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/postcss": "^4",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.12",
@@ -32,7 +32,7 @@
     "@types/three": "^0.187.0",
     "@typescript/native": "npm:typescript@^7.0.2",
     "eslint": "^10.17.0",
-    "eslint-config-next": "16.5.2",
+    "eslint-config-next": "16.5.3",
     "minimatch": "file:tools/minimatch-compat",
     "tailwindcss": "^4",
     "typescript": "npm:@typescript/typescript6@^6.0.2"
