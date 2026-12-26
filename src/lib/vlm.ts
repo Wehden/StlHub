@@ -1,9 +1,8 @@
 import fs from "node:fs";
 
-/** Dedicated cluster vision services, GPU first and CPU fallback. */
+/** Dedicated cluster GPU vision service (CPU fallback retired). */
 const DEFAULT_ENDPOINTS = [
   "http://ollama-eisbox.ollama.svc:11434",
-  "http://ollama-eisbox-cpu.ollama.svc:11434",
 ];
 
 function endpoints(): string[] {
@@ -16,7 +15,7 @@ function endpoints(): string[] {
   return list.length > 0 ? list : DEFAULT_ENDPOINTS;
 }
 
-const MODEL = process.env.VLM_MODEL ?? "qwen3.5:27b-q4_K_M";
+const MODEL = process.env.VLM_MODEL ?? "gemma4:31b";
 // The GPU endpoint answers a short prompt in well under a second warm, but the
 // CPU fallbacks are minutes-slow on a cold model file. Bounded per endpoint so a
 // hung GPU still leaves time to fail over.

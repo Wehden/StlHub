@@ -39,8 +39,8 @@ def main() -> int:
         "OLLAMA_BASE_URL", "http://ollama-qwen-pool.ollama.svc:11434/v1"
     )
     text_model = os.environ.get("OLLAMA_MODEL", "gemma4:12b")
-    vlm_endpoints = os.environ.get("VLM_ENDPOINTS", "http://ollama-eisbox.ollama.svc:11434,http://ollama-eisbox-cpu.ollama.svc:11434")
-    vlm_model = os.environ.get("VLM_MODEL", "qwen3.5:27b-q4_K_M")
+    vlm_endpoints = os.environ.get("VLM_ENDPOINTS", "http://ollama-eisbox.ollama.svc:11434")
+    vlm_model = os.environ.get("VLM_MODEL", "gemma4:31b")
     mesh_url = os.environ.get(
         "MESH_SERVICE_URL", "http://stlhub-mesh.stlhub.svc.cluster.local:8000"
     )
