@@ -1,13 +1,14 @@
 "use client";
 
+import { cleanupMessage, deletionReceipt } from "@/lib/deleteModel";
 import Link from "next/link";
+import { pendingImages, submitImages } from "@/lib/imageRequest";
 import { StlImport } from "@/components/StlImport";
 import { GUIDED_DRAFT_KEY, parseGuidedDraft } from "@/lib/guidedStart";
-import { ModelSelector } from "@/components/ModelSelector";
+import { BriefExamples } from "@/components/GuidedStart";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type {
-  BuildChoice,
   MethodInfo,
   ModelAvailability,
   ModelChoice,
@@ -55,18 +56,20 @@ export default function HomePage() {
 
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [events, setEvents] = useState<ActivityEvent[]>([]);
-  const [models, setModels] = useState<ModelAvailability[]>([]);
   const [methods, setMethods] = useState<MethodInfo[]>([]);
 
-  const [method, setMethod] = useState<BuildChoice>("generated-image");
+  const [method, setMethod] = useState<"generated-image" | "uploaded-image" | null>(null);
   const [model, setModel] = useState<ModelChoice | null>(null);
   const [prompt, setPrompt] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [uncertainUpload, setUncertainUpload] = useState<string | null>(null);
+  const [uncertainProject, setUncertainProject] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [guidedDraftLoaded, setGuidedDraftLoaded] = useState(false);
-  const [showHelp, setShowHelp] = useState(false);
+  const [previousBrief, setPreviousBrief] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [deletionNotice, setDeletionNotice] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -87,10 +90,16 @@ export default function HomePage() {
 
   const apply = useCallback(
     (data: { p: Record<string, unknown>; a: { events?: ActivityEvent[] } }) => {
-      setProjects((data.p.projects as ProjectSummary[]) ?? []);
+      const owned = (data.p.projects as ProjectSummary[]) ?? [];
+      setProjects(owned);
+      setUncertainProject(owned.find(item => pendingImages(item.id))?.id ?? null);
       const available = (data.p.models as ModelAvailability[]) ?? [];
-      setModels(available);
-      setMethods((data.p.methods as MethodInfo[]) ?? []);
+      const choices = (data.p.methods as MethodInfo[]) ?? [];
+      setMethods(choices);
+      // A refresh must never move an upload or a guided draft into a paid flow.
+      setMethod(current => current ?? (choices.some(m => m.available && m.value === "generated-image")
+        ? "generated-image"
+        : choices.some(m => m.available && m.value === "uploaded-image") ? "uploaded-image" : null));
       setModel((prev) => {
         if (prev) return prev;
         const preferred = available.find((m) => m.value === data.p.defaultModel && m.available);
@@ -107,18 +116,18 @@ export default function HomePage() {
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;
-          if (new URLSearchParams(window.location.search).get("guided") === "1") {
-            try {
-              const draft = parseGuidedDraft(sessionStorage.getItem(GUIDED_DRAFT_KEY));
-              if (draft) {
-                setMethod(draft.method === "auto" ? "generated-image" : draft.method);
-                setPrompt(draft.prompt);
-                setGuidedDraftLoaded(true);
-              }
-              sessionStorage.removeItem(GUIDED_DRAFT_KEY);
-              window.history.replaceState(window.history.state, "", "/app");
-            } catch { /* Storage restrictions do not prevent using the workspace. */ }
+      if (new URLSearchParams(window.location.search).get("guided") === "1") {
+        try {
+          const draft = parseGuidedDraft(sessionStorage.getItem(GUIDED_DRAFT_KEY));
+          if (draft) {
+            setMethod(draft.method === "auto" ? "generated-image" : draft.method);
+            setPrompt(draft.prompt);
+            setGuidedDraftLoaded(true);
           }
+          sessionStorage.removeItem(GUIDED_DRAFT_KEY);
+          window.history.replaceState(window.history.state, "", "/app");
+        } catch { /* Storage restrictions do not prevent using the workspace. */ }
+      }
     });
     return () => { cancelled = true; };
   }, []);
@@ -173,7 +182,9 @@ export default function HomePage() {
     };
   }, [fetchAll, apply]);
 
-  const active = useMemo(() => methods.find((m) => m.value === method), [methods, method]);
+  const active = methods.find(m => m.value === method);
+  const upload = method === "uploaded-image";
+  const uncertain = upload ? uncertainUpload : uncertainProject;
 
   const visible = useMemo(() => {
     if (!projects) return null;
@@ -200,13 +211,13 @@ export default function HomePage() {
   // What a method needs before it can start: an upload needs its image (text is
   // optional there), every other method needs text. One rule, used by both the
   // button and the handler, so they cannot disagree.
-  const ready = active?.needsUpload ? file !== null : prompt.trim().length > 0;
+  const ready = upload ? file !== null : prompt.trim().length > 0;
 
   async function start() {
     const text = prompt.trim();
-    if (starting || !model) return;
+    if (starting || uncertain || !model || !active?.available) return;
     if (!ready) {
-      setError(active?.needsUpload ? "Choose an image for this method." : "Describe the part first.");
+      setError(upload ? "Choose an image for this method." : "Describe the part first.");
       return;
     }
     setError(null);
@@ -230,36 +241,46 @@ export default function HomePage() {
         return;
       }
       const { project } = created;
+      // Ignore gallery reads that started before this project existed.
+      ++fetchVersion.current;
 
-      if (active?.needsUpload && file) {
-        // Uploads must be sent from here — the file cannot survive navigation.
-        const form = new FormData();
-        form.append("image", file);
-        form.append("mode", "auto");
-        if (text) form.append("message", text);
-        const upload = await fetch(`/api/projects/${project.id}/image`, {
-          method: "POST",
-          body: form,
-        });
-        if (!upload.ok) {
-          // Rejected (too large, unreadable, TRELLIS refused it): nothing was
-          // built, so do not navigate into an empty model that explains nothing.
-          // Remove the shell we just made and say why, here, where the file
-          // can still be changed.
-          const failure = await upload.json().catch(() => ({}));
-          await fetch(`/api/projects/${project.id}`, { method: "DELETE" }).catch(() => {});
-          setError(failure.error ?? `The image was rejected (HTTP ${upload.status}).`);
+      // Opening a project never buys images. Only a deliberate submission starts work.
+      if (!upload) {
+        const outcome = await submitImages(project.id, { message: text, model }, "none");
+        if (!outcome.task) {
+          if (outcome.pending) setUncertainProject(project.id);
+          else setError(outcome.rejected ?? "Could not request images.");
           setStarting(false);
           return;
         }
         router.push(`/project/${project.id}`);
         return;
       }
-
-      // Navigate first, build there: a parametric run takes seconds and a
-      // reconstruction takes minutes, and neither belongs behind a spinner here.
-      const params = new URLSearchParams({ q: text, method });
-      router.push(`/project/${project.id}?${params.toString()}`);
+      if (!file) return;
+      const form = new FormData();
+      form.append("image", file);
+      form.append("mode", "auto");
+      if (text) form.append("message", text);
+      try {
+        const queued = await fetch(`/api/projects/${project.id}/image`, {
+          method: "POST", redirect: "error", signal: AbortSignal.timeout(60_000), body: form,
+        });
+        if (queued.status !== 202) {
+          const failure = await queued.json().catch(() => null);
+          if (queued.status >= 400 && queued.status < 500 && failure?.error) {
+            setError(failure.error);
+            setStarting(false);
+            return;
+          }
+          throw new Error("Unconfirmed submission");
+        }
+      } catch {
+        // Even a gateway failure may follow a successful enqueue. Never delete or replay.
+        setUncertainUpload(project.id);
+        setStarting(false);
+        return;
+      }
+      router.push(`/project/${project.id}`);
     } catch {
       setError("Could not start that build.");
       setStarting(false);
@@ -271,9 +292,16 @@ export default function HomePage() {
     try {
       const res = await fetch(`/api/projects/${projectId}`, { method: "DELETE" });
       if (res.ok) {
+        const result = await deletionReceipt(res);
+        fetchVersion.current++;
+        setDeletionNotice(result === "pending" ? cleanupMessage : null);
         setProjects((prev) => (prev ?? []).filter((p) => p.id !== projectId));
+        if (projectId === uncertainUpload) setUncertainUpload(null);
+        if (projectId === uncertainProject) setUncertainProject(null);
         setEvents((prev) => prev.filter((e) => e.project_id !== projectId));
-      }
+      } else setDeletionNotice("Could not confirm deletion. Refresh before trying again.");
+    } catch {
+      setDeletionNotice("Could not confirm deletion. Refresh before trying again.");
     } finally {
       setDeleting(null);
       setConfirmDelete(null);
@@ -281,112 +309,72 @@ export default function HomePage() {
   }
 
   return (
-    <main className="mx-auto w-full max-w-7xl flex-1 px-6 py-8">
-      <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
+    <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5 sm:px-6 sm:py-8">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         <section className="min-w-0 lg:col-start-1 lg:row-start-1">
-          <div className="mx-auto w-full max-w-2xl pt-2 lg:pt-8">
-            <h1 className="text-center text-3xl font-semibold tracking-tight">
+          <div className="mx-auto w-full max-w-2xl">
+            <h1 className="text-xl font-semibold tracking-tight sm:text-3xl">
               What do you want to print?
             </h1>
-            <p className="mt-2 text-center text-sm text-neutral-400">
-              Pick how it should be built, describe the part, and it becomes an STL.
-            </p>
+            {guidedDraftLoaded && <p role="status" className="mt-2 text-sm text-neutral-300">Edit your guided draft. Nothing has started.</p>}
 
-            <div className="mt-5 rounded-xl border border-border bg-surface p-4 text-sm">
-              {guidedDraftLoaded ? <p role="status">Your guided draft is ready. Review the method{method === "uploaded-image" ? ", attach your image," : " and model"} below, then select <strong>Design it</strong>. Nothing has been generated yet.</p> : <p>New here? <Link href="/getting-started" className="text-accent underline">Start with guidance</Link> to choose an approach and prepare your first brief.</p>}
+            <div className="mb-2 mt-5 flex items-center justify-between gap-2">
+              <p id="start-choice" className="text-sm font-medium">1 · Start with</p>
+              <a href="#stl-import" className="text-sm text-accent underline underline-offset-4">Import an STL</a>
             </div>
-
-
-            {/* ── Step 1: method (primary choice) ──────────────────────────── */}
-            <div className="mt-6">
-              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
-                1 · How to build it
+            <div role="group" aria-labelledby="start-choice" className="grid grid-cols-2 gap-2">
+              {(["generated-image", "uploaded-image"] as const).map(value => {
+                const choice = methods.find(m => m.value === value);
+                const selected = value === method;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => {
+                      setMethod(value);
+                      setError(null);
+                      if (value === "generated-image") chooseFile(null);
+                    }}
+                    aria-pressed={selected}
+                    disabled={starting || !choice?.available}
+                    className={`rounded-xl border px-1 py-3 text-sm font-medium ${
+                      selected ? "border-accent bg-accent/25 ring-1 ring-accent" : "border-border bg-surface enabled:hover:border-neutral-500"
+                    }`}
+                  >
+                    {selected && <span aria-hidden="true" className="mr-1">✓</span>}
+                    {value === "generated-image" ? "Describe an idea" : "Upload an image"}
+                    {model && !choice?.available && <span className="block text-xs text-amber-200">Unavailable</span>}
+                    {choice?.available && choice.note && <span className="block text-xs text-neutral-300">{choice.note}</span>}
+                  </button>
+                );
+              })}
+            </div>
+            {model && !active?.available && (
+              <p role="status" className="mt-3 text-sm text-amber-200">
+                {methods.some(m => m.available && m.value === "uploaded-image")
+                  ? "Image generation is unavailable. Choose Upload an image to keep your notes."
+                  : methods.some(m => m.available && m.value === "generated-image")
+                    ? "Uploads are unavailable. Describe an idea to generate paid images instead."
+                    : "New builds are unavailable. You can still import an STL or open your models."}
               </p>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {methods.map((m) => {
-                  const selected = m.value === method;
-                  return (
-                    <button
-                      key={m.value}
-                      type="button"
-                      onClick={() => {
-                        setMethod(m.value);
-                        setError(null);
-                        // The file input unmounts with the upload method. Left in
-                        // state, a hidden file would count as input for a method
-                        // that never sends it.
-                        if (!m.needsUpload) chooseFile(null);
-                      }}
-                      disabled={!m.available}
-                      title={m.unavailableReason ?? m.tagline}
-                      className={`rounded-xl border p-3 text-left transition disabled:opacity-40 ${
-                        selected
-                          ? "border-accent bg-surface-2"
-                          : "border-border bg-surface hover:border-neutral-600"
-                      }`}
-                    >
-                      <p className="text-sm font-medium">{m.label}</p>
-                      <p className="mt-1 text-[11px] leading-snug text-neutral-400">{m.tagline}</p>
-                      {!m.available && (
-                        <p className="mt-1 text-[10px] text-amber-500">{m.unavailableReason}</p>
-                      )}
-                      {m.available && m.note && (
-                        <p className="mt-1 text-[10px] leading-snug text-neutral-500">{m.note}</p>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-              {active && (
-                <p className="mt-2 text-[11px] text-neutral-500">
-                  <span className="text-neutral-400">You get:</span> {active.output}.{" "}
-                  <span className="text-neutral-400">Best for:</span> {active.bestFor}.
+            )}
+            {method && (
+              <div className="mt-4 rounded-2xl border border-border bg-surface p-3 sm:p-4">
+                <p className="mb-2 text-sm font-medium">
+                  2 · {upload ? "Choose your image" : "Describe your model"}
                 </p>
-              )}
-            </div>
-
-            {/* ── Step 2: describe it ──────────────────────────────────────── */}
-            <div className="mt-5">
-              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
-                2 · Describe the part
-              </p>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void start();
-                }}
-                className="rounded-2xl border border-border bg-surface p-3 shadow-lg focus-within:border-accent"
-              >
-                <textarea
-                  value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void start();
-                    }
-                  }}
-                  rows={3}
-                  aria-label="Describe your model"
-                  placeholder={
-                    active?.needsUpload
-                      ? "Optional: anything to add about the image…"
-                      : "A 40mm cable clip for a 6mm cable, with a screw hole…"
-                  }
-                  className="w-full resize-none bg-transparent px-2 py-1 text-sm outline-none placeholder:text-neutral-600"
-                />
-
-                {active?.needsUpload && (
-                  <div className="mb-2 px-2">
+                {upload && (
+                  <div className="mb-2">
                     <input
                       ref={fileRef}
                       type="file"
                       accept="image/*"
+                      disabled={starting}
                       className="hidden"
                       onChange={(e) => chooseFile(e.target.files?.[0] ?? null)}
                     />
                     {file ? (
-                      <div className="flex items-center gap-3 rounded-lg border border-border bg-surface-2 p-2">
+                      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface-2 p-2">
                         {/* The picture that will actually be sent — the only way to
                             be sure the right file was picked. */}
                         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -395,11 +383,11 @@ export default function HomePage() {
                           alt={`preview of ${file.name}`}
                           className="h-14 w-14 shrink-0 rounded border border-border bg-black/30 object-contain"
                         />
-                        <div className="min-w-0 flex-1">
+                        <div className="min-w-24 flex-1">
                           <p className="truncate text-xs text-neutral-200" title={file.name}>
                             {file.name}
                           </p>
-                          <p className="text-[10px] text-neutral-500">
+                          <p className="text-xs text-neutral-300">
                             {file.size < 1024 * 1024
                               ? `${Math.max(1, Math.round(file.size / 1024))} KB`
                               : `${(file.size / 1024 / 1024).toFixed(1)} MB`}
@@ -408,6 +396,7 @@ export default function HomePage() {
                         </div>
                         <button
                           type="button"
+                          disabled={starting}
                           onClick={() => fileRef.current?.click()}
                           className="shrink-0 rounded-lg border border-border px-2.5 py-1 text-xs text-neutral-300 hover:border-accent"
                         >
@@ -415,8 +404,9 @@ export default function HomePage() {
                         </button>
                         <button
                           type="button"
+                          disabled={starting}
                           onClick={() => chooseFile(null)}
-                          className="shrink-0 text-xs text-neutral-500 hover:text-neutral-300"
+                          className="shrink-0 p-2 text-xs text-neutral-300 hover:text-white"
                         >
                           Remove
                         </button>
@@ -425,77 +415,88 @@ export default function HomePage() {
                       <button
                         type="button"
                         onClick={() => fileRef.current?.click()}
-                        className="w-full rounded-lg border border-dashed border-border px-3 py-3 text-xs text-neutral-400 hover:border-accent hover:text-neutral-200"
+                        className="w-full rounded-lg border border-accent bg-surface-2 px-3 py-3 text-sm text-neutral-200 hover:border-accent hover:text-neutral-200"
                       >
-                        Choose an image — a photo, sketch or dimensioned drawing
+                        Choose a photo or sketch
                       </button>
                     )}
                   </div>
                 )}
 
-                {/* ── Step 3: model (secondary) ─────────────────────────────── */}
-                <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-border pt-2">
-                  {active?.usesDesignModel && (
-                    <ModelSelector models={models} value={model} onChange={setModel} disabled={starting} />
-                  )}
-                  {active?.usesImageModel && <p className="text-xs text-neutral-400">Generate three paid image proposals from different AI models, then choose one to build in 3D.</p>}
-                  {!active?.usesDesignModel && !active?.usesImageModel && (
-                    <span className="text-[11px] text-neutral-600">
-                      No model choice — the shape comes from your image.
-                    </span>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={
-                      starting ||
-                      model === null ||
-                      !ready ||
-                      (active ? !active.available : false)
-                    }
-                    className="ml-auto rounded-lg bg-accent px-4 py-1.5 text-sm font-medium text-white disabled:opacity-40"
-                  >
-                    {starting ? "Starting…" : "Design it"}
-                  </button>
+                <textarea
+                  value={prompt}
+                  onChange={(e) => { setPrompt(e.target.value); setPreviousBrief(null); }}
+                  disabled={starting}
+                  rows={upload ? 2 : 3}
+                  aria-label={upload ? "Image notes (optional)" : "Describe your model"}
+                  placeholder={upload ? "Image notes (optional)" : "Describe the shape, base and details to keep…"}
+                  className="block w-full resize-y rounded-lg border border-border bg-background p-3 text-base placeholder:text-neutral-400 focus:border-accent"
+                />
+                {!upload && !starting && (
+                  <div className="mt-3">
+                    <BriefExamples onChoose={text => {
+                      if (prompt.trim() && text !== prompt) setPreviousBrief(previousBrief ?? prompt);
+                      setPrompt(text);
+                    }} />
+                    {previousBrief && <button type="button" onClick={() => {
+                      setPrompt(previousBrief);
+                      setPreviousBrief(null);
+                    }} className="mt-2 text-sm text-accent underline">Restore previous description</button>}
+                  </div>
+                )}
+                <div className="mt-4 space-y-2 border-t border-border pt-3">
+                  <p className="text-sm font-medium">3 · Review and start</p>
+                  <p className="text-sm text-neutral-300">
+                    Longest side ≈ 60 mm. Check size and fit in your slicer.
+                  </p>
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                    <div id="start-cost" className="flex-1 text-sm text-neutral-300">
+                      {upload ? "Skips paid image generation." : "Three AI models receive your description. Pick one image to build in 3D."}
+                      {" "}Leaving won’t cancel a request.
+                    </div>
+                    <button type="button" onClick={() => void start()} aria-describedby="start-cost"
+                      disabled={starting || !!uncertain || !model || !ready || !active?.available}
+                      className="rounded-lg bg-accent px-4 py-3 text-sm font-semibold text-background enabled:hover:brightness-110 disabled:bg-surface-2 disabled:text-neutral-400">
+                      {starting ? "Starting…" : upload ? "Build from image" : "Generate 3 paid images"}
+                    </button>
+                  </div>
                 </div>
-              </form>
-              {error && <p className="mt-2 text-xs text-red-400">{error}</p>}
-            </div>
-
-            <div id="stl-import" className="mt-6"><StlImport /></div>
-
-            <button
-              onClick={() => setShowHelp((v) => !v)}
-              className="mt-4 w-full text-center text-[11px] text-neutral-500 hover:text-neutral-300"
-            >
-              {showHelp ? "Hide" : "What can this do?"}
-            </button>
-            {showHelp && <Help methods={methods} />}
+              </div>
+            )}
+            {uncertain && (
+              <p role="alert" className="mt-2 text-sm text-amber-200">
+                The build may have started.{" "}
+                <Link className="underline" href={`/project/${uncertain}`}>Check the saved project</Link>
+                {" "}before submitting again.
+              </p>
+            )}
+            {error && <p className="mt-2 text-sm text-red-400" role="alert">{error}</p>}
+            <div id="stl-import" className="mt-5 scroll-mt-4"><StlImport /></div>
           </div>
-
-
         </section>
 
         {/* ── Model zoo ─────────────────────────────────────────────────────── */}
         <aside className="order-2 min-w-0 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:border-l lg:border-border lg:pl-6">
           <div className="flex items-center justify-between">
-            <h2 className="text-xs font-medium uppercase tracking-wide text-neutral-500">
+            <h2 className="text-xs font-medium uppercase tracking-wide text-neutral-300">
               Your models
             </h2>
-            <span className="text-[10px] text-neutral-600">{projects?.length ?? 0}</span>
+            <span className="text-xs text-neutral-300">{projects?.length}</span>
           </div>
 
-          <input
+          {!!projects?.length && <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             aria-label="Search your models"
             placeholder="Search names, captions, tags…"
-            className="mt-2 w-full rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs outline-none placeholder:text-neutral-600 focus:border-accent"
-          />
+            className="mt-2 w-full rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs outline-none placeholder:text-neutral-400 focus:border-accent"
+          />}
 
+          {deletionNotice && <p role="status" className="mt-2 text-sm text-amber-200">{deletionNotice}</p>}
           {projects === null && <p className="mt-4 text-xs text-neutral-500">Loading…</p>}
 
           {projects !== null && projects.length === 0 && (
-            <p className="mt-4 rounded-lg border border-border bg-surface px-3 py-6 text-center text-xs text-neutral-500">
+            <p className="mt-4 rounded-lg border border-border bg-surface px-3 py-6 text-center text-sm text-neutral-300">
               You have no models yet.
             </p>
           )}
@@ -516,17 +517,17 @@ export default function HomePage() {
                     {confirmDelete === project.id ? (
                       <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-surface/95 p-2 text-center">
                         <p className="text-[10px] text-neutral-300">Delete this model?</p>
-                        <div className="flex gap-1.5">
+                        <div className="flex flex-wrap justify-center gap-1">
                           <button
                             onClick={() => void deleteProject(project.id)}
                             disabled={deleting === project.id}
-                            className="rounded bg-red-600 px-2 py-0.5 text-[10px] font-medium text-white disabled:opacity-50"
+                            className="min-h-11 rounded bg-red-600 px-2 text-xs font-medium text-white disabled:opacity-50"
                           >
                             {deleting === project.id ? "…" : "Delete"}
                           </button>
                           <button
                             onClick={() => setConfirmDelete(null)}
-                            className="rounded border border-border px-2 py-0.5 text-[10px] text-neutral-300"
+                            className="min-h-11 rounded border border-border px-2 text-xs text-neutral-300"
                           >
                             Cancel
                           </button>
@@ -537,7 +538,7 @@ export default function HomePage() {
                         onClick={() => setConfirmDelete(project.id)}
                         title="Delete this model"
                         aria-label={`Delete ${project.name}`}
-                        className="absolute right-1 top-1 z-10 hidden rounded bg-black/60 px-1 text-[10px] text-neutral-300 hover:bg-red-600 hover:text-white group-hover:block"
+                        className="absolute right-1 top-1 z-10 grid size-9 place-items-center rounded-full bg-black/65 text-sm text-white hover:bg-red-600 pointer-coarse:size-11"
                       >
                         ✕
                       </button>
@@ -578,110 +579,34 @@ export default function HomePage() {
             </div>
           )}
         </aside>
-          {/* ── Event log ──────────────────────────────────────────────────── */}
-          <section className="order-3 mx-auto w-full max-w-2xl lg:col-start-1 lg:row-start-2">
-            <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
-              Activity
-            </h2>
-            {events.length === 0 ? (
-              <p className="rounded-lg border border-border bg-surface px-3 py-6 text-center text-xs text-neutral-500">
-                Nothing yet. Your first design will show up here.
-              </p>
-            ) : (
-              <ol className="divide-y divide-border max-h-80 overflow-y-auto rounded-lg border border-border bg-surface">
-                {events.map((e, i) => (
-                  <li key={`${e.kind}-${e.at}-${i}`}>
-                    <button
-                      onClick={() => router.push(`/project/${e.project_id}`)}
-                      className="flex w-full items-start gap-3 px-3 py-2 text-left hover:bg-surface-2"
-                    >
-                      <span
-                        className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT[e.status]}`}
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-xs text-neutral-300">
-                          {e.project_name}
-                        </span>
-                        <span className="block truncate text-xs text-neutral-500">{e.detail}</span>
+        {/* ── Event log ──────────────────────────────────────────────────── */}
+        {events.length > 0 && (
+          <details className="order-3 mx-auto w-full max-w-2xl lg:col-start-1 lg:row-start-2">
+            <summary className="mb-2 cursor-pointer text-sm font-medium text-neutral-300">Activity</summary>
+            <ol className="divide-y divide-border max-h-80 overflow-y-auto rounded-lg border border-border bg-surface">
+              {events.map((e, i) => (
+                <li key={`${e.kind}-${e.at}-${i}`}>
+                  <button
+                    onClick={() => router.push(`/project/${e.project_id}`)}
+                    className="flex w-full items-start gap-3 px-3 py-2 text-left hover:bg-surface-2"
+                  >
+                    <span
+                      className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT[e.status]}`}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs text-neutral-300">
+                        {e.project_name}
                       </span>
-                      <span className="shrink-0 text-[10px] text-neutral-600">{ago(e.at)}</span>
-                    </button>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </section>
+                      <span className="block truncate text-xs text-neutral-500">{e.detail}</span>
+                    </span>
+                    <span className="shrink-0 text-[10px] text-neutral-600">{ago(e.at)}</span>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          </details>
+        )}
       </div>
     </main>
-  );
-}
-
-function Help({ methods }: { methods: MethodInfo[] }) {
-  return (
-    <div className="mt-3 space-y-4 rounded-xl border border-border bg-surface p-4 text-xs leading-relaxed text-neutral-400">
-      <div>
-        <h3 className="text-sm font-medium text-neutral-200">Choose a build method</h3>
-        <p className="mt-1">
-          A <strong className="text-neutral-300">model</strong> here is a group: one brief, and as
-          many versions as you like. You can build the same brief by every method and compare the
-          results side by side.
-        </p>
-        <ul className="mt-2 space-y-2">
-          {methods.map((m) => (
-            <li key={m.value}>
-              <span className="text-neutral-200">{m.label}</span> — {m.tagline}
-              <br />
-              <span className="text-neutral-500">
-                {m.output}. Best for {m.bestFor.toLowerCase()}.
-                {m.note ? ` ${m.note}` : ""}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </div>
-
-      <div>
-        <h3 className="text-sm font-medium text-neutral-200">What happens to every version</h3>
-        <ul className="mt-1 list-inside list-disc space-y-1">
-          <li>
-            <span className="text-neutral-300">Generated and rendered</span> — you get an STL and a
-            preview. New builds reconstruct a generated or uploaded reference image.
-          </li>
-          <li>
-            <span className="text-neutral-300">Visually checked</span> — a vision model describes
-            the render without being told what you asked for, then a second model compares that
-            description to your brief. A mismatch is fed back like a compile error.
-          </li>
-          <li>
-            <span className="text-neutral-300">Captioned and tagged</span> — which is what makes the
-            model zoo searchable.
-          </li>
-          <li>
-            <span className="text-neutral-300">Critiqued for printing</span> — visible overhangs,
-            thin walls, footprint, and a suggested bed orientation.
-          </li>
-          <li>
-            <span className="text-neutral-300">Reconstructions are also conditioned</span> — split
-            into bodies, re-oriented, hole-repaired and checked watertight, with a report of what
-            changed.
-          </li>
-        </ul>
-      </div>
-
-      <div>
-        <h3 className="text-sm font-medium text-neutral-200">Tips</h3>
-        <ul className="mt-1 list-inside list-disc space-y-1">
-          <li>Check dimensions before printing — image-based generation does not guarantee exact sizes.</li>
-          <li>
-            Keep refining in the chat on a model&apos;s page; each reply becomes a new version.
-          </li>
-          <li>
-            Stuck on a shape scripted CAD handles badly? Open the model and use{" "}
-            <span className="text-neutral-300">Try another method</span> on the same brief.
-          </li>
-          <li>Enter sends, Shift+Enter starts a new line.</li>
-        </ul>
-      </div>
-    </div>
   );
 }

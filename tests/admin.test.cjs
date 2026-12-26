@@ -154,8 +154,8 @@ test('cleanup failure retains the project for retry and reports partial account 
   const a = seed('partial@example.com', 'Retained');
   const b = seed('partial@example.com', 'Deleted');
   fs.writeFileSync(storage.stlPath(a.generation.id), 'fixture');
-  const originalRm = fs.promises.rm;
-  fs.promises.rm = async (file, options) => {
+  const originalRm = fs.rmSync;
+  fs.rmSync = (file, options) => {
     if (file === storage.stlPath(a.generation.id)) throw new Error('Injected file cleanup failure');
     return originalRm(file, options);
   };
@@ -169,7 +169,7 @@ test('cleanup failure retains the project for retry and reports partial account 
     assert.equal(q.getProject(b.project.id), undefined);
     const users = await (await route('admin/users').GET(request(admin))).json();
     assert.equal(users.users.find(u => u.owner_identity === 'partial@example.com').project_count, 1);
-  } finally { fs.promises.rm = originalRm; }
+  } finally { fs.rmSync = originalRm; }
   const retry = await route('admin/users/[identity]').DELETE(
     request(admin, 'DELETE', JSON.stringify({confirmIdentity:'partial@example.com'})), context('partial@example.com'));
   assert.deepEqual((await retry.json()).failed, []);

@@ -51,6 +51,7 @@ export function releaseActivity() {
   return {
     protocol: 1,
     drain: db.prepare("SELECT release_id, created_at FROM release_control WHERE singleton = 1").get() ?? null,
+    withdrawals: count("SELECT COUNT(*) AS n FROM mesh_withdrawals"),
     admissions: count("SELECT COUNT(*) AS n FROM release_admissions"),
     tasks: count("SELECT COUNT(*) AS n FROM build_tasks WHERE status IN ('queued','running')"),
     jobs: count("SELECT COUNT(*) AS n FROM jobs WHERE status IN ('queued','running')"),

@@ -1,3 +1,6 @@
+// This stage is persisted across restarts. Only retry the download.
+export const COLLECTION_HELD = "Check the saved result";
+
 export type ModelChoice = "qwen" | "openrouter" | "openai" | "auto" | `openrouter:${string}`;
 
 export type ModelAttribution = {
@@ -110,8 +113,28 @@ export type Job = {
   poll_failing_since: number | null;
 };
 
+export type MeshQuality = {
+  status: string;
+  warnings: string[];
+  unchecked: string[];
+  surface_components: number;
+  singular_vertices?: number | null;
+  degenerate_faces?: number;
+  boundary_edges: number;
+  nonmanifold_edges: number;
+  thin_region_screen?: {
+    samples: number;
+    hits: number;
+    screening_distance_mm: number;
+    below_screening_distance: number;
+    p05_mm?: number | null;
+    median_mm: number | null;
+  } | null;
+};
+
 export type MeshReport = {
-  quality?: { status: string; warnings: string[]; unchecked: string[]; surface_components: number; boundary_edges: number; nonmanifold_edges: number };
+  export_mode?: "surface-v1";
+  quality?: MeshQuality;
   watertight: boolean;
   bodies_in: number;
   bodies_out: number;

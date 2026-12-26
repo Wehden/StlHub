@@ -28,13 +28,13 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     >
       <body className="min-h-full flex flex-col bg-background text-foreground">
         <header className="border-b border-border">
-          <nav aria-label="Main" className="mx-auto flex w-full max-w-7xl items-center justify-between px-6 py-4">
-            <Link href="/app" className="text-sm font-semibold tracking-tight hover:text-accent">
+          <nav aria-label="Main" className="mx-auto flex w-full max-w-7xl items-center justify-between gap-2 px-3 py-2 sm:px-6 sm:py-4">
+            <Link href="/app" aria-label="STL.Hub workspace" className="shrink-0 text-sm font-semibold tracking-tight hover:text-accent">
               STL.Hub
             </Link>
-            <div className="flex flex-wrap items-center gap-4">
-            <Link href="/getting-started" className="text-sm text-neutral-300 hover:text-accent">Getting started</Link>
-            <Link href="/app" className="text-sm text-neutral-300 hover:text-accent">Expert workspace</Link>
+            <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-4">
+            <Link href="/getting-started" className="text-sm text-neutral-300 hover:text-accent"><span className="sm:hidden">Guide</span><span className="hidden sm:inline">Getting started</span></Link>
+            <Link href="/app" className="hidden text-sm text-neutral-300 hover:text-accent sm:inline">Expert workspace</Link>
             <AdminNavLink />
             <LogoutButton />
             </div>

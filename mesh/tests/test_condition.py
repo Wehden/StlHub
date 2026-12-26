@@ -157,20 +157,17 @@ def test_speckle_bodies_are_triaged_out() -> None:
 
 
 def test_voxel_remesh_closes_an_unmendable_mesh() -> None:
-    """The last-resort rung returns a WATERTIGHT mesh, or refuses honestly.
-
-    Watertight is the contract; a single body is not. Filling a torn shell can
-    leave several closed pieces — measured here, a torn icosphere comes back as 12
-    — and that is a legitimate result, which is why the rung reports the count it
-    actually produced rather than assuming one.
-    """
+    """A torn shell can fragment during filling. Refusal must preserve it."""
     sphere = trimesh.creation.icosphere(subdivisions=3, radius=30)
     sphere.update_faces(np.arange(len(sphere.faces))[:-40])  # tear a large hole
     assert not sphere.is_watertight
 
     remeshed, rung = rung_voxel_remesh(sphere, target_max_mm=60)
-    if rung.result in {"failed", "refused"}:
-        pytest.skip(f"voxel rung unavailable or refused: {rung.detail}")
+    if rung.result == "refused":
+        assert remeshed is sphere
+        assert not remeshed.is_watertight
+        assert "fragmented" in rung.detail or "convex hull" in rung.detail
+        return
 
     assert rung.result == "applied"
     assert remeshed.is_watertight, "the rung's whole purpose is closing the mesh"

@@ -70,3 +70,17 @@ a new user or no identity. The toolbar and its synthetic identity injection are
 local test infrastructure, never shipped into the app. Stop the process to remove
 the temporary database. It disables paid providers and rejects fixture generation
 requests; API generation coverage uses mocks in the tests.
+
+## Model deletion
+
+Removal applies to the owner's project and its versions. If the app says
+cleanup is continuing, the model is gone from the workspace and the app is
+retrying a request to the mesh service. A delayed build can still arrive during
+that interval. The service cancels queued work when it can and follows a
+submitted job until it stops. Neither removal nor a cleanup acknowledgement
+guarantees immediate erasure of working files or backups.
+
+The mesh worker retains a random job ID to prevent delayed requests from
+recreating withdrawn builds. This marker contains no owner, prompt, image or
+model. The [release guide](cd.md#reconstruction-withdrawal-and-rollback)
+describes storage and recovery.

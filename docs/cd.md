@@ -46,7 +46,8 @@ To retry a failed release, rerun its CD workflow. A retry is refused if main has
 moved on. In that case, fix the cause and use a successful CI run for the latest
 main commit. A failed main CI run never releases an older green commit instead.
 
-This initial CD updates images only. Manifest changes (RBAC, ingress, PVCs,
+CD patches images, selected environment settings and the welcome handoff
+timings described below. Other manifest changes (RBAC, ingress, PVCs,
 secrets, resource settings, backup definitions) still require an operator to
 apply them deliberately. No paid inference requests are part of the automatic deployment checks.
 
@@ -55,6 +56,35 @@ Secret and the production GitHub environment, not Git, artifacts or logs. Rotate
 it by replacing `stlhub/release-token`, updating the environment secret, verifying
 a release, and removing the superseded token. The runner writes its kubeconfig
 to a private temporary directory for the deployment step and removes it afterward.
+
+## Welcome handoff
+
+[Run 50697804330](https://github.com/Wehden/StlHub/actions/runs/50697804330)
+recorded one HTTP 502 on `/` at 00:10:53 UTC on December 21, 2026. The old
+welcome pod stopped in that second. The new pod had failed its first readiness
+probe one second earlier. Adjacent welcome samples returned 200 and the sign-in
+boundary returned 302. These observations are consistent with a delay in routing
+updates. They cannot identify which hop returned the error or its duration.
+
+Both the bootstrap manifest and the CD patch for `stlhub-welcome` set
+`minReadySeconds: 5`. The rolling update keeps the old pod while the replacement
+remains ready for five seconds. A five-second Kubernetes `preStop.sleep` keeps the
+outgoing server listening while endpoint removal propagates, before Node receives
+SIGTERM. The hook runs within the existing termination grace period. Only new
+pods have the hook, so the first rollout replaces an old pod without this delay.
+The app and mesh retain their current shutdown behavior.
+
+Verify both settings on the live Deployment after release. Compare welcome
+samples in `availability.json` with Deployment events on this rollout and the
+next replacement. Keep every failed sample, including transient errors on an
+otherwise successful release. A successful final check alone cannot establish
+continuous availability.
+
+To back out, revert the welcome timings in both files. In the rollback release
+explicitly patch `spec.minReadySeconds` to 0 and the welcome container's
+`lifecycle.preStop` to null. Omitting either field in a strategic merge patch
+leaves its previous value in place. Confirm the rollout completes and verify
+the live settings and public routes before removing the temporary reset patch.
 
 ## Validation
 
@@ -282,3 +312,86 @@ missing inventory, scanner failures, or reported vulnerabilities block image
 publication. The `mesh-package-audit` artifact retains the inventory and report.
 This checks Python packages, not operating-system packages or model quality.
 The image upgrades its base installer to pip 26.3 before installing requirements.
+
+## Reconstruction withdrawal and rollback
+
+Keep the existing drained, single-writer rollout order. Deploy mesh before app,
+on the existing work PVC. The new app requires `withdrawal_version: 1` from
+mesh `GET /activity` before deleting projects with remote work. Release
+verification also requires this version, explicit idle values, no reconciliation
+hold and zero `withdrawals` in the app's release status. Never use an empty
+queue as proof that a GPU execution stopped.
+
+The app commits one `mesh_withdrawals` row per remote ID in the same transaction
+that removes the project. The watcher retries pending rows, including during a
+drain, eight at a time. A missed acknowledgement or outage leaves deletion
+pending. Inspect the count and oldest creation time with
+`SELECT COUNT(*), MIN(created_at) FROM mesh_withdrawals;`. Check mesh readiness,
+PVC health, free inodes, worker logs and connectivity before retrying a release.
+Allow the watcher to finish. Do not clear rows manually. A failed file sweep
+can leave partially removed files or an already abandoned job on a retained
+project. Retry deletion after the underlying error is resolved.
+
+The worker syncs a permanent empty `/work/.withdrawn-<uuid hex>` marker for
+each withdrawn ID. Reaping the job never removes this marker. Preserve dotfiles
+and the worker journal together. The app backup CronJob backs up /data only.
+It cannot restore lost worker markers. After worker storage loss or a restore
+from unequal points in time, keep admissions closed and reconcile withdrawal
+history, saved job identities and any running provider executions before
+resuming. A restored app may contain jobs that have already been withdrawn.
+
+For rollback keep a compatible worker that enforces existing markers even after
+the app outbox is empty. Never replace the app with a writer that ignores
+withdrawals or permits new unprotected deletions. Use a compatible forward fix
+if no such previous images exist. Preserve the [frame recovery requirements](trellis-frame.md)
+and the recorded export protocol for all outstanding work.
+
+### Restoring the source of an edit
+
+The installed `stlhub-backup-script` ConfigMap supplies both scheduled and
+pre-release backups. CD does **not** install script changes. Compare the
+installed script with the `backup.sh` block in `k8s/backup.yaml`. Apply the
+reviewed ConfigMap alone through the operator path. Preserve the live volume,
+placement, registry and retention settings. Before relying on the change,
+check that the CronJob and app mount the same data claim, that the staging and
+archive volumes have space for the originals and retention, and that a new
+archive passes an isolated restore. An old archive without `originals/` cannot
+recreate those GLBs. Preserve the live data volume.
+
+1. Verify the archive checksum. Extract into an empty, isolated directory
+   without starting the app or its worker. Run SQLite integrity and foreign
+   key checks. Review `reconcile.json` for missing or unstable files. A failed
+   job before registration can lack an image. Review these entries individually.
+2. Compare the snapshot rows to saved STLs, thumbnails and job images. Image
+   choices live inside SQLite. Check the original GLB for each legacy
+   `raw_available` row and each non-null `original_sha256`. Rehash the latter
+   against SQLite. Legacy originals have no stored hash for comparison.
+   A frame without a digest can be intentional. The script fails before
+   rotation for missing required sources, empty or unstable copies, or a
+   mismatched GLB digest. A stable copy alone cannot validate image content.
+3. With network access to production disabled, verify an original-based edit
+   and an STL-based edit on restored copies. Never start a restored worker or
+   replay outstanding requests without reconciling the live provider and
+   worker state. This archive excludes `/work`, including withdrawal markers.
+
+### Edit saves and the backup inventory
+
+A save reserves its destination in `mesh_saves` before writing the STL.
+The child and committed receipt share a transaction. A replay checks the
+owner, lineage and any required consent. The thumbnail can finish later.
+During a release, wait for admissions to drain. Do not mix writers across
+this change. An older writer may miss a completed save after a crash.
+
+After installing the updated ConfigMap, compare the restored `app.db`
+SHA-256 with `manifest.json` **before opening SQLite**. Obtain PVC, node
+and image identity from the actual Job and release receipt. Earlier manifests
+had static deployment values. Preserve the last verified archive outside
+rotation until restore succeeds.
+
+Check every registered STL and every committed edit receipt against the
+restored files. The backup checks stability and any digests recorded by sealed
+edits or engineering reviews. Legacy files may lack a digest. A pending
+reservation can remain in a snapshot without a file. A fresh preview is
+needed after restoration because temporary edits are excluded. Uncommitted
+files in a running installation are cleaned up on a later preview after
+expiry or on project deletion. Never treat a reservation as a saved version.

@@ -57,13 +57,26 @@ async function admittedPOST(
           id,
           body.previewId,
           body.acceptMaterialChange === true,
+          identity,
+          body.generationId,
         ),
       });
+    if (body?.operation === "resize") {
+      if ((body.original !== undefined && body.original !== false) || body.rotation !== undefined ||
+          !Number.isFinite(body.targetLongestMm) || body.targetLongestMm < 1 || body.targetLongestMm > 2000)
+        return privateJson({ error: "Resize a saved STL without rotation. Set the longest side to 1–2000 mm." }, { status: 400 });
+    } else if (body?.targetLongestMm !== undefined) {
+      return privateJson({ error: "Only resize accepts a target length." }, { status: 400 });
+    }
     if (
       !body ||
-      !["repair", "smooth", "orient", "solidify"].includes(body.operation) ||
+      !["repair", "smooth", "orient", "solidify", "resize", "thicken", "cavities"].includes(body.operation) ||
+      (body.operation === "cavities" && Object.keys(body).some(k => !["operation", "generationId"].includes(k))) ||
+      (body.operation === "thicken" && ((body.original ?? false) !== false || body.rotation !== undefined || body.strength !== undefined)) ||
       (body.operation === "orient" && (!["x", "y", "z"].includes(body.rotation?.axis) || ![-90, 90, 180].includes(body.rotation?.degrees))) ||
       !["light", "medium", "strong"].includes(body.strength ?? "medium") ||
+      (body.original === true && (body.rotation !== undefined || body.targetLongestMm !== undefined ||
+        !["smooth", "repair"].includes(body.operation))) ||
       typeof body.generationId !== "string"
     )
       return privateJson(
@@ -79,6 +92,7 @@ async function admittedPOST(
         body.strength ?? "medium",
         body.original === true,
         body.rotation,
+        body.targetLongestMm,
       ),
     });
   } catch (error) {

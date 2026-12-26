@@ -80,7 +80,8 @@ def test_http_job_and_artifact_survive_process_replacement(tmp_path, phase):
         (tmp_path/'receipt.json').write_text(json.dumps({'old_pid':old_pid,'new_pid':process.pid,'phase':phase,'job':job_id,'sha256':checksum}))
 
 
-def test_durable_provider_work_survives_mesh_kill_without_duplicate_submit(tmp_path):
+@pytest.mark.parametrize("mode", ["", "surface-v1"])
+def test_durable_provider_work_survives_mesh_kill_without_duplicate_submit(tmp_path, mode):
     """A real mesh process dies while a separate provider still owns the work."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import re
@@ -88,6 +89,7 @@ def test_durable_provider_work_survives_mesh_kill_without_duplicate_submit(tmp_p
     import trimesh
     artifact = trimesh.creation.box().export(file_type='glb')
     accepted = []
+    probes = []
     completed = threading.Event()
 
     class Provider(BaseHTTPRequestHandler):
@@ -108,25 +110,44 @@ def test_durable_provider_work_survives_mesh_kill_without_duplicate_submit(tmp_p
             accepted.append(json.loads(re.search(rb'\{"execution_id"[^\r\n]+\}', data)[0]))
             self.reply(self.record())
         def do_GET(self):
+            if self.path == "/cfd/status":
+                probes.append(self.path)
+                return self.reply({"stl_reference": True, "ready": True, "busy": True,
+                                   "stl_export_modes": ["surface-v1"]})
             self.reply(artifact, raw=True) if self.path.endswith('/glb') else self.reply(self.record())
 
     provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
     thread = threading.Thread(target=provider.serve_forever, daemon=True); thread.start()
     options = {'TRELLIS_PROTOCOL': 'durable-v1', 'TRELLIS_URL': f'http://127.0.0.1:{provider.server_port}'}
+    if mode:
+        options["STL_TRELLIS_EXPORT_MODE"] = mode
+    request_id = "00000000-0000-4000-8000-000000000003"
+    files = {"image": ("ref.png", b"fixture image", "image/png")}
     try:
         with server(tmp_path, **options) as (client, process):
-            response = client.post('/jobs', files={'image': ('ref.png', b'fixture image', 'image/png')})
+            response = client.post('/jobs', files=files, data={"request_id": request_id})
             assert response.status_code == 202
             identity = response.json()['job_id']
             wait_job(client, identity, 'running', 'GPU image_to_3d; retaining the same execution')
             assert len(accepted) == 1
+            assert accepted[0].get("export_mode") == (mode or None)
+            saved = json.loads((tmp_path / "work" / request_id / "job.json").read_text())
+            assert saved["provider_state"].get("export_mode") == (mode or None)
             old_pid = process.pid
+        if mode:
+            del options["STL_TRELLIS_EXPORT_MODE"]
+        else:
+            options["STL_TRELLIS_EXPORT_MODE"] = "surface-v1"
         with server(tmp_path, **options) as (client, process):
             assert process.pid != old_pid
             wait_job(client, identity, 'running', 'GPU image_to_3d; retaining the same execution')
             assert len(accepted) == 1
+            same = client.post('/jobs', files=files, data={"request_id": request_id})
+            assert same.status_code == 202 and same.json()["job_id"] == identity
+            assert len(probes) == int(bool(mode))
             completed.set()
-            wait_job(client, identity, 'done')
+            done = wait_job(client, identity, 'done')
+            assert done['report'].get('export_mode') == (mode or None)
             assert client.get(f'/jobs/{identity}/stl').status_code == 200
             assert len(accepted) == 1
             assert client.get('/activity').json()['recovery_held'] is False

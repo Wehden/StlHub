@@ -22,6 +22,12 @@ class ControlTests(unittest.TestCase):
         self.assertNotEqual(result.returncode,0)
         self.assertIn('ownership',result.stderr)
 
+    def test_held_result_fails_immediately_even_if_backend_claims_ready(self):
+        for ready in ['true', 'false']:
+            result = self.run_control('{protocol:1,held:1,ready:'+ready+',drain:{release_id:"fixture"}}')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('STL collection held', result.stderr)
+
     def test_only_ready_owned_drain_passes(self):
         result=self.run_control('{protocol:1,ready:true,drain:{release_id:"fixture"}}')
         self.assertEqual(result.returncode,0,result.stderr)

@@ -87,23 +87,24 @@ export async function renderScad(generationId: string, scadCode: string): Promis
  * Reuses the same renderer and framing as script-authored generations so the two
  * kinds of model look alike in the gallery.
  */
-export async function renderStlThumbnail(generationId: string): Promise<boolean> {
-  const stlFile = stlPath(generationId);
+export async function renderStlThumbnail(generationId: string, stage?: string): Promise<boolean> {
+  const stlFile = stage ? path.join(stage, "model.stl") : stlPath(generationId);
+  const png = stage ? path.join(stage, "preview.png") : thumbnailPath(generationId);
   if (!fs.existsSync(stlFile)) return false;
 
-  const wrapper = path.join(SCAD_DIR, `${generationId}.${randomUUID()}.preview.scad`);
+  const wrapper = path.join(stage ?? SCAD_DIR, `${generationId}.${randomUUID()}.preview.scad`);
   // JSON.stringify gives correct quoting/escaping for the OpenSCAD string literal.
   fs.writeFileSync(wrapper, `import(${JSON.stringify(stlFile)});\n`, "utf8");
 
   try {
     const pngResult = await runOpenscad([
       "-o",
-      thumbnailPath(generationId),
+      png,
       ...THUMBNAIL_ARGS,
       wrapper,
     ]);
     if (pngResult.error) console.warn(`[preview] ${generationId}: ${pngResult.stderr || pngResult.error.message}`);
-    return !pngResult.error && validPng(thumbnailPath(generationId));
+    return !pngResult.error && validPng(png);
   } finally {
     fs.rmSync(wrapper, { force: true });
   }

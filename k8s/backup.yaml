@@ -62,22 +62,10 @@ data:
     checksum="${archive}.sha256"
     trap 'rm -rf "$stage" "$partial" "${checksum}.partial"' EXIT
 
-    # Files FIRST, database SECOND. /data stays live throughout — the app is a
-    # single replica that cannot be quiesced without taking the site down — so
-    # the two halves are always minutes apart and the order decides which way
-    # they can disagree:
-    #
-    #   db first:    a build finishing mid-copy leaves rows whose files were
-    #                never copied, and nothing left to identify them by.
-    #   files first: the database is the LATER of the two, so anything it
-    #                references that the copy missed is still on the volume and
-    #                can be fetched afterwards. That is the reconcile pass below.
-    #
-    # The residue is rows for files deleted between the copy and the snapshot,
-    # which no ordering can save; the archive records them rather than restoring
-    # a version whose STL does not exist. Files whose project was deleted during
-    # the copy stay in the archive unreferenced, which costs space and nothing else.
-    for directory in scad stl thumbnails references; do
+    # Cache optional artifacts first. Only the SQLite snapshot can identify
+    # published STLs: a writer may have renamed its STL before committing.
+    # Uncommitted outputs, originals and draft images stay out of the archive.
+    for directory in scad thumbnails; do
       if [ -d "/data/${directory}" ]; then
         cp -a "/data/${directory}" "${stage}/"
       fi
@@ -92,50 +80,76 @@ data:
     NODE
 
     BACKUP_STAGE="${stage}" node <<'NODE'
-    // Make the archive internally consistent: every file the snapshot database
-    // references is COPIED AFTER that snapshot, or named in reconcile.json.
-    //
-    // Existence in the stage is not enough. renderScad and startTrellisJob write
-    // straight to the final path, so a file being written while `cp -a` walked
-    // past it lands in the stage truncated, and the snapshot taken afterwards
-    // references the finished artifact. tar and sha256sum would then both pass
-    // on an archive holding a corrupt STL. So every referenced artifact is
-    // recopied here rather than trusted — roughly 38MB today, against a 20GiB
-    // volume, which is a cheap price for not silently archiving a broken STL.
+    // Copy required files from the snapshot inventory. A concurrent deletion
+    // can invalidate this attempt. Fail before publishing or pruning archives.
     const fs = require("fs");
     const path = require("path");
-    const Database = require("better-sqlite3");
-
+    const {createHash} = require("crypto");
     const stage = process.env.BACKUP_STAGE;
+    const Database = require("better-sqlite3");
     const db = new Database(path.join(stage, "app.db"), {readonly: true, fileMustExist: true});
 
+    // The release backup runs before migrations. Both legacy and print-frame
+    // versions can own a GLB. Frame metadata alone doesn't imply a saved GLB.
+    const columns = new Set(db.pragma("table_info(generations)").map(c => c.name));
+    const raw = columns.has("raw_available") ? "raw_available" : "0";
+    const digest = columns.has("original_sha256") ? "original_sha256" : "NULL";
+    const edits = ["operation_report", "parent_generation_id", "engineering_review"]
+      .map(name => columns.has(name) ? name : "NULL AS " + name);
     const wanted = [];
-    for (const row of db.prepare("SELECT id, has_stl, has_thumbnail FROM generations").all()) {
-      // scad_code is a column, not a file, so a missing .scad restores fine.
-      if (row.has_stl) wanted.push(["stl", row.id + ".stl"]);
-      if (row.has_thumbnail) wanted.push(["thumbnails", row.id + ".png"]);
+    const stls = new Set();
+    const hashes = new Map();
+    function parseMetadata(value) {
+      if (value === null) return null;
+      try { return JSON.parse(value); }
+      catch { throw new Error("Invalid saved mesh metadata"); }
     }
-    for (const row of db.prepare("SELECT id FROM jobs").all()) {
-      wanted.push(["references", row.id + ".png"]);
+    function remember(id, hash) {
+      if (!id || !/^[0-9a-f]{64}$/.test(hash) || (hashes.has(id) && hashes.get(id) !== hash))
+        throw new Error("Invalid or conflicting digest for " + id + ".stl");
+      hashes.set(id, hash);
+    }
+    for (const row of db.prepare(
+      `SELECT id, has_stl, has_thumbnail, ${raw} AS archived, ${digest} AS digest, ${edits.join(",")} FROM generations`
+    ).iterate()) {
+      if (row.has_stl) stls.add(row.id);
+      const report = parseMetadata(row.operation_report);
+      if (report?.operation === "cavities") {
+        remember(row.id, report.cavities?.result_sha256);
+        remember(row.parent_generation_id, report.cavities?.source_sha256);
+      }
+      const review = parseMetadata(row.engineering_review);
+      if (review?.generationId === row.id && review.facts?.sha256)
+        remember(row.id, review.facts.sha256);
+      if (row.has_thumbnail) wanted.push(["thumbnails", row.id + ".png"]);
+      if (row.archived || row.digest !== null) wanted.push(["originals", row.id + ".glb", row.digest]);
+    }
+    // A committed receipt must replay to a saved child. Its fingerprint
+    // includes preview metadata and cannot be used as a file checksum.
+    if (db.pragma("table_info(mesh_saves)").length) {
+      for (const row of db.prepare("SELECT generation_id FROM mesh_saves WHERE committed = 1").iterate()) {
+        if (!stls.has(row.generation_id)) throw new Error("Missing saved version " + row.generation_id + ".stl");
+      }
+    }
+    for (const id of hashes.keys()) {
+      if (!stls.has(id)) throw new Error("Missing generation for " + id + ".stl");
+    }
+    for (const id of stls) wanted.push(["stl", id + ".stl", hashes.get(id) ?? null]);
+
+    const jobs = new Set(db.pragma("table_info(jobs)").map(c => c.name));
+    if (jobs.size) {
+      // A failed write can leave an error row before dispatch. All other
+      // references must be present, including jobs eligible for retry.
+      const optional = ["status", "remote_job_id", "generation_id"].every(c => jobs.has(c))
+        ? "status = 'error' AND remote_job_id IS NULL AND generation_id IS NULL" : "0";
+      for (const row of db.prepare(`SELECT id, ${optional} AS optional FROM jobs`).iterate()) {
+        wanted.push(["references", row.id + ".png", null, row.optional]);
+      }
     }
     db.close();
 
-    /**
-     * Copy, then check the source did not change across the copy, and retry if
-     * it did.
-     *
-     * What actually makes a referenced artifact safe to copy is ordering:
-     * renderScad and advance() finish writing before the row that references
-     * them is inserted, so by snapshot time the file is complete. The one
-     * exception is a job's reference image, which startTrellisJob writes AFTER
-     * creating the row.
-     *
-     * This is the backstop for that exception, and it is best-effort, not a
-     * proof: a writer that pauses between appends can still be caught mid-file
-     * by a copy that sees identical stats either side (measured — a writer
-     * yielding 1ms between 200KB appends slipped through). It catches a source
-     * under continuous write, which is the shape of the case it guards.
-     */
+    // Legacy writers can expose a reference before the final byte lands.
+    // Stat comparisons detect continuous writes, not a paused append.
     function copyStable(live, staged) {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const before = fs.statSync(live);
@@ -157,11 +171,31 @@ data:
     let recovered = 0;
     const missing = [];
     const unstable = [];
-    for (const [directory, name] of wanted) {
+    let originals = 0;
+    for (const [directory, name, expected, optional] of wanted) {
+      if (name !== path.basename(name)) throw new Error("Invalid backup filename");
       const staged = path.join(stage, directory, name);
       const live = path.join("/data", directory, name);
       const hadStaged = fs.existsSync(staged);
 
+      if (directory !== "thumbnails") {
+        const label = directory + "/" + name;
+        // No first-pass copy to fall back to. Never publish or rotate away
+        // the previous archive if an expected source can't be verified.
+        if (!fs.existsSync(live) || !fs.lstatSync(live).isFile() ||
+            !copyStable(live, staged) || !fs.statSync(staged).size) {
+          if (!optional) throw new Error("Missing, empty or unstable source " + label);
+          fs.rmSync(staged, {force:true});
+          missing.push(label);
+          continue;
+        }
+        if (expected !== null && createHash("sha256").update(fs.readFileSync(staged)).digest("hex") !== expected) {
+          throw new Error("Digest mismatch " + label);
+        }
+        if (directory === "originals") originals += 1;
+        else recovered += 1;
+        continue;
+      }
       if (!fs.existsSync(live)) {
         // Deleted since the copy. The staged copy, if any, is all there is.
         if (!hadStaged) missing.push(directory + "/" + name);
@@ -178,10 +212,11 @@ data:
 
     fs.writeFileSync(
       path.join(stage, "reconcile.json"),
-      JSON.stringify({checked: wanted.length, refreshed, recovered, missing, unstable}, null, 2) + "\n"
+      JSON.stringify({checked: wanted.length, originals, refreshed, recovered, missing, unstable}, null, 2) + "\n"
     );
     console.log(
       "reconcile: checked=" + wanted.length +
+      " originals=" + originals +
       " refreshed=" + refreshed +
       " recovered=" + recovered +
       " missing=" + missing.length +
@@ -189,10 +224,11 @@ data:
     );
     NODE
 
-    printf '{"createdAt":"%s","source":"stlhub-data","node":"pragmatic","imageDigest":"%s"}\n' \
-      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      'sha256:d7a365d6d9faaaf6cb8d4ea6ea20a5f1c0297582bc38b016177b19ff632eecdd' \
-      > "${stage}/manifest.json"
+    # The mount can move independently of this ConfigMap. Identify the
+    # snapshot by its bytes. Deployment identity belongs to the Job receipt.
+    snapshot=$(sha256sum "${stage}/app.db")
+    printf '{"createdAt":"%s","source":"app.db","databaseSha256":"%s","node":null,"imageDigest":null}\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${snapshot%% *}" > "${stage}/manifest.json"
 
     tar -C "${stage}" -czf "${partial}" .
     tar -tzf "${partial}" >/dev/null

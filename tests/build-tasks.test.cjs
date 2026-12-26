@@ -120,14 +120,58 @@ test('disabled parametric requests do not enter the build queue', async () => {
   assert.equal(queue.listBuildTasks(p.id).length,0);
 });
 
-test('legacy parametric URL handoff is rejected without queueing an image build', async () => {
-  const {handoffMethod} = require('../.test-build/lib/buildHandoff');
+test('legacy parametric request is rejected without queueing an image build', async () => {
   const url = new URL('http://local/project/example?q=spacer&method=parametric');
   const p = project();
-  const response = await queue.enqueueBuildRequest(request({method:handoffMethod(url.searchParams.get('method')),message:url.searchParams.get('q')}),p.id,'generate');
+  const response = await queue.enqueueBuildRequest(request({method:url.searchParams.get('method'),message:url.searchParams.get('q')}),p.id,'generate');
   assert.equal(response.status,400);
   assert.match((await response.json()).error,/temporarily disabled/);
   assert.equal(queue.listBuildTasks(p.id).length,0);
-  for (const method of ['auto','generated-image','uploaded-image']) assert.equal(handoffMethod(method),method);
-  assert.equal(handoffMethod(null),'auto');
+});
+
+test('queued candidate is visible only as a validated ID for its own project', async () => {
+  const p = project(), other = project();
+  db.prepare("INSERT INTO reference_sets (id, project_id, brief, status, created_at) VALUES ('set', ?, 'brief', 'ready', 1)").run(p.id);
+  db.prepare("INSERT INTO reference_candidates(id, set_id, model, status, image, diagnostics) VALUES ('second', 'set', 'model', 'ready', ?, 'private diagnostics')").run(Buffer.from('private pixels'));
+  const body = { method: 'generated-image', candidateId: 'second', message: 'private queue body' };
+  const response = await queue.enqueueBuildRequest(request(body), p.id, 'generate');
+  stop();
+  assert.equal(response.status, 202);
+  const route = require('../.test-build/app/api/projects/[id]/tasks/route');
+  const result = await route.GET(new Request('http://local', { headers: headers(owner) }), context(p.id));
+  stop();
+  const data = await result.json();
+  assert.equal(data.tasks[0].candidateId, 'second');
+  assert.equal(data.brief, p.brief);
+  assert.doesNotMatch(JSON.stringify(data), /private queue body|private pixels|private diagnostics/);
+  assert.equal(Object.hasOwn(data.tasks[0], 'body'), false);
+  db.prepare("UPDATE build_tasks SET status='running' WHERE project_id=?").run(p.id);
+  assert.equal(queue.listBuildTasks(p.id)[0].candidateId, 'second');
+  db.prepare("UPDATE build_tasks SET project_id=? WHERE project_id=?").run(other.id, p.id);
+  assert.equal(queue.listBuildTasks(other.id)[0].candidateId, null);
+});
+
+test('paid chat draft must match the latest task, version and exact text', async () => {
+  const p = project();
+  const offer = { draftTaskId: 'chat-offer', method: 'generated-image', message: 'A blue birdhouse' };
+  const submit = async body => {
+    const result = await queue.enqueueBuildRequest(request(body), p.id, 'generate');
+    stop();
+    return result;
+  };
+  const insert = db.prepare("INSERT INTO build_tasks(id, project_id, kind, status, body, result, created_at, updated_at) VALUES (?, ?, 'chat', 'done', '', ?, 1, 2)");
+  insert.run(offer.draftTaskId, p.id, JSON.stringify({ proposedBrief: offer.message }));
+  assert.equal((await submit({ ...offer, message: 'Unrelated model' })).status, 409);
+  insert.run('newer', p.id, '{}');
+  assert.equal((await submit(offer)).status, 409);
+  db.prepare("DELETE FROM build_tasks WHERE id='newer'").run();
+  const version = q.addGeneration(p.id, '', true, false, null);
+  assert.equal((await submit(offer)).status, 409);
+  db.prepare("DELETE FROM generations WHERE id=?").run(version.id);
+  const accepted = await submit(offer);
+  assert.equal(accepted.status, 202);
+  assert.equal((await (await submit(offer)).json()).task.id, (await accepted.json()).task.id);
+  db.prepare("UPDATE build_tasks SET status='done', body='' WHERE project_id=?").run(p.id);
+  assert.equal((await submit(offer)).status, 409);
+  assert.equal(queue.listBuildTasks(p.id).length, 2);
 });

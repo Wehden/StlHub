@@ -5,6 +5,10 @@ from scipy import ndimage
 from .condition import _mend, count_components
 
 
+class RebuildRefusal(ValueError):
+    """Fixed descriptions of known limits, safe to display in a preview."""
+
+
 # Bound the estimated number of leaf faces in each trimesh subdivision call.
 _SUBDIVISION_BATCH_COST = 500_000
 
@@ -35,11 +39,11 @@ def _triangle_batches(triangles, pitch):
 
 def make_solid(source):
     if not source.is_watertight or not source.is_winding_consistent:
-        raise ValueError("Make solid needs a closed, consistently wound mesh; preview repair first")
+        raise RebuildRefusal("Preview Fix holes first. Filling needs a closed, consistently oriented surface")
     pitch = max(0.1, float(max(source.extents)) / 480)
     shape = np.ceil(source.extents / pitch).astype(np.int64) + 12
     if pitch > 0.2 or int(np.prod(shape)) > 64_000_000:
-        raise ValueError("Make solid exceeds the fine-grid processing budget")
+        raise RebuildRefusal("This model is too large to rebuild at the current detail level")
     # Subdivision of the full mesh can exceed the service's 4 GiB limit even
     # when the final grid is small. Rasterize bounded face groups instead.
     origin = np.floor(source.bounds[0] / pitch).astype(np.int64) - 4
@@ -60,18 +64,18 @@ def make_solid(source):
     transform = trimesh.transformations.scale_and_translate(scale=pitch, translate=origin * pitch)
     result.apply_transform(transform)
     if len(result.faces) > 1_000_000:
-        raise ValueError("Make solid result exceeds one million faces")
+        raise RebuildRefusal("The rebuilt model would exceed one million triangles")
     trimesh.smoothing.filter_taubin(result, iterations=10)
     details = [f"Filled cavities on a {pitch:.3f} mm grid after closing gaps over two grid steps; smoothed the reconstructed surface."]
     if not result.is_watertight or not result.is_winding_consistent:
         candidate, detail = _mend(result)
         if candidate is None:
-            raise ValueError("Could not close the reconstructed solid")
+            raise RebuildRefusal("The rebuilt model still has gaps")
         result = candidate
         result.merge_vertices(merge_tex=True, merge_norm=True)
         details.append(f"Repaired remeshing defects: {detail}")
     if (not result.is_watertight or not result.is_winding_consistent
             or count_components(result) != 1 or result.volume <= 0
             or len(result.faces) > 1_000_000):
-        raise ValueError("Make solid did not produce one closed positive-volume component")
+        raise RebuildRefusal("Rebuilding couldn’t make one closed solid")
     return result, details

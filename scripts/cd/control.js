@@ -29,6 +29,7 @@ async function control(body) {
     while (Date.now()<deadline) {
       const s=await control();
       if (s.drain?.release_id !== releaseId) throw new Error('Drain ownership changed');
+      if (s.held > 0) throw new Error('STL collection held. Reconcile the saved mesh before deployment.');
       if (s.ready === true) { console.log(JSON.stringify({action,releaseId,ready:true})); return; }
       await new Promise(r=>setTimeout(r,5000));
     }

@@ -8,3 +8,6 @@ npm-debug.log*
 docs
 mesh
 README.md
+
+# Local-only example slicer adapter
+tools/layers

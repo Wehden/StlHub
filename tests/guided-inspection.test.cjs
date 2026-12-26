@@ -8,7 +8,7 @@ test('inspection state is scoped to identity, project, version and schema', () =
   const stored = new Map([[keys[0], '[true,false,true]']]);
   assert.deepEqual(parseInspectionChecks(stored.get(keys[0])), [true, false, true]);
   assert.deepEqual(parseInspectionChecks(stored.get(keys[3])), [false, false, false]);
-  assert.equal(JSON.parse(keys[0])[1], 1);
+  assert.equal(JSON.parse(keys[0])[1], 2);
 });
 
 test('untrusted session values cannot acknowledge checks', () => {

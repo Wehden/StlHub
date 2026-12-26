@@ -20,7 +20,7 @@ Here's a good first session:
 1. Open https://stl.wehden.com/app and sign in with the Google account you used for access approval. Your models list will be empty until you create your first project.
 2. Keep **Generated image → 3D (default)** and try: “A small seated owl figurine, folded wings, rounded body, one connected piece, with a flat base.” Choose **Parametric** instead when you want a dimensioned geometric part.
 3. Select **Design it**. Image reconstruction can take a few minutes. Once it's queued or running, you can leave the page and come back.
-4. Inspect the result and select a version. **Mesh tools** lets you preview orientation, smoothing, or repair; save an edit as a new version only when you're happy with it.
+4. Inspect the result and select a version. Under **Edit version**, choose an edit and select **Preview change**. Save a new version when you’re happy with it.
 5. Select **Download STL**, then check the dimensions and layer preview in your slicer before printing.
 
 Your projects and downloads are private to your account. The optional **Engineering

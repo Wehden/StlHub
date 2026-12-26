@@ -1,15 +1,12 @@
-# In-project guided inspection: next increment
+# Guided inspection in a project
 
-Status: implementation candidate, 2026-11-04, based on main `7b13a5b`.
-Runtime code and automated regression coverage are included in the implementation
-PR. Production acceptance and the first-time-user walkthrough remain release work.
+This guide describes the workspace on this branch. See [Getting started](getting-started.md) for the user walkthrough.
 
 ## Outcome and boundary
 
 A user with a generated or imported STL can identify the selected version,
 understand the available evidence, preview one supported change, and download
-the intended saved version. Add an optional **Guided inspection** view beside
-**Expert** on the project page. Keep Expert as the default. Switching views
+the intended saved version. Choose **Guided inspection** beside **Expert** on the project page. Expert is the default. Switching views
 preserves selection, chat draft, and any current preview.
 
 This increment covers **Inspect → Refine → Export**. It reuses project ownership,
@@ -20,17 +17,15 @@ entry points.
 
 ## User flow
 
-1. **Inspect.** Show the selected version's label, creation time, and stable ID
-   beside its thumbnail. Explain that every action targets this version. Prompt
+1. **Inspect.** Show the selected version beside Download STL. Keep the timestamp and identifier in **Version details**. Explain that every action targets this version. Prompt
    the user to orbit the model and inspect the base, openings, thin features, and
    overall shape. Show available dimensions and operation reports with units and
    provenance. Missing reports say “Not checked”; never treat absence as success.
 2. **Refine.** Let the user choose an operation, inspect its Before/After preview,
    and save or discard it using the existing controls. Offer orientation for a
    different printable pose, repair for topology issues, smoothing for surface
-   noise, and make solid for filling cavities. State each operation's limits and
-   preserve all existing warnings and acknowledgement requirements. A desired
-   dimension, strength, or mechanism change should lead to discussion of redesign,
+   noise, uniform resize for overall scale, **Thicken walls** for thin sculptures and **Fill interior** for filling cavities. State each operation's limits and
+   preserve all existing warnings and acknowledgement requirements. A change to one feature, strength, or mechanism should lead to discussion of redesign,
    without implying these operations can implement it.
 3. **Export.** Repeat the selected saved version identity beside **Download STL**.
    Show incomplete checks and outstanding warnings. Keep download available for
@@ -47,7 +42,7 @@ there is no automatic mapping from arbitrary AI prose to a geometry mutation.
 
 | Category | Display and validity |
 |---|---|
-| Measured facts | Only stored facts with version/source attribution. Distinguish source reconstruction reports from reports for the selected saved mesh. Do not inherit dimensions or topology results across edits. |
+| Measured facts | Measure the selected printable STL locally. Label assumed millimetres and attribute stored reports to their source. Distinguish source reconstruction reports from reports for the selected saved mesh. Do not inherit dimensions or topology results across edits. |
 | AI observations | Clearly labelled, optional, and tied to the reviewed generation and STL hash. A late review response updates only its own version. |
 | User checks | “I inspected the shape”, “I checked the intended base/orientation”, and “I checked scale and layers in my slicer”. Acknowledgements record user statements, not measured validation. |
 
@@ -70,6 +65,28 @@ operation is running or a preview exists, keep its source identity visible and
 require returning to that source before saving. Do not relabel late responses as
 results for the newly selected version. Expired previews require a fresh preview;
 failed or rejected operations never advance progress or become downloadable output.
+
+## Filling enclosed spaces
+
+**Fill interior** defaults to the existing rebuild. The separate sealed-space
+method accepts only the selected saved binary STL with up to 250,000 triangles.
+It requires one outer surface and one to seven disjoint inner surfaces. Open
+edges, inconsistent orientation, contacts, intersections, nested islands and
+ambiguous containment stop the preview. The worker checks geometry, including
+all candidate triangle pairs within its time and work limits. The app verifies
+the selected file, comparison baseline, retained records and content hashes.
+
+The preview shows the increase in model volume. The exterior can look exactly
+the same, so **Compare a cut** must show a visible area of added material
+before acceptance. A single cut only shows one height. A user who needs an
+internal cavity should discard the preview. Choosing the rebuild needs a
+separate action. Neither operation can establish printer fit or strength.
+
+A save requires the source version and consent to all sealed spaces. An
+interrupted save can be retried for that preview. Concurrent requests share
+one child. Once committed, the save can be recovered from SQLite even after
+preview expiry. Confirm the selected version beside the download before
+trying a new edit.
 
 ## Implementation seams
 
@@ -118,3 +135,42 @@ it separately with its provenance.
 Finally, run a short first-time-user walkthrough without coaching: identify the
 selected version, distinguish AI from measured evidence, discard a bad edit, and
 export the intended STL. Record observed friction before claiming usability gains.
+
+## Checking an opening
+
+Choose **Cross-section** beside the saved STL size. Change the cut axis and move
+the plane through the model. Move the dashed line across a feature. Tap between
+two outlines on the line to measure the distance. Use **From** and **To** to
+choose specific crossings, including ones too close to tap. Expand the
+crossing count for coordinates. Compare adjacent cuts to see whether a socket ends on a floor or runs
+through the part. Overlapping boundaries and faces in the cut plane can be
+ambiguous. The drawing shows surface intersections. Check the actual extrusion
+paths in the slicer before printing.
+
+For a uniform change, enter a longest side from 1 to 2000 mm. Compare the
+before and after dimensions and the new thin-region screen. Saving makes a
+child version. A larger model also has larger holes and clearances. Rotating
+or resizing cannot repair an open mesh.
+
+## Thickening an existing shell
+
+Choose **Thicken walls** and then **Preview change** for one closed model with widespread thin
+walls. Compare the same cut axis and position in Before and After. Inspect
+holes, sockets, small gaps and the outside dimensions. The preview uses a
+0.15 mm grid, a nominal 0.45 mm expansion on each side and a smoothed
+boundary. Actual dimensions vary. Narrow passages may close completely,
+nearby parts may fuse, and sharp corners may round over. Genus measures
+surface tunnels. Even an unchanged count cannot confirm fit.
+
+The preview requires one positive-volume surface, an area-based thickness
+estimate below 0.4 mm and at least 192 of 256 inward rays below 0.4 mm.
+It refuses incomplete screens, ambiguous cores, extra surface components,
+a net increase in genus, excessive surface movement or a result with more
+than 64 short rays. It can fill enclosed pinholes of up to eight grid cells
+each and 64 cells total. It refuses larger sealed cavities and grids over
+64 million cells. It never falls back to a coarser grid.
+
+Review the dimensions and warnings before accepting a new version. Check
+layer paths, supports and fit in a slicer. Use **Fill interior** only when
+filling cavities is intentional. Repair and automatic processing never
+apply thickening.

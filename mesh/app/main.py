@@ -7,15 +7,16 @@ must be driven strictly one job at a time. So it lives here and the app polls.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import threading
 import time
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
-from . import jobs, trellis
+from . import durable_trellis, jobs, trellis
 
 logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO"),
@@ -98,8 +99,8 @@ async def create_job(
         raise HTTPException(413, f"image exceeds {MAX_UPLOAD_BYTES} bytes")
 
     try:
-        job = jobs.submit(
-            data,
+        job = await asyncio.to_thread(
+            jobs.submit, data,
             image.filename or "reference.png",
             seed=seed,
             resolution=resolution,
@@ -109,6 +110,12 @@ async def create_job(
             allow_voxel_remesh=allow_voxel_remesh,
             request_id=request_id,
         )
+    except durable_trellis.ExportUnavailable as exc:
+        raise HTTPException(503, {
+            "code": "export_unavailable_before_admission",
+            "request_id": request_id,
+            "message": str(exc),
+        }) from exc
     except ValueError as exc:
         raise HTTPException(409, "Invalid or conflicting reconstruction request identifier") from exc
     except (RuntimeError, OSError) as exc:
@@ -165,12 +172,27 @@ def acknowledge_job(job_id: str) -> dict:
 @app.delete("/jobs/{job_id}")
 def abandon_job(job_id: str) -> dict:
     jobs.abandon(job_id)
-    return {"ok": True}
+    return {"ok": True, "withdrawal_version": 1}
+
+
+@app.post("/jobs/{job_id}/withdraw")
+async def withdraw_job(job_id: str, request: Request) -> dict:
+    # Only the URL identifies the exact request the app committed to remove.
+    async for chunk in request.stream():
+        if chunk:
+            raise HTTPException(400, "Withdrawal requests must have an empty body")
+    try:
+        await asyncio.to_thread(jobs.withdraw, job_id)
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid reconstruction request ID") from exc
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(503, "Could not confirm reconstruction withdrawal") from exc
+    return {"withdrawn": True, "job_id": job_id, "withdrawal_version": 1}
 
 
 @app.get("/activity")
 def activity() -> dict:
-    return jobs.activity()
+    return {**jobs.activity(), "withdrawal_version": 1}
 
 
 @app.post("/jobs/{job_id}/reconcile")
@@ -191,15 +213,28 @@ _operation_lock = jobs.surface_work_lock
 
 @app.post("/operations")
 async def mesh_operation(
+    request: Request,
     mesh: UploadFile = File(...),
     operation: str = Form(...),
     strength: str = Form("medium"),
     rotation: str = Form("null"),
+    target_longest_mm: str | None = Form(None),
 ) -> dict:
-    import asyncio, base64, json, signal, subprocess, sys, tempfile
+    import base64, json, signal, subprocess, sys, tempfile
     from pathlib import Path
 
-    if operation not in {"repair", "smooth", "orient", "solidify"} or strength not in {
+    form = await request.form()
+    inspecting = operation == "inspect"
+    if "cavities" in form.getlist("operation"):
+        keys = sorted(key for key, _ in form.multi_items())
+        if keys not in (["mesh", "operation"], ["mesh", "operation", "strength"]):
+            raise HTTPException(400, "Fill sealed spaces without other changes")
+    if "inspect" in form.getlist("operation"):
+        # Reject even explicit defaults and duplicate fields.
+        if (sorted(key for key, _ in form.multi_items()) != ["mesh", "operation"]
+                or Path(mesh.filename or "").suffix.lower() != ".stl"):
+            raise HTTPException(400, "Inspection requires an STL without edit parameters")
+    if operation not in {"inspect", "repair", "smooth", "orient", "solidify", "resize", "thicken", "cavities"} or strength not in {
         "light",
         "medium",
         "strong",
@@ -214,6 +249,22 @@ async def mesh_operation(
     suffix = Path(mesh.filename or "").suffix.lower()
     if suffix not in {".stl", ".glb"}:
         raise HTTPException(400, "Expected STL or GLB")
+    if operation == "cavities" and (suffix != ".stl" or turn is not None or strength != "medium"):
+        raise HTTPException(400, "Fill sealed spaces on a saved STL without other changes")
+    if operation == "thicken" and (suffix != ".stl" or turn is not None):
+        raise HTTPException(400, "Thickening requires a saved STL without rotation")
+    target = None
+    if operation == "resize":
+        if suffix != ".stl" or turn is not None:
+            raise HTTPException(400, "Resize requires the saved STL without rotation")
+        try:
+            target = json.loads(target_longest_mm or "null")
+            if type(target) not in (int, float) or not 1 <= target <= 2000:
+                raise ValueError()
+        except (ValueError, RecursionError):
+            raise HTTPException(400, "Specify a longest side between 1 and 2000 mm")
+    elif target_longest_mm is not None:
+        raise HTTPException(400, "A target size is only valid for resize")
     data = await mesh.read(64 * 1024 * 1024 + 1)
     if not data or len(data) > 64 * 1024 * 1024:
         raise HTTPException(413, "Mesh must be between 1 byte and 64 MiB")
@@ -238,6 +289,7 @@ async def mesh_operation(
                     operation,
                     strength,
                     rotation,
+                    json.dumps(target),
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -245,7 +297,7 @@ async def mesh_operation(
                 env={**os.environ, "OPENBLAS_NUM_THREADS": "1"},
             )
             try:
-                process.wait(timeout=180)
+                process.wait(timeout=60 if inspecting else 180)
             finally:
                 # MeshFix is a grandchild; terminate the entire group on timeout.
                 try:
@@ -254,13 +306,33 @@ async def mesh_operation(
                     pass
                 process.wait()
             if process.returncode or not report.exists():
+                if inspecting:
+                    raise HTTPException(422, "Could not inspect this STL")
+                refusal = report.with_suffix(".refusal")
+                if operation in {"thicken", "solidify", "cavities"} and refusal.is_file():
+                    raise HTTPException(422, f"{refusal.read_text()}. Original retained.")
+                if operation == "thicken":
+                    raise HTTPException(422, "Could not verify the thicker shell. Original retained.")
                 raise HTTPException(422, "Mesh operation failed; original retained")
+            if inspecting and report.stat().st_size > 16 * 1024:
+                raise HTTPException(422, "Invalid inspection report")
+            result = json.loads(report.read_text())
+            if inspecting:
+                return result
+            if operation in {"repair", "solidify", "thicken", "cavities"} and result["watertight"]:
+                if result["quality"]["degenerate_faces"]:
+                    raise HTTPException(422, "Collapsed triangles remain. Original retained.")
+                contacts = result["quality"].get("singular_vertices")
+                if type(contacts) is not int or contacts != 0:
+                    reason = ("Some surfaces touch only at a point" if contacts
+                              else "Could not check point contacts")
+                    raise HTTPException(422, f"{reason}. Original retained.")
             return {
                 "source_stl": base64.b64encode(
                     (root / "baseline.stl").read_bytes()
                 ).decode(),
                 "stl": base64.b64encode(output.read_bytes()).decode(),
-                "report": json.loads(report.read_text()),
+                "report": result,
             }
 
     def locked_run():
