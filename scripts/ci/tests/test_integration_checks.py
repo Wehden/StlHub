@@ -33,17 +33,20 @@ class IntegrationChecksTests(unittest.TestCase):
             return {'models': [{'name': expected[url]}]}
         self.assertEqual(self.run_checks({}, get), 0)
         self.assertEqual(set(visited), set(expected) | {value('MESH_SERVICE_URL') + '/healthz'})
-        self.assertEqual(len(vision_urls), 2)
+        self.assertEqual(len(vision_urls), 1)
+        self.assertEqual(value('VLM_MODEL'), 'gemma4:31b')
 
-    def test_missing_cpu_model_fails_even_when_gpu_succeeds(self):
+    def test_missing_fallback_model_fails_even_when_primary_succeeds(self):
+        env = {'VLM_ENDPOINTS': 'http://ollama-eisbox.ollama.svc:11434,http://vision-fallback:11434'}
         def get(url):
             if url.endswith('/healthz'):
                 return {'status': 'ok'}
-            model = 'gemma4:12b' if 'qwen-pool' in url else 'qwen3.5:27b-q4_K_M'
-            return {'models': [] if 'eisbox-cpu' in url else [{'name': model}]}
-        self.assertEqual(self.run_checks({}, get), 1)
+            model = 'gemma4:12b' if 'qwen-pool' in url else 'gemma4:31b'
+            return {'models': [] if 'vision-fallback' in url else [{'name': model}]}
+        self.assertEqual(self.run_checks(env, get), 1)
 
-    def test_unreachable_gpu_fails_but_still_checks_cpu(self):
+    def test_unreachable_primary_fails_but_still_checks_fallback(self):
+        env = {'VLM_ENDPOINTS': 'http://ollama-eisbox.ollama.svc:11434,http://vision-fallback:11434'}
         visited = []
         def get(url):
             visited.append(url)
@@ -51,9 +54,9 @@ class IntegrationChecksTests(unittest.TestCase):
                 raise TimeoutError('unreachable')
             if url.endswith('/healthz'):
                 return {'status': 'ok'}
-            return {'models': [{'name': 'gemma4:12b' if 'qwen-pool' in url else 'qwen3.5:27b-q4_K_M'}]}
-        self.assertEqual(self.run_checks({}, get), 1)
-        self.assertTrue(any('eisbox-cpu' in url for url in visited))
+            return {'models': [{'name': 'gemma4:12b' if 'qwen-pool' in url else 'gemma4:31b'}]}
+        self.assertEqual(self.run_checks(env, get), 1)
+        self.assertTrue(any('vision-fallback' in url for url in visited))
 
     def test_explicit_environment_overrides_are_preserved(self):
         env = {'OLLAMA_BASE_URL': 'http://text/v1', 'OLLAMA_MODEL': 'text-test', 'VLM_ENDPOINTS': 'http://vision', 'VLM_MODEL': 'vision-test', 'MESH_SERVICE_URL': 'http://mesh'}
