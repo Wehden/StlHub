@@ -38,6 +38,7 @@ export type RemoteJobStatus = {
 export type MeshReport = {
   quality?: { status: string; warnings: string[]; unchecked: string[]; surface_components: number; boundary_edges: number; nonmanifold_edges: number };
   watertight: boolean;
+  export_mode?: "surface-v1";
   bodies_in: number;
   bodies_out: number;
   faces_in: number;
@@ -60,6 +61,9 @@ export class MeshTerminalError extends Error {
   }
 }
 
+/** Proof about this admission request only. It cannot clear prior uncertainty. */
+export class ExportAdmissionError extends Error {}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -67,6 +71,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const res = await fetch(`${BASE_URL}${path}`, { ...init, signal: controller.signal });
     if (!res.ok) {
       const body = await res.text().catch(() => "");
+      if (path === "/jobs" && res.status === 503 && init?.body instanceof FormData) {
+        const requestId = init.body.get("request_id");
+        let detail;
+        try { detail = JSON.parse(body)?.detail; } catch { /* Unconfirmed response. */ }
+        if (requestId && detail?.request_id === requestId && detail.code === "export_unavailable_before_admission")
+          throw new ExportAdmissionError("The mesh service could not confirm support for the selected STL export. Your reference is saved.");
+      }
       const message = `Mesh service ${path} failed (${res.status}): ${body.slice(0, 300)}`;
       // 404/410: the job is gone for good. 5xx and 429 are the service having a
       // bad moment and say nothing about the job.
@@ -75,7 +86,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     return (await res.json()) as T;
   } catch (err) {
-    if (err instanceof MeshTerminalError) throw err;
+    if (err instanceof MeshTerminalError || err instanceof ExportAdmissionError) throw err;
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error(`Mesh service ${path} timed out after ${TIMEOUT_MS}ms.`);
     }
@@ -107,11 +118,18 @@ export async function submitTrellisJob(
   if (options.decimationTarget !== undefined) {
     form.append("decimation_target", String(options.decimationTarget));
   }
-  return request<{ job_id: string }>("/jobs", { method: "POST", body: form });
+  const submitted = await request<{ job_id: string }>("/jobs", { method: "POST", body: form });
+  if (requestId && submitted?.job_id !== requestId)
+    throw new Error("The mesh service did not confirm this submission ID.");
+  return submitted;
 }
 
 export async function getRemoteJob(remoteJobId: string): Promise<RemoteJobStatus> {
-  return request<RemoteJobStatus>(`/jobs/${encodeURIComponent(remoteJobId)}`);
+  const job = await request<RemoteJobStatus>(`/jobs/${encodeURIComponent(remoteJobId)}`);
+  // Only the requested job can provide completion or safe retry evidence.
+  if (job?.job_id !== remoteJobId || !["queued", "running", "done", "error"].includes(job.status))
+    throw new Error("The mesh service did not confirm this job's status.");
+  return job;
 }
 
 /** The conditioned, printable STL. Only valid once the job reports `done`. */

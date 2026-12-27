@@ -1,4 +1,4 @@
-import { collectTerminalMeshJobs } from "./meshCollection";
+import { collectTerminalMeshJobs, NOT_ADMITTED_STAGE } from "./meshCollection";
 import { trackAcceptedWork } from "./releaseControl";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,6 +10,7 @@ import { renderStlThumbnail } from "./openscad";
 import {
   acknowledgeRemoteJob,
   MeshTerminalError,
+  ExportAdmissionError,
   fetchJobStl,
   getRemoteJob,
   submitTrellisJob,
@@ -91,21 +92,24 @@ export async function startTrellisJob(
 
   db.prepare("UPDATE jobs SET remote_job_id = id, mesh_submission_json = ? WHERE id = ?")
     .run(JSON.stringify({ filename, options: options.trellis ?? {} }), job.id);
+  // A watcher can confirm or even finish this ID before the POST returns.
+  // Only the still-pending admission may consume this response.
+  const pending = `WHERE id = ? AND remote_job_id = id AND created_at = ?
+    AND status = 'queued' AND generation_id IS NULL AND mesh_submission_json IS NOT NULL`;
   try {
-    const { job_id } = await submitTrellisJob(image, filename, options.trellis ?? {}, job.id);
-    db.prepare("UPDATE jobs SET mesh_submission_json = NULL WHERE id = ?").run(job.id);
-    // Queued, not running: the service runs one job at a time and this one may
-    // be behind others. `advance` flips it when the service reports it started.
-    updateJob(job.id, {
-      status: "queued",
-      stage: "queued behind other reconstructions",
-      remote_job_id: job_id,
-      progress: 0,
-    });
+    await submitTrellisJob(image, filename, options.trellis ?? {}, job.id);
+    db.prepare(`UPDATE jobs SET mesh_submission_json = NULL, updated_at = ?,
+      stage = 'queued behind other reconstructions' ${pending}`).run(Date.now(), job.id, job.created_at);
   } catch (err) {
-    // The provider may have accepted the deterministic ID before a response was lost.
-    updateJob(job.id, { stage: "confirming reconstruction submission" });
-    console.warn(`[trellis] submission response unavailable for ${job.id}: ${String(err)}`);
+    if (err instanceof ExportAdmissionError) {
+      // Only the first attempt can be known to have been refused before admission.
+      db.prepare(`UPDATE jobs SET status = 'error', stage = ?, error = ?, updated_at = ? ${pending}`)
+        .run(NOT_ADMITTED_STAGE, err.message, Date.now(), job.id, job.created_at);
+    } else {
+      db.prepare(`UPDATE jobs SET stage = 'confirming reconstruction submission', updated_at = ? ${pending}`)
+        .run(Date.now(), job.id, job.created_at);
+      console.warn(`[trellis] submission response unavailable for ${job.id}: ${String(err)}`);
+    }
   }
 
   ensureWatcher();
@@ -121,12 +125,18 @@ export async function retryPendingSubmission(job: JobRow): Promise<JobRow | null
   const image = fs.readFileSync(referencePath(job.id));
   // Start a new observation window for this explicit retry. Persist before the
   // request so a crash or lost response leaves the same ID under observation.
-  db.prepare(`UPDATE jobs SET status = 'queued', stage = 'confirming reconstruction submission',
-    error = NULL, poll_failing_since = NULL, created_at = ?, mesh_acked = 0 WHERE id = ?`)
-    .run(Date.now(), job.id);
+  // Advance the window even for a retry within the original millisecond.
+  const changed = db.prepare(`UPDATE jobs SET status = 'queued', stage = 'confirming reconstruction submission',
+    error = NULL, poll_failing_since = NULL, created_at = MAX(created_at + 1, ?), mesh_acked = 0
+    WHERE id = ? AND created_at = ? AND status = 'error' AND generation_id IS NULL
+      AND mesh_submission_json IS NOT NULL AND remote_job_id = id AND started_at IS NULL`)
+    .run(Date.now(), job.id, job.created_at);
+  if (!changed.changes) return null;
+  const retry = getJob(job.id)!;
   try {
     await submitTrellisJob(image, submission.filename, submission.options, job.id);
-    db.prepare("UPDATE jobs SET mesh_submission_json = NULL WHERE id = ?").run(job.id);
+    db.prepare("UPDATE jobs SET mesh_submission_json = NULL WHERE id = ? AND created_at = ?")
+      .run(job.id, retry.created_at);
   } catch (error) {
     console.warn(`[trellis] retry submission response unavailable for ${job.id}: ${String(error)}`);
   }
@@ -165,12 +175,19 @@ function sweepOrphanReferences(): void {
 export function ensureWatcher(): void {
   if (globalThis.__stlhubJobWatcher) return;
   sweepOrphanReferences();
-  const timer = setInterval(() => {
-    void tick();
-  }, POLL_INTERVAL_MS);
+  const timer = setInterval(() => tick().catch(error => {
+    console.warn(`[trellis] watcher failed: ${String(error)}`);
+  }), POLL_INTERVAL_MS);
   // Never hold the process open for the watcher alone.
   timer.unref?.();
   globalThis.__stlhubJobWatcher = timer;
+}
+
+// A poll may outlive the admission response or an explicit same-ID retry.
+function isCurrentPoll(job: JobRow): boolean {
+  const current = getJob(job.id);
+  return !!current && (current.status === "queued" || current.status === "running")
+    && current.remote_job_id === job.remote_job_id && current.created_at === job.created_at;
 }
 
 let ticking = false;
@@ -182,11 +199,13 @@ async function tick(): Promise<void> {
     const active = listActiveJobs();
 
     for (const job of active) {
+      if (!isCurrentPoll(job)) continue;
       try {
         await trackAcceptedWork(() => advance(job));
         // A poll that succeeds ends any failure streak.
-        if (job.poll_failing_since !== null) updateJob(job.id, { poll_failing_since: null });
+        if (job.poll_failing_since !== null && isCurrentPoll(job)) updateJob(job.id, { poll_failing_since: null });
       } catch (err) {
+        if (!isCurrentPoll(job)) continue;
         const message = err instanceof Error ? err.message : "Job failed while being watched.";
 
         // The service answered and the job is gone for good.
@@ -240,8 +259,8 @@ async function advance(job: JobRow): Promise<void> {
   }
 
   const remote = await getRemoteJob(job.remote_job_id);
+  if (!isCurrentPoll(job)) return;
   db.prepare("UPDATE jobs SET mesh_submission_json = NULL WHERE id = ?").run(job.id);
-  if (!getJob(job.id)) return;
 
   if (remote.status === "error") {
     failJob(job.id, remote.error ?? "The mesh service reported an error.");

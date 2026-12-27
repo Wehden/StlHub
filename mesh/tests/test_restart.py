@@ -338,3 +338,75 @@ j=jobs.get({before['id']!r})
 print(json.dumps({{"status":j.status,"state":j.provider_state,"held":jobs.recovery_held(),"queued":jobs.queue_depth()}}))
 ''')
     assert after == {'status': 'queued', 'state': before['state'], 'held': False, 'queued': 1}
+
+
+def test_deletion_and_duplicate_wait_for_surface_admission(tmp_path):
+    result = child(tmp_path, '''
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from app import durable_trellis
+entered, release = Event(), Event()
+checks = []
+def pause(job_id, url):
+    checks.append(job_id)
+    entered.set()
+    assert release.wait(3)
+    return durable_trellis.initial_state(job_id, url, "surface-v1")
+durable_trellis.admission_state = pause
+key = "00000000-0000-4000-8000-000000000004"
+with ThreadPoolExecutor(3) as pool:
+    first = pool.submit(jobs.submit, b"image", "ref.png", request_id=key)
+    assert entered.wait(3)
+    duplicate = pool.submit(jobs.submit, b"image", "ref.png", request_id=key)
+    deletion = pool.submit(jobs.abandon, key)
+    assert not deletion.done()
+    release.set()
+    deletion.result()
+    assert first.result() is duplicate.result()
+    job = jobs.get(key)
+    print(json.dumps([len(checks), job.abandoned, job.status, job.provider_state["export_mode"]]))
+''')
+    assert result == [1, True, "error", "surface-v1"]
+
+
+@pytest.mark.parametrize("mode", [None, "surface-v1"])
+@pytest.mark.parametrize("deleted_before_restart", [True, False])
+def test_abandoned_reconnect_waits_for_matching_stop(tmp_path, mode, deleted_before_restart):
+    identity = child(tmp_path, f'''
+from app import durable_trellis
+j = jobs.submit(b"reference", "input.png")
+j.provider_state = durable_trellis.initial_state(j.job_id, "http://recorded-provider", {mode!r})
+j.provider_state["submitted"] = True
+j.status, j.remote_started = "running", True
+j.abandoned = {deleted_before_restart!r}
+jobs._persist(j)
+print(json.dumps(j.job_id))
+''')
+    result = child(tmp_path, f'''
+import httpx, threading
+from app import durable_trellis
+j = jobs.get({identity!r})
+if not j.abandoned:
+    jobs.abandon(j.job_id)
+assert j.abandoned and not j.collected and jobs.activity()["active"] == 1
+calls = []
+def dispatch(req):
+    calls.append([req.method, req.url.path, jobs.activity()["active"], j.collected])
+    if len(calls) == 1:
+        return httpx.Response(404)
+    settings = dict(execution_id=j.provider_state["execution_id"], kind="stl_reference",
+                    seed=j.seed, resolution=int(j.resolution), ss_sampling_steps=j.ss_sampling_steps,
+                    decimation_target=j.decimation_target, texture_size=1024)
+    if "export_mode" in j.provider_state:
+        settings["export_mode"] = j.provider_state["export_mode"]
+    return httpx.Response(200, json=dict(execution_id=settings["execution_id"], settings=settings,
+                                        status="interrupted", stopped=True))
+client = httpx.Client
+httpx.Client = lambda **kw: client(transport=httpx.MockTransport(dispatch), **kw)
+durable_trellis.POLL_S = 0
+threading.Thread(target=jobs._run_forever, daemon=True).start()
+jobs._pending.join()
+print(json.dumps([calls, j.collected, j.remote_finished, j.as_dict()["retry_safe"], jobs.activity()]))
+''')
+    call = ['GET', f'/cfd/jobs/stlhub-{identity}-0', 1, False]
+    assert result == [[call, call], True, True, False, {'active': 0, 'uncollected': 0, 'recovery_held': False}]

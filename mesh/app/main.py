@@ -7,6 +7,7 @@ must be driven strictly one job at a time. So it lives here and the app polls.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import threading
@@ -15,7 +16,7 @@ import time
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
-from . import jobs, trellis
+from . import durable_trellis, jobs, trellis
 
 logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO"),
@@ -98,8 +99,8 @@ async def create_job(
         raise HTTPException(413, f"image exceeds {MAX_UPLOAD_BYTES} bytes")
 
     try:
-        job = jobs.submit(
-            data,
+        job = await asyncio.to_thread(
+            jobs.submit, data,
             image.filename or "reference.png",
             seed=seed,
             resolution=resolution,
@@ -109,6 +110,12 @@ async def create_job(
             allow_voxel_remesh=allow_voxel_remesh,
             request_id=request_id,
         )
+    except durable_trellis.ExportUnavailable as exc:
+        raise HTTPException(503, {
+            "code": "export_unavailable_before_admission",
+            "request_id": request_id,
+            "message": str(exc),
+        }) from exc
     except ValueError as exc:
         raise HTTPException(409, "Invalid or conflicting reconstruction request identifier") from exc
     except (RuntimeError, OSError) as exc:
@@ -196,7 +203,7 @@ async def mesh_operation(
     strength: str = Form("medium"),
     rotation: str = Form("null"),
 ) -> dict:
-    import asyncio, base64, json, signal, subprocess, sys, tempfile
+    import base64, json, signal, subprocess, sys, tempfile
     from pathlib import Path
 
     if operation not in {"repair", "smooth", "orient", "solidify"} or strength not in {
