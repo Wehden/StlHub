@@ -1,0 +1,121 @@
+{
+  "version": "1.0.0",
+  "boundaries": [
+    {
+      "module": "src/app/api/",
+      "description": "Next.js routes delegate to the application library",
+      "allowed_imports_from": [
+        "src/lib/"
+      ],
+      "forbidden_imports_from": [
+        "tests/",
+        "mesh/",
+        "scripts/",
+        ".test-build/"
+      ]
+    },
+    {
+      "module": "src/lib/",
+      "description": "Production application library",
+      "allowed_imports_from": [
+        "src/lib/"
+      ],
+      "forbidden_imports_from": [
+        "src/app/api/",
+        "tests/",
+        "mesh/",
+        "scripts/",
+        ".test-build/"
+      ]
+    },
+    {
+      "module": "mesh/app/main.py",
+      "description": "FastAPI uses mesh services in process and invokes operations as a subprocess",
+      "allowed_imports_from": [
+        "mesh/app/jobs.py",
+        "mesh/app/trellis.py"
+      ],
+      "forbidden_imports_from": [
+        "mesh/app/mend_child.py",
+        "mesh/tests/",
+        "tests/",
+        "src/",
+        "scripts/"
+      ]
+    },
+    {
+      "module": "tests/",
+      "description": "Node tests consume compiled app code and local fixtures",
+      "allowed_imports_from": [
+        "tests/",
+        ".test-build/",
+        "src/",
+        "welcome/",
+        "tools/"
+      ],
+      "forbidden_imports_from": [
+        "mesh/app/"
+      ]
+    },
+    {
+      "module": "mesh/tests/",
+      "description": "Python tests use FastAPI and isolated mesh fixtures",
+      "allowed_imports_from": [
+        "mesh/app/",
+        "mesh/tests/"
+      ],
+      "forbidden_imports_from": [
+        "mesh/app/mend_child.py",
+        "src/",
+        "tests/"
+      ]
+    },
+    {
+      "module": "scripts/ci/tests/",
+      "description": "CI tests use routing helpers and inspect configuration",
+      "allowed_imports_from": [
+        "scripts/ci/"
+      ],
+      "forbidden_imports_from": [
+        "src/",
+        "mesh/app/"
+      ]
+    },
+    {
+      "module": ".github/dependabot.yml",
+      "description": "Declarative updater inventory",
+      "allowed_imports_from": [],
+      "forbidden_imports_from": [
+        "src/",
+        "mesh/app/"
+      ]
+    },
+    {
+      "module": ".github/workflows/ci.yml",
+      "description": "Workflow invokes scripts as commands",
+      "allowed_imports_from": [],
+      "forbidden_imports_from": [
+        "src/",
+        "mesh/app/"
+      ]
+    },
+    {
+      "module": "k8s/ci-image/Dockerfile",
+      "description": "Build context copies files",
+      "allowed_imports_from": [],
+      "forbidden_imports_from": [
+        "src/",
+        "mesh/app/"
+      ]
+    },
+    {
+      "module": "scripts/ci/mesh-checks.sh",
+      "description": "Shell command runs pytest",
+      "allowed_imports_from": [],
+      "forbidden_imports_from": [
+        "src/",
+        "mesh/app/"
+      ]
+    }
+  ]
+}
