@@ -3,7 +3,7 @@
 # Debian rather than Alpine on purpose: OpenSCAD is packaged for Debian, and
 # better-sqlite3's prebuilds cover linux-x64 (glibc) without a node-gyp toolchain.
 
-FROM node:22-bookworm-slim AS deps
+FROM node:26-bookworm-slim AS deps
 WORKDIR /app
 # better-sqlite3's install script is `node-gyp rebuild`. This image ships npm 10,
 # which runs it unconditionally — unlike npm 12 on a dev machine, which blocks it
@@ -19,14 +19,14 @@ COPY package.json package-lock.json ./
 COPY tools/minimatch-compat ./tools/minimatch-compat
 RUN npm ci
 
-FROM node:22-bookworm-slim AS builder
+FROM node:26-bookworm-slim AS builder
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN npm run build
 
-FROM node:22-bookworm-slim AS runner
+FROM node:26-bookworm-slim AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production \
