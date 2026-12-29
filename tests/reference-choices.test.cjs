@@ -5,7 +5,8 @@ const root=path.resolve(__dirname,'../.test-build'),resolve=Module._resolveFilen
 Module._resolveFilename=function(id,...args){return resolve.call(this,id.startsWith('@/')?path.join(root,id.slice(2)):id,...args);};
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'stlhub-choices-'));
 process.env.STORAGE_ROOT=dir;
-global.fetch=async()=>{throw new Error('No network in regression tests');};
+let unexpectedCalls=0;
+global.fetch=async()=>{unexpectedCalls++;throw new Error('No network in regression tests');};
 const {db}=require('../.test-build/lib/db'),q=require('../.test-build/lib/queries');
 const images=require('../.test-build/lib/imagegen'),trellis=require('../.test-build/lib/trellisJob');
 const choices=require('../.test-build/lib/referenceChoices');
@@ -44,11 +45,26 @@ test('candidate image reads and selection are isolated by project and owner',asy
   const set=await choices.generateReferenceChoices(p.id,'brief',{},[]),c=set.candidates[0];
   const route=require('../.test-build/app/api/projects/[id]/references/[candidateId]/route');
   const context={params:Promise.resolve({id:p.id,candidateId:c.id})};
-  assert.equal((await route.GET(request('someone@example.com'),context)).status,404);
-  assert.equal((await route.GET(new Request('http://local'),context)).status,401);
+  const before=db.prepare('SELECT total_changes() AS n').get(), started=jobs;
+  for (const [req, params, status] of [
+    [request('someone@example.com'), context, 404],
+    [new Request('http://local'), context, 401],
+    [request(), {params:Promise.resolve({id:other.id,candidateId:c.id})}, 404],
+    [request(), {params:Promise.resolve({id:p.id,candidateId:set.candidates[1].id})}, 404],
+    [request(), {params:Promise.resolve({id:p.id,candidateId:'missing'})}, 404],
+  ]) {
+    const denied=await route.GET(req,params);
+    assert.equal(denied.status,status);
+    assert.match(denied.headers.get('Cache-Control'),/private, no-store/);
+  }
   const response=await route.GET(request(),context);
   assert.equal(response.status,200);assert.equal(response.headers.get('Cache-Control'),'private, no-store');
+  assert.equal(response.headers.get('Content-Type'),'image/png');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()),Buffer.from('png-'+c.model));
   assert.equal((await choices.selectReferenceCandidate(other.id,c.id)).status,404);
+  assert.deepEqual(db.prepare('SELECT total_changes() AS n').get(),before);
+  assert.equal(jobs,started);
+  assert.equal(unexpectedCalls,0);
   q.deleteProject(p.id);
   assert.equal(db.prepare('SELECT count(*) n FROM reference_candidates WHERE set_id=?').get(set.id).n,0);
 });
