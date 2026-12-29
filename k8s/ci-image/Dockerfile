@@ -8,7 +8,7 @@
 # than installed from a third-party apt repo.
 FROM node:22-bookworm-slim AS node_source
 
-FROM python:3.12-slim-bookworm
+FROM python:3.15-slim-bookworm
 
 COPY --from=node_source /usr/local/bin/node /usr/local/bin/node
 COPY --from=node_source /usr/local/lib/node_modules /usr/local/lib/node_modules
