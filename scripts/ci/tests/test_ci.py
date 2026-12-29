@@ -128,6 +128,32 @@ class GateTests(unittest.TestCase):
 
 
 class LocalTests(unittest.TestCase):
+    def test_native_typecheck_command_and_receipt(self):
+        for code, status in [(0, "passed"), (2, "failed")]:
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                output = root / "results"
+                (root / "package.json").write_text('{"scripts":{"test":"fixture"}}')
+
+                def run_check(name, command, *_):
+                    result = code if name == "typecheck" else 0
+                    return {"name": name, "command": command, "exit_code": result,
+                            "status": "failed" if result else "passed"}
+
+                with patch.object(local, "ROOT", root), patch.object(local, "git", return_value=""), \
+                     patch.object(local, "source_hash", return_value="stable"), \
+                     patch.object(local.subprocess, "check_output", return_value=b""), \
+                     patch.object(local, "run_check", side_effect=run_check), \
+                     patch.object(sys, "argv", ["local.py", "--output", str(output)]):
+                    exit_code = local.main()
+                receipt = json.loads((output / "receipt.json").read_text())
+                check, = [c for c in receipt["checks"] if c["name"] == "typecheck"]
+                self.assertEqual(check["command"], ["node", "node_modules/@typescript/native/bin/tsc", "--noEmit"])
+                self.assertEqual(check["exit_code"], code)
+                self.assertEqual(check["status"], status)
+                self.assertEqual(receipt["status"], status)
+                self.assertEqual(exit_code, 1 if code else 0)
+
     def test_failed_and_missing_commands_are_not_green(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

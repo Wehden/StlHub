@@ -1,9 +1,8 @@
 """Regression tests for the service around the ladder: the TRELLIS deadline and
-the health endpoints.
+health endpoints, and mesh operation responses.
 
 Like test_condition.py these need no GPU, network or cluster. TRELLIS is a fake
-client, and TRELLIS_URL points at a closed local port so the background
-reachability probe fails at once instead of waiting on DNS.
+client. The real probe thread waits inside a fake reachability check.
 """
 
 from __future__ import annotations
@@ -87,13 +86,34 @@ def test_a_failing_call_surfaces_as_a_trellis_error() -> None:
         trellis._call(_FakeClient(_Broken()), time.monotonic() + 5, "/image_to_3d")
 
 
+@pytest.fixture(scope="module")
+def isolated_main():
+    from app import jobs
+
+    started = threading.Event()
+
+    def park_probe():
+        assert threading.current_thread().name == "trellis-probe"
+        started.set()
+        # The daemon has no shutdown hook. Keep it here until process exit
+        # so it can never hit TRELLIS or overwrite the controlled readings.
+        threading.Event().wait()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(jobs, "ensure_worker", lambda: None)
+        patch.setattr(trellis, "reachable", park_probe)
+        from app import main
+
+        assert started.wait(timeout=5), "reachability daemon did not enter its probe"
+        yield main
+
+
 @pytest.fixture()
-def service(monkeypatch):
+def service(isolated_main, monkeypatch):
     from fastapi.testclient import TestClient
 
-    from app import main
-
-    return main, TestClient(main.app), monkeypatch
+    with TestClient(isolated_main.app) as client:
+        yield isolated_main, client, monkeypatch
 
 
 def test_liveness_never_touches_trellis(service) -> None:
@@ -108,27 +128,34 @@ def test_liveness_never_touches_trellis(service) -> None:
     monkeypatch.setattr(main.trellis, "reachable", _must_not_be_called)
 
     started = time.monotonic()
-    assert client.get("/livez").json() == {"status": "ok"}
-    body = client.get("/healthz").json()
+    live = client.get("/livez")
+    assert live.status_code == 200
+    assert live.json() == {"status": "ok"}
+    health = client.get("/healthz")
+    assert health.status_code == 200
+    body = health.json()
     elapsed = time.monotonic() - started
 
     assert body["status"] == "ok", "an unreachable TRELLIS must not fail readiness"
     assert elapsed < 0.5, f"both probes are served from memory; took {elapsed:.2f}s"
 
 
-def test_healthz_reports_the_background_reading(service) -> None:
+@pytest.mark.parametrize("reachable", [True, False])
+def test_healthz_reports_the_background_reading(service, reachable) -> None:
     main, client, monkeypatch = service
-    monkeypatch.setitem(main._trellis, "reachable", True)
+    monkeypatch.setitem(main._trellis, "reachable", reachable)
     monkeypatch.setitem(main._trellis, "checked_at", time.time() - 4)
 
-    body = client.get("/healthz").json()
-    assert body["trellis_reachable"] is True
+    response = client.get("/healthz")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["trellis_reachable"] is reachable
+    assert body["queue_depth"] == 0
     assert 3 <= body["trellis_checked_age_s"] <= 6, "staleness is reported, not hidden"
 
 
-def test_the_reachability_probe_runs_in_the_background() -> None:
-    from app import main  # noqa: F401
-
+def test_the_reachability_probe_runs_in_the_background(isolated_main) -> None:
     assert any(t.name == "trellis-probe" and t.daemon for t in threading.enumerate())
 
 
@@ -147,12 +174,117 @@ def test_service_requires_explicit_voxel_opt_in(service, allow) -> None:
     assert submitted[0]["allow_voxel_remesh"] is (allow == "true")
 
 
-def test_mesh_operation_refuses_during_conditioning_without_blocking_health(service):
+@pytest.fixture()
+def operation_process(monkeypatch):
+    import subprocess
+    from unittest.mock import Mock
+
+    # Even a validation regression must never spawn or signal a real worker.
+    process = Mock()
+    process.launch = Mock(name="launch", side_effect=AssertionError("unexpected worker launch"))
+    monkeypatch.setattr(os, "killpg", process.killpg)
+    monkeypatch.setattr(subprocess, "Popen", process.launch)
+    return process
+
+
+@pytest.mark.parametrize("case, status", [
+    ("rotation", 400), ("malformed", 400), ("operation", 400), ("strength", 400),
+    ("suffix", 400), ("empty", 413), ("oversized", 413),
+])
+def test_operation_http_validation(service, operation_process, tmp_path, case, status):
+    main, client, _ = service
+    data = {
+        "rotation": {"operation": "orient", "rotation": '{"axis":"x","degrees":45}'},
+        "malformed": {"operation": "orient", "rotation": "{"},
+        "operation": {"operation": "unknown"},
+        "strength": {"operation": "smooth", "strength": "unknown"},
+    }.get(case, {"operation": "smooth"})
+    source = tmp_path / ("input.obj" if case == "suffix" else "input.stl")
+    with source.open("w+b") as upload:
+        if case == "oversized":
+            upload.truncate(64 * 1024 * 1024 + 1)
+        elif case != "empty":
+            upload.write(b"input")
+        upload.seek(0)
+        response = client.post("/operations", files={"mesh": (source.name, upload)}, data=data)
+    assert response.status_code == status
+    operation_process.launch.assert_not_called()
+    operation_process.killpg.assert_not_called()
+    assert not main.jobs.surface_work_lock.locked()
+
+
+@pytest.mark.parametrize("outcome, status", [("success", 200), ("failure", 422), ("timeout", 504)])
+def test_operation_http_worker(service, operation_process, tmp_path, outcome, status):
+    import base64
+    import json
+    import signal
+    import subprocess
+    from unittest.mock import call
+    import trimesh
+
+    main, client, _ = service
+    source = tmp_path / "original.glb"
+    original = trimesh.creation.box().export(file_type="glb")
+    source.write_bytes(original)
+    baseline = trimesh.creation.box().export(file_type="stl")
+    edited = trimesh.creation.box(extents=[1, 2, 3]).export(file_type="stl")
+    report = {"operation": "smooth", "strength": "light", "can_save": True}
+
+    def launch(command, **options):
+        assert main.jobs.surface_work_lock.locked()
+        assert options["start_new_session"] is True
+        assert command[1:3] == ["-m", "app.operations"]
+        assert command[6:] == ["smooth", "light", "null"]
+        uploaded, output, metadata = map(Path, command[3:6])
+        assert uploaded.suffix == ".glb" and uploaded.read_bytes() == original
+        if outcome != "timeout":
+            # Even complete outputs must be refused after a nonzero exit.
+            (output.parent / "baseline.stl").write_bytes(baseline)
+            output.write_bytes(edited)
+            metadata.write_text(json.dumps(report))
+
+        def wait(timeout=None):
+            assert main.jobs.surface_work_lock.locked()
+            assert uploaded.read_bytes() == original
+            if timeout is not None and outcome == "timeout":
+                raise subprocess.TimeoutExpired("fixture", timeout)
+            operation_process.returncode = int(outcome == "failure")
+            return operation_process.returncode
+
+        operation_process.wait.side_effect = wait
+        return operation_process
+
+    operation_process.pid = 12345
+    operation_process.launch.side_effect = launch
+
+    with source.open("rb") as upload:
+        response = client.post("/operations", files={"mesh": (source.name, upload)},
+                               data={"operation": "smooth", "strength": "light"})
+    assert response.status_code == status
+    if outcome == "success":
+        body = response.json()
+        assert base64.b64decode(body["source_stl"], validate=True) == baseline
+        assert base64.b64decode(body["stl"], validate=True) == edited
+        assert body["report"] == report
+    else:
+        assert "original retained" in response.json()["detail"]
+    assert source.read_bytes() == original
+    operation_process.launch.assert_called_once()
+    assert operation_process.method_calls == [
+        call.wait(timeout=180), call.killpg(operation_process.pid, signal.SIGKILL), call.wait(),
+    ]
+    assert not main.jobs.surface_work_lock.locked()
+    assert client.get("/healthz").status_code == 200
+
+
+def test_mesh_operation_refuses_during_conditioning_without_blocking_health(service, operation_process):
     main, client, _ = service
     with main.jobs.surface_work_lock:
         response = client.post('/operations', files={'mesh': ('input.stl', b'mesh')}, data={'operation': 'smooth'})
         assert response.status_code == 429
         assert client.get('/livez').status_code == 200
+    operation_process.launch.assert_not_called()
+    operation_process.killpg.assert_not_called()
     assert not main.jobs.surface_work_lock.locked()
 
 

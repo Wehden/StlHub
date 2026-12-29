@@ -6,10 +6,12 @@
 #
 # Python 3.12 base to match the mesh service exactly, with Node copied in rather
 # than installed from a third-party apt repo.
+FROM node:22-bookworm-slim AS node_source
+
 FROM python:3.12-slim-bookworm
 
-COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
-COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=node_source /usr/local/bin/node /usr/local/bin/node
+COPY --from=node_source /usr/local/lib/node_modules /usr/local/lib/node_modules
 
 # git for checkout; the three libs are what trimesh and rtree load at import.
 RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \

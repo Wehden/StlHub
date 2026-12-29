@@ -65,29 +65,46 @@ class RoutingTests(unittest.TestCase):
         import re
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         gate = re.search(r'- id: choose\n        if: (.*)', workflow)[1]
+        hosted = re.search(r'- id: hosted\n        if: \$\{\{ (.*) \}\}', workflow)[1]
+        self.assertEqual(hosted, f'!({gate})')
         local = workflow.split('  local:', 1)[1].split('    runs-on:', 1)[0]
         local_gate = re.search(r'    if: >-\n(.*)', local, re.S)[1].strip()
-        def evaluate(expression, event, repository, ref, actor='maintainer'):
-            expression = expression.replace("needs.route.outputs.lane", repr('local'))
+        self.assertIn("  lifecycle:\n    if: inputs.local_parent_run == ''", workflow)
+
+        def evaluate(expression, lane='local'):
+            expression = expression.replace("needs.route.outputs.lane", repr(lane))
             for key, value in [('github.event.pull_request.head.repo.full_name', repository),
+                               ('github.event.pull_request.user.login', author),
                                ('github.event_name', event), ('github.repository', 'Wehden/StlHub'),
                                ('github.ref', ref), ('github.actor', actor)]:
                 expression = expression.replace(key, repr(value))
-            return eval(' '.join(expression.split()).replace('&&', ' and ').replace('||', ' or '), {'__builtins__': {}}, {})
-        for event, repository, ref, allowed in [
-            ('pull_request', 'fork/StlHub', 'refs/pull/7/merge', False),
-            ('pull_request', 'Wehden/StlHub', 'refs/pull/7/merge', True),
-            ('push', '', 'refs/heads/main', True),
-            ('workflow_dispatch', '', 'refs/heads/main', True),
-            ('workflow_dispatch', '', 'refs/heads/feature', False),
-            ('pull_request_target', 'Wehden/StlHub', 'refs/heads/main', False),
+            expression = ' '.join(expression.split()).replace('&&', ' and ').replace('||', ' or ')
+            return eval(expression.replace('!(', 'not ('), {'__builtins__': {}}, {})
+
+        bot = 'dependabot[bot]'
+        for event, repository, ref, actor, author, allowed in [
+            ('pull_request', 'fork/StlHub', 'refs/pull/7/merge', 'maintainer', 'contributor', False),
+            ('pull_request', 'Wehden/StlHub', 'refs/pull/7/merge', 'maintainer', bot, False),
+            ('pull_request', 'Wehden/StlHub', 'refs/pull/7/merge', bot, 'member', False),
+            ('pull_request', 'Wehden/StlHub', 'refs/pull/7/merge', bot, bot, False),
+            ('pull_request', 'Wehden/StlHub', 'refs/pull/7/merge', 'maintainer', 'member', True),
+            ('push', '', 'refs/heads/main', 'maintainer', '', True),
+            ('push', '', 'refs/heads/main', bot, '', False),
+            ('workflow_dispatch', '', 'refs/heads/main', 'maintainer', '', True),
+            ('workflow_dispatch', '', 'refs/heads/feature', 'maintainer', '', False),
+            ('pull_request_target', 'Wehden/StlHub', 'refs/heads/main', 'maintainer', 'member', False),
         ]:
-            with self.subTest(event=event, repository=repository, ref=ref):
-                self.assertEqual(evaluate(gate, event, repository, ref), allowed)
+            with self.subTest(event=event, repository=repository, ref=ref, actor=actor, author=author):
+                if event == 'pull_request' and author == bot and actor == 'maintainer':
+                    # A maintainer reopening a bot PR must bypass even an idle router.
+                    payload = {'action': 'reopened', 'pull_request': {
+                        'head': {'repo': {'full_name': repository}}, 'user': {'login': author}}}
+                    self.assertEqual(self.choose(kind=event, event=payload, ref=ref), 'local')
+                self.assertEqual(evaluate(gate), allowed)
+                self.assertEqual(evaluate(hosted), not allowed)
                 # Even a forged router output cannot override the local job boundary.
-                self.assertEqual(evaluate(local_gate, event, repository, ref), allowed)
-        self.assertFalse(evaluate(gate, 'pull_request', 'Wehden/StlHub', 'refs/pull/7/merge', 'dependabot[bot]'))
-        self.assertFalse(evaluate(local_gate, 'pull_request', 'Wehden/StlHub', 'refs/pull/7/merge', 'dependabot[bot]'))
+                self.assertEqual(evaluate(local_gate), allowed)
+                self.assertFalse(evaluate(local_gate, 'hosted'))
         self.assertIn('steps.choose.outputs.lane || steps.hosted.outputs.lane', workflow)
         self.assertIn('run: echo "lane=hosted" >> "$GITHUB_OUTPUT"', workflow)
 

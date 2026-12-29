@@ -4,8 +4,24 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const manifest = require('../package.json');
+const lock = require('../package-lock.json').packages;
+
+function checkAlias(alias, target, declared, locked) {
+  assert.ok(declared.startsWith(`npm:${target}@`), declared);
+  assert.equal(locked, declared);
+  const resolution = lock[`node_modules/${alias}`];
+  const installed = require(`../node_modules/${alias}/package.json`);
+  assert.equal(resolution.name, target);
+  assert.equal(installed.name, target);
+  assert.equal(installed.version, resolution.version);
+  return installed;
+}
 
 test('native TypeScript checks code while the compatibility API remains available', () => {
+  for (const [alias, target] of [['@typescript/native', 'typescript'], ['typescript', '@typescript/typescript6']]) {
+    checkAlias(alias, target, manifest.devDependencies[alias], lock[''].devDependencies[alias]);
+  }
   const api = require('typescript');
   assert.equal(Number(api.version.split('.')[0]), 6);
   assert.equal(typeof api.createProgram, 'function');
@@ -44,6 +60,16 @@ test('patched minimatch retains callable and object APIs for lint consumers', ()
   assert.equal(new mm.Minimatch('src/{a,b}.ts').match('src/a.ts'), true);
   assert.deepEqual(mm.match(['a.ts', 'b.js'], '*.ts'), ['a.ts']);
   assert.equal(typeof mm.makeRe('*.ts').test, 'function');
-  const modernPackage = require('minimatch-modern/package.json');
+  const wrapper = require('../tools/minimatch-compat/package.json');
+  assert.equal(manifest.devDependencies.minimatch, 'file:tools/minimatch-compat');
+  assert.equal(manifest.overrides.minimatch, '$minimatch');
+  assert.equal(lock[''].devDependencies.minimatch, manifest.devDependencies.minimatch);
+  const link = lock['node_modules/minimatch'];
+  assert.equal(link.link, true);
+  assert.equal(link.resolved, 'tools/minimatch-compat');
+  assert.equal(fs.realpathSync('node_modules/minimatch'), path.resolve(link.resolved));
+  assert.equal(lock[link.resolved].version, wrapper.version);
+  const modernPackage = checkAlias('minimatch-modern', 'minimatch',
+    wrapper.dependencies['minimatch-modern'], lock[link.resolved].dependencies['minimatch-modern']);
   assert.ok(Number(modernPackage.version.split('.')[0]) >= 11);
 });

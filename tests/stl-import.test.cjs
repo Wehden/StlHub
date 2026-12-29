@@ -10,6 +10,20 @@ const {POST}=require('../.test-build/app/api/projects/import/route');
 const {db}=require('../.test-build/lib/db');
 const q=require('../.test-build/lib/queries');
 const {stlPath}=require('../.test-build/lib/storage');
+const release=require('../.test-build/lib/releaseControl');
+function checkImport(response, status) {
+  assert.equal(response.status, status);
+  assert.match(response.headers.get('cache-control'), /private, no-store/);
+  assert.equal(release.releaseActivity().admissions, 0);
+}
+function savedImports() {
+  return {
+    projects: db.prepare('SELECT * FROM projects ORDER BY id').all(),
+    generations: db.prepare('SELECT * FROM generations ORDER BY id').all(),
+    files: ['stl', 'thumbnails'].map(dir => fs.readdirSync(path.join(root, dir)).sort()
+      .map(name => [name, fs.readFileSync(path.join(root, dir, name))])),
+  };
+}
 const binary=Buffer.alloc(134);binary.write('solid binary header');binary.writeUInt32LE(1,80);binary.writeFloatLE(1,108);binary.writeFloatLE(1,124);
 const ascii=Buffer.from('solid triangle\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid triangle');
 const identity={'X-Laminarauth-Identity':'import@example.com','X-Laminarauth-Identity-Kind':'email','X-Laminarauth-Route':'stlhub-main'};
@@ -22,27 +36,48 @@ test('binary solid header and ASCII are accepted; malformed and non-finite input
 });
 test('import preserves bytes, creates private owned project, and labels provenance',async()=>{
  for(const bytes of [binary,ascii]){
-  const response=await POST(request(bytes));assert.equal(response.status,201);assert.match(response.headers.get('cache-control'),/private/);
+  const response=await POST(request(bytes));checkImport(response, 201);
   const {project,generation}=await response.json();assert.equal(project.owner_identity,'import@example.com');
   assert.equal(generation.source,'imported');assert.equal(generation.method,'imported-stl');assert.equal(generation.scad_code,'');
   assert.deepEqual(fs.readFileSync(stlPath(generation.id)),bytes);
   assert.equal(q.getOwnedProject(project.id,'other@example.com'),undefined);
+  assert.deepEqual(q.getOwnedProject(project.id, identity['X-Laminarauth-Identity']), project);
+  assert.equal(q.getGeneration(generation.id).project_id, project.id);
  }
 });
 test('unauthenticated or invalid imports create no projects',async()=>{
- const count=()=>db.prepare('SELECT count(*) AS n FROM projects').get().n;
- const before=count();assert.equal((await POST(request(binary,{}))).status,401);
- assert.equal((await POST(request(Buffer.from('invalid')))).status,400);assert.equal(count(),before);
+ const snapshot=savedImports();
+ checkImport(await POST(request(binary,{})), 401);
+ checkImport(await POST(request(Buffer.from('invalid'))), 400);
+ assert.deepEqual(savedImports(), snapshot);
 });
 test('streaming limit works without Content-Length and cancels oversized bodies',async()=>{
  let cancelled=false;
- const stream=new ReadableStream({start(controller){controller.enqueue(new Uint8Array(STL_IMPORT_LIMIT));controller.enqueue(new Uint8Array(1));},cancel(){cancelled=true;}});
- await assert.rejects(readStlUpload(new Request('http://local',{method:'POST',body:stream,duplex:'half'})),/64 MiB/);assert.ok(cancelled);
+ assert.equal(STL_IMPORT_LIMIT, 64 * 1024 * 1024);
+ const stream=()=>new ReadableStream({start(controller){controller.enqueue(new Uint8Array(STL_IMPORT_LIMIT));controller.enqueue(new Uint8Array(1));},cancel(){cancelled=true;}});
+ await assert.rejects(readStlUpload(new Request('http://local',{method:'POST',body:stream(),duplex:'half'})),/64 MiB/);assert.ok(cancelled);
+ cancelled=false;
+ const before=savedImports();
+ const req=new Request('http://local/api/projects/import', {
+   method:'POST', headers:{...identity,'X-STL-Filename':'large.stl'}, body:stream(), duplex:'half',
+ });
+ assert.equal(req.headers.has('content-length'), false);
+ const response=await POST(req);
+ checkImport(response, 400);
+ assert.match((await response.json()).error, /64 MiB/);
+ assert.ok(cancelled);
+ assert.deepEqual(savedImports(), before);
 });
 test('release drain blocks import before reading or writing geometry',async()=>{
- const release=require('../.test-build/lib/releaseControl');
+ const before=savedImports(), req=request();
  release.setReleaseDrain('import-test',true);
- try {assert.equal((await POST(request())).status,503);} finally {release.setReleaseDrain('import-test',false);}
+ try {
+   const response=await POST(req);
+   checkImport(response, 503);
+   assert.equal(response.headers.get('retry-after'), '30');
+   assert.equal(req.bodyUsed, false);
+   assert.deepEqual(savedImports(), before);
+ } finally {release.setReleaseDrain('import-test',false);}
 });
 test('database failure rolls back project and removes the newly written STL',async()=>{
  const before=fs.readdirSync(path.join(root,'stl')).sort();

@@ -35,6 +35,8 @@ const report = {
   volume_change_pct: 0,
 };
 let calls = 0;
+let unexpectedCalls = 0;
+global.fetch = async () => { unexpectedCalls++; throw Error("Unexpected network call"); };
 mesh.operateMesh = async () => {
   calls++;
   return {
@@ -71,90 +73,78 @@ function seed(owner = "owner@example.com") {
   fs.writeFileSync(storage.stlPath(g.id), "original");
   return { p, g, owner };
 }
+function checked(response, status) {
+  assert.equal(response.status, status);
+  assert.match(response.headers.get("Cache-Control"), /private, no-store/);
+  assert.equal(require("../.test-build/lib/releaseControl").releaseActivity().admissions, 0);
+  assert.equal(unexpectedCalls, 0);
+  return response;
+}
+function preserved({ p, g, owner }, count = 1) {
+  assert.equal(q.getGenerations(p.id).length, count);
+  assert.equal(q.getProject(p.id).owner_identity, owner);
+  assert.equal(q.getGeneration(g.id).project_id, p.id);
+  assert.equal(fs.readFileSync(storage.stlPath(g.id), "utf8"), "original");
+}
 after(() => {
   db.close();
   Module._resolveFilename = resolve;
   fs.rmSync(directory, { recursive: true, force: true });
 });
 test("preview does not create a version; saving is separate, idempotent and preserves its parent", async () => {
-  const { p, g, owner } = seed();
-  const response = await api.POST(
-    req(owner, { generationId: g.id, operation: "smooth" }),
-    ctx(p.id),
-  );
-  assert.equal(response.status, 200);
-  const { preview } = await response.json();
-  assert.equal(q.getGenerations(p.id).length, 1);
-  const before = await api.GET(
-    req(owner, null, `?preview=${preview.id}&original=1`),
-    ctx(p.id),
-  );
-  assert.equal(await before.text(), "original");
-  const saved = await (
-    await api.POST(req(owner, { previewId: preview.id }), ctx(p.id))
-  ).json();
+  const fixture = seed();
+  const { p, g, owner } = fixture;
+  const response = await api.POST(req(owner, { generationId: g.id, operation: "smooth" }), ctx(p.id));
+  const { preview } = await checked(response, 200).json();
+  preserved(fixture);
+  for (const [query, bytes] of [["&original=1", "original"], ["", "edited"]]) {
+    const download = await api.GET(req(owner, null, `?preview=${preview.id}${query}`), ctx(p.id));
+    checked(download, 200);
+    assert.equal(download.headers.get("Content-Type"), "model/stl");
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()), Buffer.from(bytes));
+    preserved(fixture);
+  }
+  const save = () => api.POST(req(owner, { previewId: preview.id }), ctx(p.id));
+  const saved = await checked(await save(), 200).json();
   assert.equal(saved.generation.parent_generation_id, g.id);
-  await api.POST(req(owner, { previewId: preview.id }), ctx(p.id));
-  assert.equal(q.getGenerations(p.id).length, 2);
-  assert.equal(fs.readFileSync(storage.stlPath(g.id), "utf8"), "original");
+  assert.equal(fs.readFileSync(storage.stlPath(saved.generation.id), "utf8"), "edited");
+  preserved(fixture, 2);
+  const duplicate = await checked(await save(), 200).json();
+  assert.equal(duplicate.generation.id, saved.generation.id);
+  preserved(fixture, 2);
 });
 test("cross-owner preview, save and download refuse before mesh work", async () => {
-  const { p, g, owner } = seed();
+  const fixture = seed(), other = seed("other@example.com");
+  const { p, g, owner } = fixture;
   const prior = calls;
-  assert.equal(
-    (
-      await api.POST(
-        req("other@example.com", { generationId: g.id, operation: "repair" }),
-        ctx(p.id),
-      )
-    ).status,
-    404,
-  );
-  assert.equal(calls, prior);
-  assert.equal(
-    (
-      await api.GET(
-        req("other@example.com", null, "?preview=anything"),
-        ctx(p.id),
-      )
-    ).status,
-    404,
-  );
-  const other = seed("other@example.com");
-  assert.equal(
-    (
-      await api.POST(
-        req(owner, { generationId: other.g.id, operation: "repair" }),
-        ctx(p.id),
-      )
-    ).status,
-    422,
-  );
+  const before = db.prepare("SELECT total_changes() AS n").get();
+  checked(await api.POST(req(other.owner, { generationId: g.id, operation: "repair" }), ctx(p.id)), 404);
+  preserved(fixture);
+  checked(await api.POST(req(other.owner, { previewId: "anything" }), ctx(p.id)), 404);
+  preserved(fixture);
+  checked(await api.GET(req(other.owner, null, "?preview=anything"), ctx(p.id)), 404);
+  preserved(fixture);
+  assert.deepEqual(db.prepare("SELECT total_changes() AS n").get(), before);
+  for (const generationId of [other.g.id, "missing"]) {
+    checked(await api.POST(req(owner, { generationId, operation: "repair" }), ctx(p.id)), 422);
+    preserved(fixture);
+    preserved(other);
+  }
   assert.equal(calls, prior);
 });
 test("material changes require explicit acknowledgement when saving", async () => {
-  const { p, g, owner } = seed();
+  const fixture = seed();
+  const { p, g, owner } = fixture;
   report.material_change = true;
-  const { preview } = await (
-    await api.POST(
-      req(owner, { generationId: g.id, operation: "smooth" }),
-      ctx(p.id),
-    )
-  ).json();
-  assert.equal(
-    (await api.POST(req(owner, { previewId: preview.id }), ctx(p.id))).status,
-    422,
-  );
-  assert.equal(
-    (
-      await api.POST(
-        req(owner, { previewId: preview.id, acceptMaterialChange: true }),
-        ctx(p.id),
-      )
-    ).status,
-    200,
-  );
-  report.material_change = false;
+  try {
+    const response = await api.POST(req(owner, { generationId: g.id, operation: "smooth" }), ctx(p.id));
+    const { preview } = await checked(response, 200).json();
+    preserved(fixture);
+    checked(await api.POST(req(owner, { previewId: preview.id }), ctx(p.id)), 422);
+    preserved(fixture);
+    checked(await api.POST(req(owner, { previewId: preview.id, acceptMaterialChange: true }), ctx(p.id)), 200);
+    preserved(fixture, 2);
+  } finally { report.material_change = false; }
 });
 test("deletion during processing publishes no orphan preview", async () => {
   const { p, g, owner } = seed();
@@ -197,32 +187,19 @@ test("chat targets selected version and sends smoothing to mesh preview without 
 });
 
 test("incomplete repairs cannot be saved and expired previews cannot be read", async () => {
-  const { p, g, owner } = seed();
+  const fixture = seed();
+  const { p, g, owner } = fixture;
   report.can_save = false;
-  const { preview } = await (
-    await api.POST(
-      req(owner, { generationId: g.id, operation: "smooth" }),
-      ctx(p.id),
-    )
-  ).json();
+  const response = await api.POST(req(owner, { generationId: g.id, operation: "smooth" }), ctx(p.id));
   report.can_save = true;
-  assert.equal(
-    (
-      await api.POST(
-        req(owner, { previewId: preview.id, acceptMaterialChange: true }),
-        ctx(p.id),
-      )
-    ).status,
-    422,
-  );
+  const { preview } = await checked(response, 200).json();
+  preserved(fixture);
+  checked(await api.POST(req(owner, { previewId: preview.id, acceptMaterialChange: true }), ctx(p.id)), 422);
+  preserved(fixture);
   const file = path.join(storage.editDirectory(p.id), preview.id + ".json");
   fs.writeFileSync(file, JSON.stringify({ ...preview, created: 0 }));
-  assert.equal(
-    (await api.GET(req(owner, null, `?preview=${preview.id}`), ctx(p.id)))
-      .status,
-    404,
-  );
-  assert.equal(q.getGenerations(p.id).length, 1);
+  checked(await api.GET(req(owner, null, "?preview=" + preview.id), ctx(p.id)), 404);
+  preserved(fixture);
 });
 
 test("original surface is used only when archived for the selected version", async () => {
@@ -273,7 +250,8 @@ test('original download distinguishes terminal absence from retryable failures',
   } finally {global.fetch=fetch}
 });
 
-test('transient original failure leaves job active and the next poll archives it once', async () => {
+test('transient original failure leaves job active and the next poll archives it once', async t => {
+  const ack = t.mock.method(mesh, 'acknowledgeRemoteJob', async () => {});
   const {p}=seed(); const job=q.createJob(p.id,'trellis');q.updateJob(job.id,{remote_job_id:'remote'});
   const original={get:mesh.getRemoteJob,stl:mesh.fetchJobStl,raw:mesh.fetchOriginalMesh,interval:global.setInterval};
   let tick,attempts=0;
@@ -291,6 +269,7 @@ test('transient original failure leaves job active and the next poll archives it
     assert.equal(fs.readFileSync(storage.originalPath(done.generation_id),'utf8'),'glb');
     tick();for(let i=0;i<10;i++)await new Promise(setImmediate);
     assert.equal(q.getGenerations(p.id).length,2);
+    assert.deepEqual(ack.mock.calls.map(call => call.arguments), [['remote']]);
   } finally {mesh.getRemoteJob=original.get;mesh.fetchJobStl=original.stl;mesh.fetchOriginalMesh=original.raw;global.setInterval=original.interval;delete global.__stlhubJobWatcher}
 });
 
@@ -330,7 +309,10 @@ test('orientation validates the explicit transform and preserves version lineage
     return {stl:Buffer.from('rotated').toString('base64'), source_stl:bytes.toString('base64'), report:{...report,operation:'orient',rotation}};
   };
   try {
-    assert.equal((await api.POST(req(owner,{generationId:g.id,operation:'orient'}),ctx(p.id))).status,400);
+    for (const rotation of [undefined, {axis:'r',degrees:90}, {axis:'x',degrees:45}]) {
+      checked(await api.POST(req(owner,{generationId:g.id,operation:'orient',rotation}),ctx(p.id)),400);
+      preserved({p,g,owner});
+    }
     const response = await api.POST(req(owner,{generationId:g.id,operation:'orient',rotation:{axis:'x',degrees:90}}),ctx(p.id));
     assert.equal(response.status,200);
     const {preview} = await response.json();

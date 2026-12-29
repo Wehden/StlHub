@@ -13,6 +13,7 @@ from pathlib import Path
 from app import jobs
 jobs.WORK_ROOT=Path(os.environ["MESH_WORK_ROOT"])
 jobs.ensure_worker=lambda:None
+jobs.trellis.reachable=lambda:False
 '''
 
 
@@ -39,10 +40,10 @@ print(json.dumps(j.as_dict()))
     after = child(tmp_path, f'''
 from fastapi.testclient import TestClient
 from app.main import app
-client=TestClient(app)
-r=client.get("/jobs/{before['job_id']}")
-print(json.dumps({{"http":r.status_code,"job":r.json(),"activity":jobs.activity(),
-"stl_status":client.get("/jobs/{before['job_id']}/stl").status_code}}))
+with TestClient(app) as client:
+    r=client.get("/jobs/{before['job_id']}")
+    print(json.dumps({{"http":r.status_code,"job":r.json(),"activity":jobs.activity(),
+    "stl_status":client.get("/jobs/{before['job_id']}/stl").status_code}}))
 ''')
     assert after['http'] == 200
     assert after['job']['job_id'] == before['job_id']

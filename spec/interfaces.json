@@ -1,0 +1,586 @@
+{
+  "version": "1.0.0",
+  "modules": {
+    "src/app/api/activity/route.ts": {
+      "description": "Next.js /api/activity",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "dynamic",
+          "kind": "constant",
+          "signature": "const dynamic: \"force-dynamic\""
+        },
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request): Promise<Response>"
+        }
+      ],
+      "internal_only": []
+    },
+    "src/app/api/admin/activity/route.ts": {
+      "description": "Next.js /api/admin/activity",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "dynamic",
+          "kind": "constant",
+          "signature": "const dynamic: \"force-dynamic\""
+        },
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request): Promise<Response>"
+        }
+      ],
+      "internal_only": [
+        "DAY_MS"
+      ]
+    },
+    "src/app/api/admin/users/[identity]/route.ts": {
+      "description": "Next.js /api/admin/users/[identity]",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "DELETE",
+          "kind": "function",
+          "signature": "DELETE(request: Request, context: { params: Promise<{ identity: string }> }): Promise<Response>"
+        }
+      ],
+      "internal_only": [
+        "admittedDELETE"
+      ]
+    },
+    "src/app/api/admin/users/route.ts": {
+      "description": "Next.js /api/admin/users",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "dynamic",
+          "kind": "constant",
+          "signature": "const dynamic: \"force-dynamic\""
+        },
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request): Promise<Response>"
+        }
+      ],
+      "internal_only": []
+    },
+    "src/app/api/auth/session/route.ts": {
+      "description": "Next.js /api/auth/session",
+      "public_exports": [
+        {
+          "name": "dynamic",
+          "kind": "constant",
+          "signature": "const dynamic: \"force-dynamic\""
+        },
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request): Response"
+        }
+      ],
+      "internal_only": []
+    },
+    "src/app/api/files/[id]/preview/route.ts": {
+      "description": "Next.js /api/files/[id]/preview",
+      "public_exports": [
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        }
+      ],
+      "internal_only": []
+    },
+    "src/app/api/files/[id]/stl/route.ts": {
+      "description": "Next.js /api/files/[id]/stl",
+      "public_exports": [
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        }
+      ],
+      "internal_only": []
+    },
+    "src/app/api/files/[id]/thumbnail/route.ts": {
+      "description": "Next.js /api/files/[id]/thumbnail",
+      "public_exports": [
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        }
+      ],
+      "internal_only": []
+    },
+    "src/app/api/health/route.ts": {
+      "description": "Next.js /api/health",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "dynamic",
+          "kind": "constant",
+          "signature": "const dynamic: \"force-dynamic\""
+        },
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request): Promise<Response>"
+        }
+      ],
+      "internal_only": []
+    },
+    "src/app/api/internal/release/route.ts": {
+      "description": "Next.js /api/internal/release",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "dynamic",
+          "kind": "constant",
+          "signature": "const dynamic: \"force-dynamic\""
+        },
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request): Promise<Response>"
+        },
+        {
+          "name": "POST",
+          "kind": "function",
+          "signature": "POST(request: Request): Promise<Response>"
+        }
+      ],
+      "internal_only": [
+        "status"
+      ]
+    },
+    "src/app/api/jobs/[id]/reference/route.ts": {
+      "description": "Next.js /api/jobs/[id]/reference",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        }
+      ],
+      "internal_only": []
+    },
+    "src/app/api/jobs/[id]/retry/route.ts": {
+      "description": "Next.js /api/jobs/[id]/retry",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "POST",
+          "kind": "function",
+          "signature": "POST(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        }
+      ],
+      "internal_only": []
+    },
+    "src/app/api/jobs/[id]/route.ts": {
+      "description": "Next.js /api/jobs/[id]",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        }
+      ],
+      "internal_only": []
+    },
+    "src/app/api/projects/[id]/chat/route.ts": {
+      "description": "Next.js /api/projects/[id]/chat",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "POST",
+          "kind": "function",
+          "signature": "POST(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        }
+      ],
+      "internal_only": [
+        "admittedPOST"
+      ]
+    },
+    "src/app/api/projects/[id]/engineering-review/route.ts": {
+      "description": "Next.js /api/projects/[id]/engineering-review",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "POST",
+          "kind": "function",
+          "signature": "POST(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        }
+      ],
+      "internal_only": [
+        "admittedPOST"
+      ]
+    },
+    "src/app/api/projects/[id]/generate/route.ts": {
+      "description": "Next.js /api/projects/[id]/generate",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "POST",
+          "kind": "function",
+          "signature": "POST(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        }
+      ],
+      "internal_only": [
+        "admittedPOST"
+      ]
+    },
+    "src/app/api/projects/[id]/image/route.ts": {
+      "description": "Next.js /api/projects/[id]/image",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "POST",
+          "kind": "function",
+          "signature": "POST(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        }
+      ],
+      "internal_only": [
+        "admittedPOST"
+      ]
+    },
+    "src/app/api/projects/[id]/mesh/route.ts": {
+      "description": "Next.js /api/projects/[id]/mesh",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        },
+        {
+          "name": "POST",
+          "kind": "function",
+          "signature": "POST(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        }
+      ],
+      "internal_only": [
+        "admittedPOST"
+      ]
+    },
+    "src/app/api/projects/[id]/references/[candidateId]/route.ts": {
+      "description": "Next.js /api/projects/[id]/references/[candidateId]",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request, context: { params: Promise<{ id: string; candidateId: string }> }): Promise<Response>"
+        }
+      ],
+      "internal_only": []
+    },
+    "src/app/api/projects/[id]/route.ts": {
+      "description": "Next.js /api/projects/[id]",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        },
+        {
+          "name": "PATCH",
+          "kind": "function",
+          "signature": "PATCH(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        },
+        {
+          "name": "DELETE",
+          "kind": "function",
+          "signature": "DELETE(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        }
+      ],
+      "internal_only": [
+        "admittedPATCH",
+        "admittedDELETE"
+      ]
+    },
+    "src/app/api/projects/[id]/tasks/route.ts": {
+      "description": "Next.js /api/projects/[id]/tasks",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response>"
+        }
+      ],
+      "internal_only": []
+    },
+    "src/app/api/projects/import/route.ts": {
+      "description": "Next.js /api/projects/import",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "POST",
+          "kind": "function",
+          "signature": "POST(request: Request): Promise<Response>"
+        }
+      ],
+      "internal_only": []
+    },
+    "src/app/api/projects/route.ts": {
+      "description": "Next.js /api/projects",
+      "public_exports": [
+        {
+          "name": "runtime",
+          "kind": "constant",
+          "signature": "const runtime: \"nodejs\""
+        },
+        {
+          "name": "GET",
+          "kind": "function",
+          "signature": "GET(request: Request): Promise<Response>"
+        },
+        {
+          "name": "POST",
+          "kind": "function",
+          "signature": "POST(request: Request): Promise<Response>"
+        }
+      ],
+      "internal_only": [
+        "admittedPOST"
+      ]
+    },
+    "mesh/app/main.py": {
+      "description": "FastAPI ASGI application and registered HTTP operations",
+      "public_exports": [
+        {
+          "name": "app",
+          "kind": "constant",
+          "signature": "app: FastAPI"
+        },
+        {
+          "name": "livez",
+          "kind": "function",
+          "signature": "def livez() -> dict:"
+        },
+        {
+          "name": "healthz",
+          "kind": "function",
+          "signature": "def healthz() -> dict:"
+        },
+        {
+          "name": "create_job",
+          "kind": "function",
+          "signature": "async def create_job(image: UploadFile=File(...), seed: int=Form(0), resolution: str=Form('1024'), ss_sampling_steps: int=Form(12), decimation_target: int=Form(200000), target_max_mm: float=Form(60.0), allow_voxel_remesh: bool=Form(False), request_id: str | None=Form(None)) -> dict:"
+        },
+        {
+          "name": "read_job",
+          "kind": "function",
+          "signature": "def read_job(job_id: str) -> dict:"
+        },
+        {
+          "name": "read_job_stl",
+          "kind": "function",
+          "signature": "def read_job_stl(job_id: str) -> FileResponse:"
+        },
+        {
+          "name": "read_original",
+          "kind": "function",
+          "signature": "def read_original(job_id: str) -> FileResponse:"
+        },
+        {
+          "name": "acknowledge_job",
+          "kind": "function",
+          "signature": "def acknowledge_job(job_id: str) -> dict:"
+        },
+        {
+          "name": "abandon_job",
+          "kind": "function",
+          "signature": "def abandon_job(job_id: str) -> dict:"
+        },
+        {
+          "name": "activity",
+          "kind": "function",
+          "signature": "def activity() -> dict:"
+        },
+        {
+          "name": "reconcile_job",
+          "kind": "function",
+          "signature": "def reconcile_job(job_id: str, authorization: str | None=Header(default=None)) -> dict:"
+        },
+        {
+          "name": "mesh_operation",
+          "kind": "function",
+          "signature": "async def mesh_operation(mesh: UploadFile=File(...), operation: str=Form(...), strength: str=Form('medium'), rotation: str=Form('null')) -> dict:"
+        }
+      ],
+      "internal_only": [
+        "_watch_trellis",
+        "_trellis",
+        "_operation_lock",
+        "MAX_UPLOAD_BYTES",
+        "TRELLIS_PROBE_INTERVAL_S"
+      ]
+    },
+    ".github/dependabot.yml": {
+      "description": "Weekly manifest updates",
+      "public_exports": [],
+      "internal_only": []
+    },
+    "k8s/ci-image/Dockerfile": {
+      "description": "CI image base references",
+      "public_exports": [],
+      "internal_only": []
+    },
+    ".github/workflows/ci.yml": {
+      "description": "Event routing and existing jobs",
+      "public_exports": [],
+      "internal_only": []
+    },
+    "scripts/ci/mesh-checks.sh": {
+      "description": "Shared mesh test invocation",
+      "public_exports": [],
+      "internal_only": []
+    },
+    "scripts/ci/tests/test_route.py": {
+      "description": "CI routing regression tests",
+      "public_exports": [],
+      "internal_only": []
+    },
+    "mesh/tests/test_restart.py": {
+      "description": "Recovery tests in child processes",
+      "public_exports": [],
+      "internal_only": []
+    },
+    "mesh/tests/test_restart_http.py": {
+      "description": "Loopback lifecycle and job API tests",
+      "public_exports": [],
+      "internal_only": []
+    },
+    "mesh/tests/test_service.py": {
+      "description": "FastAPI probe and operation tests",
+      "public_exports": [],
+      "internal_only": []
+    },
+    "tests/privacy.test.cjs": {
+      "description": "Existing Node test suite for privacy",
+      "public_exports": [],
+      "internal_only": []
+    },
+    "tests/stl-import.test.cjs": {
+      "description": "Existing Node test suite for stl-import",
+      "public_exports": [],
+      "internal_only": []
+    },
+    "tests/admin.test.cjs": {
+      "description": "Existing Node test suite for admin",
+      "public_exports": [],
+      "internal_only": []
+    },
+    "tests/mesh-operations.test.cjs": {
+      "description": "Existing Node test suite for mesh-operations",
+      "public_exports": [],
+      "internal_only": []
+    },
+    "tests/release-control.test.cjs": {
+      "description": "Existing Node test suite for release-control",
+      "public_exports": [],
+      "internal_only": []
+    },
+    "tests/reference-choices.test.cjs": {
+      "description": "Existing Node test suite for reference-choices",
+      "public_exports": [],
+      "internal_only": []
+    },
+    "tests/build-tasks.test.cjs": {
+      "description": "Existing Node test suite for build-tasks",
+      "public_exports": [],
+      "internal_only": []
+    },
+    "tests/toolchain.test.cjs": {
+      "description": "Existing Node test suite for toolchain",
+      "public_exports": [],
+      "internal_only": []
+    },
+    "tests/build-admission.test.cjs": {
+      "description": "Proposed Node test suite for build-admission",
+      "public_exports": [],
+      "internal_only": []
+    }
+  }
+}

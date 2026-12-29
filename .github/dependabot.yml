@@ -30,3 +30,10 @@ updates:
     groups:
       actions-minor-patch:
         update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directories: ["/", "/mesh", "/welcome", "/k8s/ci-image", "/k8s/runner"]
+    exclude-paths: ["**/runner.yaml", "**/ci-runners.yaml"]
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
