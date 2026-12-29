@@ -40,7 +40,7 @@ function check(response, status) {
   assert.equal(networkCalls, 0);
 }
 
-// REQ-007. Each call serializes a new request, including a fresh multipart boundary.
+// Each call serializes a new request, including a fresh multipart boundary.
 async function submit(kind, id, payload, status, email = owner) {
   const endpoint = kind === 'review' ? 'engineering-review' : kind;
   const route = require('../.test-build/app/api/projects/[id]/' + endpoint + '/route');
@@ -147,7 +147,6 @@ test('review admission', async () => {
   assert.equal(JSON.parse(tasks(id)[0].body).generationId, first.generationId);
 });
 
-// REQ-008. Compare the response to the public projection of the persisted row.
 test('poll returns only task metadata', async () => {
   const { GET } = require('../.test-build/app/api/projects/[id]/tasks/route');
   const { id } = project();

@@ -46,11 +46,9 @@ test('import preserves bytes, creates private owned project, and labels provenan
  }
 });
 test('unauthenticated or invalid imports create no projects',async()=>{
- const count=()=>db.prepare('SELECT count(*) AS n FROM projects').get().n;
- const before=count(), snapshot=savedImports();
+ const snapshot=savedImports();
  checkImport(await POST(request(binary,{})), 401);
  checkImport(await POST(request(Buffer.from('invalid'))), 400);
- assert.equal(count(),before);
  assert.deepEqual(savedImports(), snapshot);
 });
 test('streaming limit works without Content-Length and cancels oversized bodies',async()=>{

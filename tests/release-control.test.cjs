@@ -29,7 +29,7 @@ test('health limits configuration visibility', async t => {
   const watcher = t.mock.method(require('../.test-build/lib/trellisJob'), 'ensureWatcher', () => {});
   const recover = t.mock.method(require('../.test-build/lib/previewRecovery'), 'recoverMissingPreview', () => {});
   t.mock.method(scad, 'openscadVersion', async () => 'OpenSCAD fixture');
-  let healthy = true;
+  let healthy;
   t.mock.method(scad, 'previewStatus', () => ({ ok: healthy, detail: 'fixture' }));
   const { GET } = require('../.test-build/app/api/health/route');
   process.env.STLHUB_AUTH_USER = 'operator';
@@ -62,7 +62,7 @@ test('health limits configuration visibility', async t => {
   }
 });
 
-// REQ-010. Run before seeding the persisted collection and retry fixtures below.
+// Run before seeding the persisted collection and retry fixtures below.
 async function releaseFixture(t, method) {
   const route = require('../.test-build/app/api/internal/release/route');
   const collect = t.mock.method(require('../.test-build/lib/meshCollection'), 'collectTerminalMeshJobs');
@@ -168,7 +168,6 @@ test('failed mutation frees its admission but does not reopen a release drain',a
 });
 
 test('release token is required, exact, and cannot be replaced with user identity',()=>{
-  process.env.RELEASE_CONTROL_TOKEN='a'.repeat(40);
   for(const headers of [{},{authorization:'Bearer wrong'},{'X-Laminarauth-Identity':'karl@wehden.com'}])
     assert.equal(release.authenticatedRelease(new Request('http://local',{headers})),false);
   assert.equal(release.authenticatedRelease(new Request('http://local',{headers:{authorization:'Bearer '+'a'.repeat(40)}})),true);
