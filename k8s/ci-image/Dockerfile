@@ -6,7 +6,7 @@
 #
 # Python 3.12 base to match the mesh service exactly, with Node copied in rather
 # than installed from a third-party apt repo.
-FROM node:22-bookworm-slim AS node_source
+FROM node:26-bookworm-slim AS node_source
 
 FROM python:3.12-slim-bookworm
 
