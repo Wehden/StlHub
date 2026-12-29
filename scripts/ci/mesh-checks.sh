@@ -23,5 +23,11 @@ echo "::group::compile"
 echo "::endgroup::"
 
 echo "::group::pytest"
-"$VENV/bin/python" -m pytest tests/ -q -p no:warnings -rs
+"$VENV/bin/python" - <<'PYTHON'
+from importlib.metadata import version
+
+for package in ("numpy", "manifold3d", "trimesh"):
+    print(f"{package}=={version(package)}")
+PYTHON
+"$VENV/bin/python" -m pytest tests/ -v -p no:warnings -rs
 echo "::endgroup::"

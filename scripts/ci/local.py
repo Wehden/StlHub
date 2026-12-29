@@ -171,7 +171,7 @@ def execute(args: argparse.Namespace) -> int:
                 check("app-http", [sys.executable, "scripts/ci/smoke.py"])
             else:
                 receipt["checks"].append({"name": "app-http", "status": "blocked", "seconds": 0})
-        check("typecheck", ["node", "node_modules/typescript/bin/tsc", "--noEmit"])
+        check("typecheck", ["node", "node_modules/@typescript/native/bin/tsc", "--noEmit"])
         check("mesh-inventory", [str(args.mesh_python), "-m", "pip", "freeze"])
         check("mesh-dependencies", [str(args.mesh_python), "-m", "pip", "check"])
         check("mesh-compile", [str(args.mesh_python), "-m", "compileall", "-q", "app"], ROOT / "mesh")
