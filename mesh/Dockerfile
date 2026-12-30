@@ -31,6 +31,8 @@ RUN apt-get update \
 COPY requirements.txt ./
 # Patch the base image installer before processing application distributions.
 RUN python -m pip install --no-cache-dir --upgrade pip==26.3 \
+    && python --version \
+    && python -m pip --version \
     && python -m pip install --no-cache-dir -r requirements.txt
 
 COPY app/ ./app/
