@@ -1,9 +1,9 @@
 {
   "name": "minimatch",
-  "version": "11.0.19",
+  "version": "11.0.31",
   "private": true,
   "main": "index.cjs",
   "dependencies": {
-    "minimatch-modern": "npm:minimatch@^11.0.19"
+    "minimatch-modern": "npm:minimatch@^11.0.31"
   }
 }
