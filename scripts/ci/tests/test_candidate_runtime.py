@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -61,7 +62,9 @@ if [[ $1 == "$FAIL" ]]; then exit 31; fi
 
     def test_hosted_job_checks_pr_and_push_without_secrets(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        job = workflow.split('  candidate-runtime:', 1)[1].split('\n\n', 1)[0]
+        self.assertRegex(workflow, r'(?m)^permissions:\n  contents: read\n(?:\n|[^ ])')
+        remaining = workflow.split('\n  candidate-runtime:', 1)[1]
+        job = re.split(r'(?m)^  [\w-]+:', remaining, maxsplit=1)[0]
         self.assertIn("if: github.event_name == 'pull_request' || github.event_name == 'push'", job)
         self.assertIn('runs-on: ubuntu-24.04', job)
         self.assertIn('persist-credentials: false', job)
@@ -69,6 +72,15 @@ if [[ $1 == "$FAIL" ]]; then exit 31; fi
         self.assertIn('BEFORE: ${{ github.event.before }}', job)
         self.assertIn('run: bash scripts/ci/candidate-runtime.sh', job)
         self.assertNotRegex(job, 'secrets|token|: write|continue-on-error')
+
+    def test_wrong_checkout_stops_before_docker(self):
+        self.commit('Dockerfile')
+        env = dict(os.environ, PATH=f"{self.repo}:{os.environ['PATH']}",
+                   GITHUB_SHA=self.git('rev-parse', 'HEAD^'), GITHUB_EVENT_NAME='pull_request')
+        result = subprocess.run(['bash', ROOT / 'scripts/ci/candidate-runtime.sh'],
+                                cwd=self.repo, env=env, capture_output=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.repo / 'calls').exists())
 
     def test_pr_merge_uses_first_parent_only(self):
         self.git('switch', '-qc', 'candidate')
