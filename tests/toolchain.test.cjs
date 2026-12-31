@@ -71,5 +71,7 @@ test('patched minimatch retains callable and object APIs for lint consumers', ()
   assert.equal(lock[link.resolved].version, wrapper.version);
   const modernPackage = checkAlias('minimatch-modern', 'minimatch',
     wrapper.dependencies['minimatch-modern'], lock[link.resolved].dependencies['minimatch-modern']);
-  assert.ok(Number(modernPackage.version.split('.')[0]) >= 11);
+  // GHSA-p9q2-3w37-w9wr affects the aliased matcher through 11.0.24.
+  const [major, minor, patch] = modernPackage.version.split('.').map(Number);
+  assert.ok(major > 11 || (major === 11 && (minor > 0 || patch >= 25)), modernPackage.version);
 });
