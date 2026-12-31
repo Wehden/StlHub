@@ -256,6 +256,22 @@ jobs:
       - name: Mesh — conditioning ladder regression tests
         run: bash scripts/ci/mesh-checks.sh
 
+  candidate-runtime:
+    name: Candidate image runtimes
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          # A PR checkout is the merge commit. A push may span multiple commits.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+      - name: Build and verify affected runtimes
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: bash scripts/ci/candidate-runtime.sh
+
   lifecycle:
     if: inputs.local_parent_run == ''
     name: HTTP workflow / service replacement

@@ -40,6 +40,8 @@ RUN npm ci --ignore-scripts >/dev/null 2>&1 || true \
 COPY requirements.txt ./
 RUN python3 -m venv "$MESH_CI_VENV" \
     && "$MESH_CI_VENV/bin/pip" install --quiet --upgrade pip \
+    && "$MESH_CI_VENV/bin/python" --version \
+    && "$MESH_CI_VENV/bin/pip" --version \
     && "$MESH_CI_VENV/bin/pip" install --quiet -r requirements.txt pytest \
     && touch "$MESH_CI_VENV/.stlhub-ci-prebuilt"
 
