@@ -1,6 +1,46 @@
 """Non-destructive topology screening, not a printability certificate."""
 import numpy as np
 import trimesh
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
+
+
+def _singular_vertices(mesh):
+    """Count welded vertices with more than one ring of incident faces.
+
+    Only valid on a closed consistently wound triangle mesh. At every corner
+    cross the preceding edge to its twin. The next corner starts at the same
+    vertex. A connected fan is one cycle of this permutation, even if a vertex
+    has very high valence. Distinct cycles at one vertex are point contacts.
+    """
+    corners = np.asarray(mesh.faces).ravel()
+    n = len(corners)
+    if not n or n > 6_000_000 or len(mesh.vertices) > 6_000_000:
+        raise ValueError("Vertex inspection limit exceeded")
+    if (corners.min() < 0 or corners.max() >= len(mesh.vertices)
+            or not np.isfinite(mesh.vertices).all()):
+        raise ValueError("Invalid vertex data")
+    pairs = trimesh.grouping.group_rows(mesh.edges_sorted, require_count=2).astype(np.int32)
+    if len(pairs) * 2 != n:
+        raise ValueError("Unpaired triangle edges")
+    twin = np.full(n, -1, np.int32)
+    twin[pairs[:, 0]] = pairs[:, 1]
+    twin[pairs[:, 1]] = pairs[:, 0]
+    del pairs
+    if twin.min() < 0:
+        raise ValueError("Incomplete edge pairing")
+    following = twin.reshape(-1, 3)[:, [2, 0, 1]].ravel()
+    del twin
+    if not np.array_equal(corners[following], corners) or np.any(mesh.edges[:, 0] == mesh.edges[:, 1]):
+        raise ValueError("Inconsistent or collapsed edges")
+    graph = csr_matrix((np.ones(n, np.int8), following, np.arange(n + 1, dtype=np.int32)),
+                       shape=(n, n))
+    _, labels = connected_components(graph, directed=False)
+    del graph, following
+    # Any incident label is a sufficient representative. Ignore unused vertices.
+    representative = np.full(len(mesh.vertices), -1, dtype=np.int32)
+    representative[corners] = labels
+    return int(len(np.unique(corners[representative[corners] != labels])))
 
 
 def assess(mesh):
@@ -12,6 +52,9 @@ def assess(mesh):
     boundary = int(np.count_nonzero(uses == 1))
     nonmanifold = int(np.count_nonzero(uses > 2))
     warnings = []
+    degenerate = int(np.count_nonzero(~mesh.nondegenerate_faces()))
+    if degenerate:
+        warnings.append(f"Collapsed triangles detected ({degenerate}). Check for missing surface detail.")
     if boundary or nonmanifold:
         warnings.append(f"Topology defects: {boundary} boundary edges and {nonmanifold} non-manifold edges.")
     if not mesh.is_winding_consistent:
@@ -20,10 +63,19 @@ def assess(mesh):
         warnings.append(f"{count} face-connected surface components; a single solid has not been established. On a closed mesh these may be separate parts, cavities, or overlapping shells; non-manifold edges can also split face adjacency. Do not automatically fill or union them.")
     if mesh.is_watertight and float(mesh.volume) <= 0:
         warnings.append("Closed surface has non-positive signed volume; solid orientation needs review.")
-    # A bounded, reproducible warning screen, not a minimum-wall guarantee.
-    # Rays miss small features and are ambiguous on intersecting surfaces.
+    singular = None
     thickness = None
     if mesh.is_watertight and mesh.is_winding_consistent and len(mesh.faces):
+        try:
+            count_at_points = _singular_vertices(mesh)
+            if type(count_at_points) is not int or count_at_points < 0:
+                raise ValueError("Invalid point contact count")
+            singular = count_at_points
+        except (ArithmeticError, TypeError, ValueError, IndexError, MemoryError, RuntimeError):
+            warnings.append("Point contacts could not be checked.")
+        if singular:
+            warnings.append(f"Point contacts detected ({singular}). Inspect these connections in the slicer.")
+        # Rays miss small features and are ambiguous on intersecting surfaces.
         try:
             points, face_ids = trimesh.sample.sample_surface(mesh, 256, seed=17)
             values = []
@@ -51,6 +103,8 @@ def assess(mesh):
     return {
         "thin_region_screen": thickness,
         "status": "needs_review" if warnings else "basic_topology_passed",
+        "singular_vertices": singular,
+        "degenerate_faces": degenerate,
         "boundary_edges": boundary,
         "nonmanifold_edges": nonmanifold,
         "surface_components": int(count),
