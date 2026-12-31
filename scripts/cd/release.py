@@ -80,8 +80,14 @@ class ControlJobFailed(RuntimeError):
 def wait_for_control(name):
     deadline = time.monotonic() + 2250
     failure_reason = None
-    while time.monotonic() < deadline:
-        state = json.loads(kubectl('get', 'job', name, '-o', 'json')).get('status', {})
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            result = kubectl('get', 'job', name, '-o', 'json', timeout=min(120, remaining))
+        except subprocess.TimeoutExpired:
+            if failure_reason is None:
+                raise
+            break
+        state = json.loads(result).get('status', {})
         conditions = {c['type']: c for c in state.get('conditions', []) if c.get('status') == 'True'}
         if 'Failed' in conditions:
             reason = conditions['Failed'].get('reason', 'unknown')
@@ -93,7 +99,7 @@ def wait_for_control(name):
             deadline = min(deadline, time.monotonic() + 30)
         elif state.get('succeeded', 0) > 0 and failure_reason is None:
             return name
-        time.sleep(3)
+        time.sleep(max(0, min(3, deadline - time.monotonic())))
     if failure_reason:
         raise RuntimeError(f'Release control job {name} hit FailureTarget ({failure_reason}), termination unconfirmed')
     raise RuntimeError('Release control job timed out: ' + name)
@@ -180,6 +186,12 @@ def promote(sha, directory, receipt_file):
             deployment = COMPONENTS[component]
             patch = {'spec': {'template': {'metadata': {'annotations': {'stlhub.wehden.com/source-sha': sha}},
                 'spec': {'containers': [{'name': component, 'image': images[component]}]}}}}
+            if component == 'welcome':
+                # Give ingress time to add the new endpoint and retire the old one.
+                # Keep these settings aligned with k8s/welcome.yaml.
+                patch['spec']['minReadySeconds'] = 5
+                patch['spec']['template']['spec']['containers'][0]['lifecycle'] = {
+                    'preStop': {'sleep': {'seconds': 5}}}
             if component == 'mesh':
                 patch['spec']['template']['spec']['containers'][0]['env'] = [
                     {'name': 'TRELLIS_PROTOCOL', 'value': 'durable-v1'}]

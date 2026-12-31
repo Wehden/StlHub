@@ -46,7 +46,8 @@ To retry a failed release, rerun its CD workflow. A retry is refused if main has
 moved on. In that case, fix the cause and use a successful CI run for the latest
 main commit. A failed main CI run never releases an older green commit instead.
 
-This initial CD updates images only. Manifest changes (RBAC, ingress, PVCs,
+CD patches images, selected environment settings and the welcome handoff
+timings described below. Other manifest changes (RBAC, ingress, PVCs,
 secrets, resource settings, backup definitions) still require an operator to
 apply them deliberately. No paid inference requests are part of the automatic deployment checks.
 
@@ -55,6 +56,35 @@ Secret and the production GitHub environment, not Git, artifacts or logs. Rotate
 it by replacing `stlhub/release-token`, updating the environment secret, verifying
 a release, and removing the superseded token. The runner writes its kubeconfig
 to a private temporary directory for the deployment step and removes it afterward.
+
+## Welcome handoff
+
+[Run 50697804330](https://github.com/Wehden/StlHub/actions/runs/50697804330)
+recorded one HTTP 502 on `/` at 00:10:53 UTC on December 21, 2026. The old
+welcome pod stopped in that second. The new pod had failed its first readiness
+probe one second earlier. Adjacent welcome samples returned 200 and the sign-in
+boundary returned 302. These observations are consistent with a delay in routing
+updates. They cannot identify which hop returned the error or its duration.
+
+Both the bootstrap manifest and the CD patch for `stlhub-welcome` set
+`minReadySeconds: 5`. The rolling update keeps the old pod while the replacement
+remains ready for five seconds. A five-second Kubernetes `preStop.sleep` keeps the
+outgoing server listening while endpoint removal propagates, before Node receives
+SIGTERM. The hook runs within the existing termination grace period. Only new
+pods have the hook, so the first rollout replaces an old pod without this delay.
+The app and mesh retain their current shutdown behavior.
+
+Verify both settings on the live Deployment after release. Compare welcome
+samples in `availability.json` with Deployment events on this rollout and the
+next replacement. Keep every failed sample, including transient errors on an
+otherwise successful release. A successful final check alone cannot establish
+continuous availability.
+
+To back out, revert the welcome timings in both files. In the rollback release
+explicitly patch `spec.minReadySeconds` to 0 and the welcome container's
+`lifecycle.preStop` to null. Omitting either field in a strategic merge patch
+leaves its previous value in place. Confirm the rollout completes and verify
+the live settings and public routes before removing the temporary reset patch.
 
 ## Validation
 
