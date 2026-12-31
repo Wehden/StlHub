@@ -27,3 +27,16 @@ expired sessions, invalid response bodies, and interrupted connections.
 
 This worker assumes the persistent Node deployment used by STL.Hub. It is not a
 serverless queue. Moving to serverless hosting requires a separately hosted worker.
+
+## Image requests
+
+Opening an existing URL never submits a build. The workspace creates a project
+then submits the paid image request directly. If the response is lost, check
+that project before attempting another submission. A proposed chat brief needs
+a separate confirmation and expires when another task or newer version supersedes
+it. An uploaded image skips the paid comparison.
+
+The owner-only task response includes reference status and the selected
+candidate ID while the request waits. Image bytes stay on the private image
+route. Ready images appear progressively. The user selects one to start
+reconstruction. Requesting another set preserves the selected saved STL.

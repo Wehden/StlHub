@@ -28,9 +28,8 @@ entry points.
 2. **Refine.** Let the user choose an operation, inspect its Before/After preview,
    and save or discard it using the existing controls. Offer orientation for a
    different printable pose, repair for topology issues, smoothing for surface
-   noise, and make solid for filling cavities. State each operation's limits and
-   preserve all existing warnings and acknowledgement requirements. A desired
-   dimension, strength, or mechanism change should lead to discussion of redesign,
+   noise, uniform resize for overall scale, and make solid for filling cavities. State each operation's limits and
+   preserve all existing warnings and acknowledgement requirements. A change to one feature, strength, or mechanism should lead to discussion of redesign,
    without implying these operations can implement it.
 3. **Export.** Repeat the selected saved version identity beside **Download STL**.
    Show incomplete checks and outstanding warnings. Keep download available for
@@ -47,7 +46,7 @@ there is no automatic mapping from arbitrary AI prose to a geometry mutation.
 
 | Category | Display and validity |
 |---|---|
-| Measured facts | Only stored facts with version/source attribution. Distinguish source reconstruction reports from reports for the selected saved mesh. Do not inherit dimensions or topology results across edits. |
+| Measured facts | Measure the selected printable STL locally. Label assumed millimetres and attribute stored reports to their source. Distinguish source reconstruction reports from reports for the selected saved mesh. Do not inherit dimensions or topology results across edits. |
 | AI observations | Clearly labelled, optional, and tied to the reviewed generation and STL hash. A late review response updates only its own version. |
 | User checks | “I inspected the shape”, “I checked the intended base/orientation”, and “I checked scale and layers in my slicer”. Acknowledgements record user statements, not measured validation. |
 
@@ -118,3 +117,17 @@ it separately with its provenance.
 Finally, run a short first-time-user walkthrough without coaching: identify the
 selected version, distinguish AI from measured evidence, discard a bad edit, and
 export the intended STL. Record observed friction before claiming usability gains.
+
+## Checking an opening
+
+Choose **Cross-section** beside the saved STL size. Change the cut axis and move
+the plane through the model. Use the probe to read boundary coordinates along
+one row. Compare adjacent cuts to see whether a socket ends on a floor or runs
+through the part. Overlapping boundaries and faces in the cut plane can be
+ambiguous. The drawing shows surface intersections. Check the actual extrusion
+paths in the slicer before printing.
+
+For a uniform change, enter a longest side from 1 to 2000 mm. Compare the
+before and after dimensions and the new thin-region screen. Saving makes a
+child version. A larger model also has larger holes and clearances. Rotating
+or resizing cannot repair an open mesh.

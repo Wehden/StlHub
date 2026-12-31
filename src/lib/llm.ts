@@ -30,9 +30,10 @@ export type { ChatResult };
 
 type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
-async function callOllama(messages: ChatMessage[]): Promise<string> {
-  const signal = AbortSignal.timeout(TIMEOUT_MS);
+class InvalidCompletion extends Error {}
 
+async function completion(messages: ChatMessage[], signal: AbortSignal, temperature: number) {
+  signal.throwIfAborted();
   let res: Response;
   try {
     res = await fetch(`${BASE_URL}/chat/completions`, {
@@ -44,7 +45,7 @@ async function callOllama(messages: ChatMessage[]): Promise<string> {
       body: JSON.stringify({
         model: MODEL,
         messages,
-        temperature: 0.4,
+        temperature,
         max_tokens: 4096,
       }),
       signal,
@@ -53,20 +54,37 @@ async function callOllama(messages: ChatMessage[]): Promise<string> {
     if (err instanceof Error && ["AbortError", "TimeoutError"].includes(err.name)) {
       throw new Error("The Ollama request timed out.");
     }
-    throw new Error(`Failed to reach the Ollama endpoint: ${(err as Error).message}`);
+    throw new Error("Failed to reach the Ollama endpoint.");
   }
 
   if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`Ollama request failed (${res.status}): ${body.slice(0, 300)}`);
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`Ollama request failed (${res.status}).`);
   }
 
-  const data = await res.json();
-  const content = data?.choices?.[0]?.message?.content;
-  if (typeof content !== "string" || !content.trim()) {
-    throw new Error("Ollama returned an empty response.");
+  // Never log prompts, responses, reasoning or connection details.
+  let data;
+  try {
+    data = await res.json();
+  } catch (error) {
+    if (signal.aborted) throw new Error("The Ollama request timed out.");
+    if (error instanceof SyntaxError) throw new InvalidCompletion("Malformed completion envelope.");
+    throw new Error("Could not read the Ollama response.");
   }
-  return content;
+  const choice = data?.choices?.[0];
+  const content = choice?.message?.content;
+  const finish = ["stop", "length", "content_filter", "tool_calls"].includes(choice?.finish_reason)
+    ? choice.finish_reason : "unknown";
+  const tokens = data?.usage?.completion_tokens;
+  const diagnostic = `finish=${finish}, completion_tokens=${Number.isSafeInteger(tokens) ? tokens : "unknown"}`;
+  if (typeof content !== "string" || !content.trim()) {
+    throw new InvalidCompletion(`Empty completion (${diagnostic}).`);
+  }
+  return { content, diagnostic, complete: choice.finish_reason === undefined || finish === "stop" };
+}
+
+async function callOllama(messages: ChatMessage[]): Promise<string> {
+  return (await completion(messages, AbortSignal.timeout(TIMEOUT_MS), 0.4)).content;
 }
 
 export async function generateDesignWithQwen(
@@ -97,6 +115,32 @@ export type RequestVerdict = {
   problems: string[];
 };
 
+function stringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(item => typeof item === "string" && item.trim());
+}
+
+function parseVerdict(text: string): RequestVerdict | null {
+  // Accept a single fenced object, never a JSON fragment extracted from prose.
+  const trimmed = text.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  let parsed: Partial<RequestVerdict> | null;
+  try {
+    parsed = JSON.parse(fenced?.[1] ?? trimmed);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed.matches !== "boolean" ||
+      (parsed.confidence !== "high" && parsed.confidence !== "medium" && parsed.confidence !== "low") ||
+      typeof parsed.observations !== "string" || !parsed.observations.trim() ||
+      !stringList(parsed.problems) || parsed.matches !== (parsed.problems.length === 0)) return null;
+  return {
+    matches: parsed.matches,
+    confidence: parsed.confidence,
+    observations: parsed.observations,
+    problems: parsed.problems,
+  };
+}
+
 /**
  * Decide whether a render's (unprimed) description satisfies the request.
  *
@@ -114,6 +158,9 @@ export async function judgeAgainstRequest(
     visible_features: string[];
   }
 ): Promise<RequestVerdict> {
+  if (typeof description?.description !== "string" || !description.description.trim() ||
+      !stringList(description.shapes) || !stringList(description.openings) || !stringList(description.visible_features))
+    throw new Error("Incomplete visual description. Render was not judged.");
   const prompt = `A user asked for this 3D-printable part:
 
 "${userRequest}"
@@ -144,30 +191,25 @@ Rules:
 - When in doubt, prefer "matches": true. A false alarm here makes the next attempt
   change geometry that was already correct, which is worse than saying nothing.
 
+Give a nonempty observation. List specific visible problems for a mismatch.
+Use an empty problems list for a match. Use a JSON boolean, never a string.
 Reply with ONLY a JSON object, no prose and no code fence:
 {"matches": boolean, "confidence": "high"|"medium"|"low", "observations": string, "problems": [string]}`;
 
-  const raw = await callOllama([{ role: "user", content: prompt }]);
-
-  // Strip a code fence if the model added one anyway, then take the outermost
-  // JSON object.
-  const cleaned = raw.replace(/```(?:json)?\s*/gi, "").replace(/```/g, "");
-  const start = cleaned.indexOf("{");
-  const end = cleaned.lastIndexOf("}");
-  if (start === -1 || end <= start) {
-    throw new Error("The judge did not return JSON.");
+  // Reuse the same unprimed observation and one timeout across both attempts.
+  // Only invalid successful responses qualify. HTTP and transport failures propagate.
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const { content, diagnostic, complete } = await completion([{ role: "user", content: prompt }], signal, 0);
+      const verdict = complete ? parseVerdict(content) : null;
+      if (!verdict) throw new InvalidCompletion(`Invalid render verdict (${diagnostic}).`);
+      return verdict;
+    } catch (error) {
+      if (!(error instanceof InvalidCompletion) || attempt >= 2 || signal.aborted) throw error;
+      console.warn(`[vlm] Retrying render judge once. ${error.message}`);
+    }
   }
-
-  const parsed = JSON.parse(cleaned.slice(start, end + 1)) as Partial<RequestVerdict>;
-  return {
-    matches: Boolean(parsed.matches),
-    confidence:
-      parsed.confidence === "high" || parsed.confidence === "medium" ? parsed.confidence : "low",
-    observations: typeof parsed.observations === "string" ? parsed.observations : "",
-    problems: Array.isArray(parsed.problems)
-      ? parsed.problems.filter((p): p is string => typeof p === "string")
-      : [],
-  };
 }
 
 // ── Method routing ───────────────────────────────────────────────────────────
@@ -236,7 +278,9 @@ Return {"route":"repair"} for a request to repair/close/make watertight the sele
 A generic request to address review findings is discussion until the intended operation is clear.
 If an update combines repair or smoothing with orientation, scale, thickening, or mechanism changes,
 use discussion to separate the requested changes rather than executing only one part.
-Orientation uses the explicit axis/angle controls in Mesh tools; do not regenerate to rotate a mesh.
+Size changes (resize, scale up/down, make it bigger/smaller, change the longest side)
+and rotation always use {"route":"discussion"}. Never regenerate or repair for these edits.
+Preview resize and Preview orientation require explicit choices in Mesh tools.
 Return {"route":"smooth-light"}, {"route":"smooth-medium"}, or {"route":"smooth-strong"}
 for a request to smooth the selected mesh, using medium unless a strength is specified.
 Questions about these operations are discussion, not requests to execute them.

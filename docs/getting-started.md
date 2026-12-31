@@ -12,13 +12,13 @@ Open [STL Hub](https://stl.wehden.com/app) and sign in with the Google account a
 
 ## Make your first model
 
-1. Under **How to build it**, choose **Generate an image** to describe a model, or **Upload an image** to start from a photo or sketch. Both reconstruct an image into a mesh. Image-based generation does not guarantee exact dimensions or working mechanisms.
-2. Describe one simple object and its important features. Try: “A small seated owl figurine, folded wings, rounded body, one connected piece, with a flat base.” Check any requested dimensions in the result before printing.
-3. Select **Design it**. Generation can take minutes, especially while the shared reconstruction GPU is busy. Once the page reports the request is queued or running, you can leave and return. Repeated submissions can create additional work.
+1. Choose **Generate an image** to describe a model or **Upload an image** to use a photo or sketch.
+2. Write your own brief or edit a ring dish or pickled sea donkeys example. Enter adds a new line. For uploads, attach an image and optionally add notes.
+3. **Generate 3 images** requests three paid proposals. Choose **Build this image** on one of them. For uploads, **Build from image** starts reconstruction directly. Check the project status before submitting again.
 4. Inspect the model in the project viewer. Choose **Guided inspection** for Inspect → Refine → Export prompts, or keep **Expert**. Checks apply to the selected version and stay in the current tab; a newly saved version starts fresh. Select version thumbnails to compare saved results. The selected version is the target for chat edits, mesh tools, engineering review, and download.
 5. Use **Download STL** for the selected version. Open it in your slicer to check scale, orientation, supports, and the layer preview before printing. STL Hub does not send jobs directly to your printer.
 
-The image model selector chooses the provider used to generate a reference image. Uploading your own image skips that step. A generated mesh can resemble a working mechanism without containing functional moving parts.
+Reconstruction defaults to 60 mm along the longest side. Check dimensions in your slicer. Image reconstruction can miss precise dimensions and fuse moving parts.
 
 ## Start with an existing STL
 
@@ -50,8 +50,8 @@ The workspace's **What can this do?** control also explains the available build 
 
 ### Compare reference images before building
 
-For generated-image builds, Design it requests three paid reference-image
-proposals from different configured models. Compare the previews and their model
+Previews and errors appear as each
+model finishes. Once all three have finished, compare the previews and their model
 labels, then select **Build this image**. Only that selected image starts one
 TRELLIS reconstruction. Uploading an image remains a direct single-image path.
 

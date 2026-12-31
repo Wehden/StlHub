@@ -2,8 +2,46 @@
 import { useEffect, useRef, useState } from "react";
 import { previewSaveBlocked } from "@/lib/guidedInspection";
 import { ModelViewer } from "./ModelViewer";
-import type { Generation } from "@/lib/types";
+import type { Generation, MeshQuality } from "@/lib/types";
 import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
+
+function ResizeControls({ busy, onPreview }: { busy: boolean; onPreview: (mm: number) => void }) {
+  const [target, setTarget] = useState("");
+  const mm = Number(target);
+  const valid = Number.isFinite(mm) && mm >= 1 && mm <= 2000;
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-end gap-2 text-sm">
+        <label className="flex flex-col gap-1">
+          Longest side (mm)
+          <input type="number" min={1} max={2000} step="any" value={target} placeholder="1–2000"
+            disabled={busy} aria-invalid={!!target && !valid} onChange={e => setTarget(e.target.value)}
+            className="w-36 rounded border border-border bg-surface-2 px-3 py-2" />
+        </label>
+        <button type="button" disabled={busy || !valid} onClick={() => onPreview(mm)}
+          className="rounded border border-border px-3 py-2 disabled:opacity-40">Preview resize</button>
+      </div>
+      {target && !valid && <p role="alert" className="text-xs text-amber-300">Choose a length from 1 to 2000 mm.</p>}
+      <p className="text-xs text-neutral-300">Uniformly scales the selected saved STL, including holes, clearances and wall thickness. Check fit in your slicer.</p>
+    </div>
+  );
+}
+
+function dimensions(values: number[]) {
+  return values.map(value => Number(value.toPrecision(6))).join(" × ");
+}
+
+export function ThinRegionWarning({ quality }: { quality?: MeshQuality }) {
+  const screen = quality?.thin_region_screen;
+  if (!screen || !screen.samples || screen.below_screening_distance <= screen.samples / 4) return null;
+  return (
+    <div role="alert" className="space-y-1 rounded-lg border border-amber-400/40 bg-amber-400/5 p-3 text-sm text-amber-200">
+      <p className="font-medium">Thin walls may disappear in the slicer</p>
+      <p>{screen.below_screening_distance} of {screen.samples} samples fell below {screen.screening_distance_mm} mm. Check for missing walls in layer preview before printing.</p>
+      <p>For a figurine, preview Make solid. For a hollow object, preserve the cavity and increase wall thickness in the design.</p>
+    </div>
+  );
+}
 
 export function MeshReport({ report }: { report: OperationReport }) {
   return (
@@ -13,14 +51,22 @@ export function MeshReport({ report }: { report: OperationReport }) {
         {report.faces_in.toLocaleString()} → {report.faces_out.toLocaleString()}{" "}
         triangles
       </p>
-      <p>
-        {(report.operation === "repair" || report.operation === "solidify")
-          ? "Sampled surface change"
-          : report.operation === "orient" ? "Shape deformation (rigid movement excluded)" : "Vertex movement"}
-        : 95% ≤ {report.p95_displacement_mm.toFixed(3)} mm; maximum{" "}
-        {report.max_displacement_mm.toFixed(3)} mm (
-        {report.displacement_measure}).
-      </p>
+      {report.resize ? (
+        <div className="space-y-1 text-sm">
+          <p>Before (X × Y × Z) · {dimensions(report.resize.before_mm)} mm</p>
+          <p>After (X × Y × Z) · {dimensions(report.resize.after_mm)} mm</p>
+          <p>Uniform scale · {Number(report.resize.factor.toPrecision(6))}×</p>
+        </div>
+      ) : (
+        <p>
+          {(report.operation === "repair" || report.operation === "solidify")
+            ? "Sampled surface change"
+            : report.operation === "orient" ? "Shape deformation (rigid movement excluded)" : "Vertex movement"}
+          : 95% ≤ {report.p95_displacement_mm.toFixed(3)} mm; maximum{" "}
+          {report.max_displacement_mm.toFixed(3)} mm (
+          {report.displacement_measure}).
+        </p>
+      )}
       {report.volume_change_pct !== null && (
         <p>Volume change: {report.volume_change_pct.toFixed(3)}%</p>
       )}
@@ -64,6 +110,7 @@ export function MeshTools({
     return () => clearInterval(timer);
   }, []);
   const blocked = preview ? previewSaveBlocked(preview.parent, generation?.id ?? null, preview.created, now) : null;
+  const needsAcceptance = preview?.report.material_change || preview?.report.operation === "resize";
   const [axis, setAxis] = useState("x");
   const [degrees, setDegrees] = useState(90);
   const [strength, setStrength] = useState("medium");
@@ -101,9 +148,10 @@ export function MeshTools({
     <section className="space-y-3 border-t border-border p-4">
       <p className="text-sm font-medium">Mesh tools</p>
       <p className="text-xs text-neutral-400">
-        Preview an operation on the selected version, then save a separate
-        version. Its source stays unchanged. Source: {generation.id}.
+        Preview a change, then save a new version. The original stays available.
       </p>
+      <ResizeControls key={generation.id} busy={busy} onPreview={targetLongestMm =>
+        void request({ generationId: generation.id, operation: "resize", targetLongestMm })} />
       {Boolean(generation.raw_available) && (
         <label className="flex gap-2 text-xs">
           <input
@@ -111,7 +159,7 @@ export function MeshTools({
             checked={original}
             onChange={(e) => setOriginal(e.target.checked)}
           />
-          Use original TRELLIS surface, before repair
+          Use original TRELLIS surface for repair or smoothing
         </label>
       )}
       <div className="flex flex-wrap gap-2">
@@ -154,8 +202,9 @@ export function MeshTools({
         </button>
       </div>
       <div className="space-y-2">
+        <p className="text-xs text-neutral-300">Check scale and wall thickness in your slicer. Step through the layers to see whether an opening reaches the intended chamber. Even a watertight model can have a blocked entrance.</p>
         <button disabled={busy} onClick={() => void request({ generationId: generation.id, operation: "solidify" })} className="rounded border border-border px-3 py-2 text-xs disabled:opacity-40">Preview make solid</button>
-        <p className="text-xs text-neutral-400">For sculptures with an unwanted hollow skin. Fills cavities and may close small gaps or alter fine detail. Uses the selected STL; requires a closed surface. Preview and acknowledge before saving a new version.</p>
+        <p className="text-xs text-neutral-400">Make solid fills cavities in a closed mesh and can bridge gaps. Avoid it when you need a hollow interior.</p>
       </div>
       <div className="flex flex-wrap gap-2">
         <select aria-label="Rotation axis" value={axis} onChange={e => setAxis(e.target.value)} className="rounded bg-surface-2 px-2 text-xs">
@@ -187,13 +236,20 @@ export function MeshTools({
           <p className="text-xs">
             {preview.report.operation === "smooth"
               ? `${preview.report.strength} smoothing`
-              : preview.report.operation === "orient" ? "Orientation" : preview.report.operation === "solidify" ? "Make solid" : "Repair"}{" "}
+              : preview.report.operation === "resize" ? "Resize" : preview.report.operation === "orient" ? "Orientation" : preview.report.operation === "solidify" ? "Make solid" : "Repair"}{" "}
             preview · source version {preview.parent.slice(0, 8)}
             {preview.original ? " · original TRELLIS surface" : ""}
           </p>
           {onToggleView && <button className="rounded border border-border px-3 py-2 text-xs" onClick={onToggleView}>Switch to {alternateView}</button>}
           {blocked && <p role="alert" className="text-amber-300">{blocked}</p>}
           {preview.parent !== generation.id && onSelectSource && <button className="rounded border border-accent px-3 py-2 text-sm" onClick={() => onSelectSource(preview.parent)}>Return to source version</button>}
+          <ThinRegionWarning quality={preview.report.quality} />
+          {preview.report.operation === "resize" && (
+            <div className="space-y-2">
+              <MeshReport report={preview.report} />
+              <p className="text-sm text-amber-300">Each view fits its model independently, so the two may look identical. Compare the dimensions above.</p>
+            </div>
+          )}
           <div className="grid gap-2 md:grid-cols-2">
             <div>
               <p className="mb-1 text-xs">Before</p>
@@ -217,8 +273,8 @@ export function MeshTools({
               {error}
             </p>
           )}
-          <MeshReport report={preview.report} />
-          {preview.report.material_change && (
+          {preview.report.operation !== "resize" && <MeshReport report={preview.report} />}
+          {needsAcceptance && (
             <label className="flex gap-2 text-xs text-amber-300">
               <input
                 type="checkbox"
@@ -227,7 +283,8 @@ export function MeshTools({
                   setAcceptedId(e.target.checked ? preview.id : null)
                 }
               />
-              {preview.report.operation === "solidify" ? "I inspected the preview and accept filling cavities and the reported surface changes." : "I inspected and accept the reported surface change."}
+              {preview.report.operation === "resize" ? "I accept the new size, including the scaled holes, clearances and wall thickness." :
+                preview.report.operation === "solidify" ? "I inspected the preview and accept filling cavities and the reported surface changes." : "I inspected and accept the reported surface change."}
             </label>
           )}
           <div className="flex gap-3">
@@ -236,7 +293,7 @@ export function MeshTools({
                 busy ||
                 Boolean(blocked) ||
                 !preview.report.can_save ||
-                (preview.report.material_change && acceptedId !== preview.id)
+                (needsAcceptance && acceptedId !== preview.id)
               }
               onClick={() =>
                 void request({

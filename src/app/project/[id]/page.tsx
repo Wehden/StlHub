@@ -1,25 +1,23 @@
 "use client";
 import ReferenceChoices from "@/components/ReferenceChoices";
 import type { ReferenceSet } from "@/lib/referenceChoices";
-import { handoffMethod } from "@/lib/buildHandoff";
 import { JobTiming, RequestTiming } from "@/components/JobTiming";
 
 import type { BuildTask } from "@/lib/buildTasks";
 import { readApiResponse, requestFailure } from "@/lib/clientResponse";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { ModelSelector, ModelProvenance } from "@/components/ModelSelector";
 import { MessageContent } from "@/components/MessageContent";
 import EngineeringReview from "@/components/EngineeringReview";
 import GuidedInspection from "@/components/GuidedInspection";
-import { MeshTools, MeshReport as OperationReportView } from "@/components/MeshTools";
+import { MeshTools, ThinRegionWarning, MeshReport as OperationReportView } from "@/components/MeshTools";
 import type { MeshPreview, OperationReport } from "@/lib/meshOperations";
 import { ModelViewer } from "@/components/ModelViewer";
 import type {
   BuildMethod,
-  BuildChoice,
   Generation,
   Job,
   MeshReport,
@@ -54,6 +52,8 @@ const SEVERITY_COLOR: Record<string, string> = {
   low: "text-neutral-400",
 };
 
+type ProjectSnapshot = Record<string, unknown> & { sequence: number };
+
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>();
   return <ProjectWorkspace key={id} id={id} />;
@@ -61,7 +61,6 @@ export default function ProjectPage() {
 
 function ProjectWorkspace({ id }: { id: string }) {
   const router = useRouter();
-  const searchParams = useSearchParams();
 
   const [project, setProject] = useState<Project | null>(null);
   const [models, setModels] = useState<ModelAvailability[]>([]);
@@ -73,20 +72,27 @@ function ProjectWorkspace({ id }: { id: string }) {
   const [input, setInput] = useState("");
   const [tasks, setTasks] = useState<BuildTask[]>([]);
   const completedTasks = useRef(new Set<string>());
+  const [refreshingSelection, setRefreshingSelection] = useState(false);
   const [sending, setSending] = useState(false);
+  const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [dismissedDraft, setDismissedDraft] = useState<string | null>(null);
+  const dismissalKey = `stlhub-dismissed-draft:${id}`;
+  function dismissDraft(taskId: string) {
+    setDismissedDraft(taskId);
+    try { sessionStorage.setItem(dismissalKey, taskId); } catch { /* Keep the in-memory dismissal. */ }
+  }
   const [showCode, setShowCode] = useState(false);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Hold the upload until the user explicitly submits reconstruction.
   const [pendingImage, setPendingImage] = useState<File | null>(null);
-  const [imageMode, setImageMode] = useState<"auto" | "trellis">("auto");
   // Available image pipelines are advertised by the server.
   const [methods, setMethods] = useState<MethodInfo[]>([]);
   const [referenceSets, setReferenceSets] = useState<ReferenceSet[]>([]);
   // Which version the viewer is showing. Null follows the newest, so a fresh
   // build takes over; picking one pins it so methods can be compared.
   const [pinnedGenerationId, setPinnedGenerationId] = useState<string | null>(null);
-  const [retrying, setRetrying] = useState<BuildChoice | null>(null);
+
   // A build whose visual check outlived the response. The check still finishes
   // server-side; this is how long the page keeps looking for its verdict.
   const [reviewWatch, setReviewWatch] = useState<{ id: string; until: number } | null>(null);
@@ -95,26 +101,35 @@ function ProjectWorkspace({ id }: { id: string }) {
   const [deleting, setDeleting] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  // The landing page navigates here with ?q=…&path=…; this fires that first
-  // request exactly once. A ref, not state, because a remount must not resend.
-  const autoSent = useRef(false);
   const accessVersion = useRef(0);
+  // Full project reads include task progress captured before the server awaits model discovery.
+  const readSequence = useRef(0);
+  const latestProjectRead = useRef(0);
+  const appliedProgress = useRef(0);
 
   // Fetching and applying are split so the mount effect can call a function that
   // touches no state, and setState happens only in its .then callback —
   // react-hooks/set-state-in-effect rejects a setState-calling function invoked
   // directly from an effect body.
-  const fetchProject = useCallback(async () => {
+  const fetchProject = useCallback(async (): Promise<ProjectSnapshot | null | undefined> => {
     const version = accessVersion.current;
-    const res = await fetch(`/api/projects/${id}`, { cache: "no-store", redirect: "error" });
-    if (version !== accessVersion.current) return undefined;
-    if ([401, 403, 404].includes(res.status)) return null;
-    if (!res.ok) throw new Error(`Could not refresh this model (HTTP ${res.status}).`);
-    const data = await res.json();
-    return version === accessVersion.current ? data : undefined;
+    const sequence = ++readSequence.current;
+    latestProjectRead.current = sequence;
+    const stale = () => version !== accessVersion.current || sequence !== latestProjectRead.current;
+    try {
+      const res = await fetch(`/api/projects/${id}`, { cache: "no-store", redirect: "error" });
+      if (stale()) return undefined;
+      if ([401, 403, 404].includes(res.status)) return null;
+      if (!res.ok) throw new Error(`Could not refresh this model (HTTP ${res.status}).`);
+      const data = await res.json() as Record<string, unknown>;
+      return stale() ? undefined : { ...data, sequence };
+    } catch (error) {
+      if (stale()) return undefined;
+      throw error;
+    }
   }, [id]);
 
-  const apply = useCallback((data: Record<string, unknown> | null | undefined) => {
+  const apply = useCallback((data: ProjectSnapshot | null | undefined) => {
     if (data === undefined) return;
     if (data === null) {
       accessVersion.current++;
@@ -123,20 +138,31 @@ function ProjectWorkspace({ id }: { id: string }) {
       setGenerations([]);
       setJobs([]);
       setTasks([]);
+      setSubmittingId(null);
       setReferenceSets([]);
       setNotFound(true);
       return;
     }
+    try {
+      const dismissed = sessionStorage.getItem(dismissalKey);
+      if (dismissed) setDismissedDraft(dismissed);
+    } catch { /* Storage may be disabled. */ }
     setNotFound(false);
-    setProject(data.project as Project);
+    const snapshot = data.project as Project;
+    const staleProgress = data.sequence < appliedProgress.current;
+    setProject(previous => previous && staleProgress
+      ? { ...snapshot, brief: previous.brief } : snapshot);
     setMessages(data.messages as Message[]);
     setGenerations(data.generations as Generation[]);
     setJobs((data.jobs as Job[]) ?? []);
-    setTasks((data.tasks as BuildTask[]) ?? []);
+    if (data.sequence > appliedProgress.current) {
+      appliedProgress.current = data.sequence;
+      setTasks((data.tasks as BuildTask[]) ?? []);
+      setReferenceSets((data.referenceSets as ReferenceSet[]) ?? []);
+    }
     setModels((data.models as ModelAvailability[]) ?? []);
     setMethods((data.methods as MethodInfo[]) ?? []);
-    setReferenceSets((data.referenceSets as ReferenceSet[]) ?? []);
-  }, []);
+  }, [dismissalKey]);
 
   const load = useCallback(async () => {
     try { apply(await fetchProject()); } catch (error) { setError(requestFailure(error)); }
@@ -182,19 +208,38 @@ function ProjectWorkspace({ id }: { id: string }) {
     [jobs]
   );
 
-  const working = tasks.some(t => t.status === "queued" || t.status === "running");
-  const busy = sending || working;
+  const lastTask = tasks[0];
+  const draft = lastTask?.kind === "chat" && lastTask.status === "done"
+    ? parseJson<{ proposedBrief?: string }>(lastTask.result)?.proposedBrief : undefined;
+  const showDraft = typeof draft === "string" && !!draft.trim() && lastTask.id !== dismissedDraft &&
+    !generations.some(generation => generation.created_at > lastTask.created_at);
+  const activeTask = tasks.find(t => t.status === "queued" || t.status === "running");
+  const working = Boolean(activeTask);
+  const busy = sending || working || refreshingSelection;
   useEffect(() => {
     if (!working) return;
     let cancelled = false;
+    const controller = new AbortController();
+    let polling = false;
     const timer = setInterval(async () => {
+      if (polling) return;
+      polling = true;
+      const sequence = ++readSequence.current;
       const version = accessVersion.current;
       try {
-        const response = await fetch(`/api/projects/${id}/tasks`, { cache: "no-store", redirect: "error" });
-        if (cancelled || version !== accessVersion.current) return;
+        const response = await fetch(`/api/projects/${id}/tasks`, {
+          cache: "no-store", redirect: "error", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+        });
+        if (cancelled || version !== accessVersion.current || sequence < appliedProgress.current) return;
         if ([401, 403, 404].includes(response.status)) { apply(null); return; }
         const data = await readApiResponse(response);
-        if (cancelled || version !== accessVersion.current) return;
+        if (cancelled || version !== accessVersion.current || sequence < appliedProgress.current) return;
+        if (!Array.isArray(data.tasks)) throw new Error(data.error ?? "Could not refresh build status.");
+        appliedProgress.current = sequence;
+        if (typeof data.brief === "string" || data.brief === null) {
+          setProject(previous => previous && { ...previous, brief: data.brief });
+        }
+        if (Array.isArray(data.referenceSets)) setReferenceSets(data.referenceSets);
         setTasks(data.tasks);
         for (const task of data.tasks as BuildTask[]) {
           if (!["done", "error"].includes(task.status) || completedTasks.current.has(task.id)) continue;
@@ -209,13 +254,27 @@ function ProjectWorkspace({ id }: { id: string }) {
             if (result.reviewPending && result.generation)
               setReviewWatch({ id: result.generation.id, until: Date.now() + 7 * 60 * 1000 });
           }
-          await load();
+          const selection = tasks.find(t => t.id === task.id)?.candidateId;
+          if (selection) {
+            setRefreshingSelection(true);
+            setSubmittingId(selection);
+          }
+          try {
+            await load();
+          } finally {
+            if (selection) {
+              setRefreshingSelection(false);
+              setSubmittingId(null);
+            }
+          }
         }
       } catch (error) {
         if (!cancelled && version === accessVersion.current) setError(requestFailure(error));
+      } finally {
+        polling = false;
       }
     }, 2000);
-    return () => { cancelled = true; clearInterval(timer); };
+    return () => { cancelled = true; controller.abort(); clearInterval(timer); };
   }, [working, tasks, id, apply, load]);
 
   useEffect(() => {
@@ -224,11 +283,18 @@ function ProjectWorkspace({ id }: { id: string }) {
     completedTasks.current.add(task.id);
     const result = JSON.parse(task.result);
     Promise.resolve().then(() => {
-      if (result.preview && Date.now() - task.updated_at < 30 * 60_000) setMeshPreview(result.preview);
+      const preview = result.preview as MeshPreview | undefined;
+      // Task results are immutable. A direct mesh save can supersede a preview
+      // without adding a later chat task, including after a page reload.
+      if (preview && !preview.savedId && Date.now() - preview.created < 30 * 60_000 &&
+          generations.some(g => g.id === preview.parent) &&
+          !generations.some(g => g.created_at >= preview.created && g.has_stl)) {
+        setMeshPreview(preview);
+      }
       if (result.reviewPending && result.generation && Date.now() - task.updated_at < 7 * 60_000)
         setReviewWatch({ id: result.generation.id, until: task.updated_at + 7 * 60_000 });
     });
-  }, [tasks]);
+  }, [tasks, generations]);
 
   // TRELLIS reconstructions take minutes on a single shared Jetson, so the page
   // polls rather than holding a request open.
@@ -307,11 +373,8 @@ function ProjectWorkspace({ id }: { id: string }) {
     [generations]
   );
 
-  /** Methods not yet tried on this brief — the interesting ones to offer. */
-  const untried = useMemo(() => {
-    const done = new Set(generations.map((g) => g.method));
-    return methods.filter((m) => m.available && (m.value !== "auto" && !done.has(m.value)));
-  }, [methods, generations]);
+  const showViewer = Boolean(latestGeneration || guided || (!referenceSets.length && !showDraft && !working));
+  const canGenerate = methods.some(m => m.available && m.value === "generated-image");
 
   const lastGeneration = generations[generations.length - 1] ?? null;
 
@@ -322,6 +385,7 @@ function ProjectWorkspace({ id }: { id: string }) {
   const sourceJob = latestGeneration
     ? (jobs.find((j) => j.generation_id === latestGeneration.id) ?? null)
     : null;
+  const editReport = parseJson<OperationReport>(latestGeneration?.operation_report ?? null);
   const sourceReport = parseJson<MeshReport>(sourceJob?.report_json ?? null);
 
   const review = parseJson<RenderReview>(latestGeneration?.review_json ?? null);
@@ -414,7 +478,11 @@ function ProjectWorkspace({ id }: { id: string }) {
         await load();
         return;
       }
-      if (data.task) { setTasks(prev => [data.task, ...prev.filter(t => t.id !== data.task.id)]); return; }
+      if (data.task) {
+        appliedProgress.current = ++readSequence.current;
+        setTasks(prev => [data.task, ...prev.filter(t => t.id !== data.task.id)]);
+        return;
+      }
       setMessages((prev) => [...prev, data.assistantMessage]);
       if (data.preview) setMeshPreview(data.preview);
       if (data.generation) setGenerations((prev) => [...prev, data.generation]);
@@ -425,7 +493,7 @@ function ProjectWorkspace({ id }: { id: string }) {
         );
       }
       // A new build should be what you see.
-      if (!data.preview) setPinnedGenerationId(null);
+      if (data.generation?.has_stl) setPinnedGenerationId(null);
       renameIfFirstTurn(text);
     } catch (error) {
       setError(requestFailure(error));
@@ -434,83 +502,71 @@ function ProjectWorkspace({ id }: { id: string }) {
     }
   }
 
-  /**
-   * Build another version of THIS brief by a different method.
-   *
-   * The brief is the project's, not the thread's, so every method is answering
-   * the same question and the results are comparable.
-   */
-  async function runMethod(
-    m: BuildChoice,
-    promptOverride?: string,
-
-  ) {
-    if (m === "uploaded-image") {
-      fileRef.current?.click();
-      return;
-    }
+  async function generateImages(brief: string, draftTaskId?: string) {
+    if (busy || activeJobs.length || !canGenerate || !brief.trim()) return;
+    const version = accessVersion.current;
     setError(null);
-    setRetrying(m);
     setSending(true);
     try {
       const res = await fetch(`/api/projects/${id}/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          method: m,
-          message: promptOverride ?? undefined,
+          method: "generated-image",
+          message: brief,
+          draftTaskId,
           model: project?.model,
         }),
       });
-      const data = await readApiResponse(res);
-      if (!res.ok) {
-        setError(data.error ?? "That build could not be started.");
+      if (version !== accessVersion.current) return;
+      if (res.status === 409) {
+        if (draftTaskId) dismissDraft(draftTaskId);
+        await load();
       }
-      if (data.task) setTasks(prev => [data.task, ...prev.filter(t => t.id !== data.task.id)]);
+      const data = await readApiResponse(res);
+      if (version !== accessVersion.current) return;
+      if (draftTaskId) dismissDraft(draftTaskId);
+      if (data.task) {
+        appliedProgress.current = ++readSequence.current;
+        setTasks(prev => [data.task, ...prev.filter(t => t.id !== data.task.id)]);
+      }
       watchForReview(data);
-      setPinnedGenerationId(null);
       await load();
-      if (promptOverride) renameIfFirstTurn(promptOverride);
     } catch (error) {
-      setError(requestFailure(error));
+      if (version === accessVersion.current) setError(requestFailure(error));
     } finally {
-      setRetrying(null);
       setSending(false);
     }
   }
 
-  // First build handed over from the landing page (?q=…&method=…).
-  //
-  // Declared after `runMethod` deliberately: the lint rule rejects an effect that
-  // references a function declared below it. The call is deferred into a
-  // microtask so the setState inside `runMethod` happens in a callback rather
-  // than synchronously in the effect body. The ref guard makes it run exactly
-  // once, which is why `runMethod` is not in the dependency list.
-  useEffect(() => {
-    if (autoSent.current) return;
-    const q = searchParams.get("q");
-    const raw = searchParams.get("method");
-    if (!q && !raw) return;
-    autoSent.current = true;
-    const m = handoffMethod(raw);
-    // Drop the query string so a refresh does not re-run the build.
-    router.replace(`/project/${id}`);
-    Promise.resolve().then(() => {
-      void runMethod(m, q ?? undefined);
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams, id, router]);
-
   async function selectReference(candidateId: string) {
-    setSending(true); setError(null);
+    if (busy || activeJobs.length) return;
+    const version = accessVersion.current;
+    setSubmittingId(candidateId);
+    setSending(true);
+    setError(null);
     try {
-      const res=await fetch(`/api/projects/${id}/generate`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({method:"generated-image",candidateId})});
-      const data=await readApiResponse(res);
-      if(!res.ok) throw new Error(data.error ?? "Could not select reference.");
-      if(data.task) setTasks(prev=>[data.task,...prev.filter(t=>t.id!==data.task.id)]);
+      const res = await fetch(`/api/projects/${id}/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ method: "generated-image", candidateId }),
+      });
+      const data = await readApiResponse(res);
+      if (version !== accessVersion.current) return;
+      if (data.task) {
+        appliedProgress.current = ++readSequence.current;
+        setTasks(prev => [{ ...data.task, candidateId }, ...prev.filter(t => t.id !== data.task.id)]);
+      }
       await load();
-    } catch(error) {setError(requestFailure(error));}
-    finally {setSending(false);}
+    } catch (error) {
+      if (version === accessVersion.current) {
+        setError(requestFailure(error));
+        await load();
+      }
+    } finally {
+      setSubmittingId(null);
+      setSending(false);
+    }
   }
 
   async function uploadImage(file: File, mode: "auto" | "trellis") {
@@ -531,7 +587,10 @@ function ProjectWorkspace({ id }: { id: string }) {
         setError(data.error ?? "The image could not be processed.");
         return;
       }
-      if (data.task) setTasks(prev => [data.task, ...prev.filter(t => t.id !== data.task.id)]);
+      if (data.task) {
+        appliedProgress.current = ++readSequence.current;
+        setTasks(prev => [data.task, ...prev.filter(t => t.id !== data.task.id)]);
+      }
       // Either path may have added messages, a generation, or a job.
       watchForReview(data);
       await load();
@@ -568,11 +627,6 @@ function ProjectWorkspace({ id }: { id: string }) {
           ← Gallery
         </Link>
         <h1 className="truncate text-lg font-medium">{project?.name ?? "Loading…"}</h1>
-        {project && (
-          <span className="max-w-full break-words rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-neutral-400">
-            {models.find((c) => c.value === project.model)?.label ?? project.model}
-          </span>
-        )}
         {(latestGeneration?.source === "trellis" || latestGeneration?.source === "imported") && (
           <span className="max-w-full break-words rounded-full border border-border bg-surface-2 px-2 py-0.5 text-xs text-neutral-400">
             {latestGeneration?.source === "imported" ? "Imported STL" : "reconstructed"}
@@ -613,17 +667,14 @@ function ProjectWorkspace({ id }: { id: string }) {
           )}
         </div>
       </header>
-      <ReferenceChoices projectId={id} sets={referenceSets} busy={busy} onSelect={candidateId=>void selectReference(candidateId)} onGenerate={()=>void runMethod("generated-image")} />
-      {project && (
-        <div className="mb-4">
-          <ModelSelector models={models} value={project.model} onChange={(value) => void changeModel(value)} disabled={busy} />
-        </div>
-      )}
+      <ReferenceChoices projectId={id} brief={project?.brief} task={activeTask} submittingId={submittingId} activeJobId={activeJobs[0]?.id} sets={referenceSets} busy={busy || activeJobs.length > 0} canGenerate={canGenerate && !showDraft} onSelect={candidateId=>void selectReference(candidateId)} onGenerate={brief=>void generateImages(brief)} />
 
-      <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+      <div className={showViewer ? "grid flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]" : "mx-auto w-full max-w-3xl"}>
+        {showViewer && (
         <section className="flex min-w-0 min-h-[420px] flex-col self-start rounded-xl border border-border bg-surface lg:sticky lg:top-6 lg:h-[calc(100dvh-3rem)] lg:min-h-0">
           <div className="h-[clamp(280px,55dvh,560px)] shrink-0 overflow-hidden rounded-t-xl lg:h-auto lg:min-h-0 lg:flex-1">
             <ModelViewer
+              showMeasurements
               url={latestGeneration ? `/api/files/${latestGeneration.id}/stl?private=1` : null}
               colorUrl={latestGeneration?.scad_code ? `/api/files/${latestGeneration.id}/preview` : undefined}
             />
@@ -695,6 +746,7 @@ function ProjectWorkspace({ id }: { id: string }) {
               )}
             </div>
           </div>
+          <ThinRegionWarning quality={editReport?.quality ?? sourceReport?.quality} />
           {sourceReport && (
             <div className="border-t border-border px-4 py-3 text-xs text-amber-400">
               <p>Watertightness alone does not establish printability. Check wall thickness, intersections, supports, and the sliced result before printing.</p>
@@ -714,7 +766,7 @@ function ProjectWorkspace({ id }: { id: string }) {
           <GuidedInspection active={guided} project={project} generation={latestGeneration} version={latestGeneration ? generations.indexOf(latestGeneration) + 1 : 0} sourceReport={sourceReport} preview={meshPreview}>
           <MeshTools alternateView={guided ? "Expert" : "Guided inspection"} onToggleView={() => setGuided(value => !value)} onSelectSource={setPinnedGenerationId} projectId={id} generation={latestGeneration} preview={meshPreview} onPreview={setMeshPreview} onSaved={async (generationId) => { await load(); setPinnedGenerationId(generationId); }} />
           <EngineeringReview projectId={id} generation={latestGeneration} busy={busy} onQueued={task => setTasks(previous => [task, ...previous.filter(t => t.id !== task.id)])} />
-          {latestGeneration?.operation_report && <div className="border-t border-border p-4"><OperationReportView report={JSON.parse(latestGeneration.operation_report) as OperationReport}/></div>}
+          {editReport && <div className="border-t border-border p-4"><OperationReportView report={editReport}/></div>}
           </GuidedInspection>
           {/* The SELECTED version's source, like the viewer and the download
               beside it — not the newest generation's, which may be a mesh with
@@ -783,8 +835,8 @@ function ProjectWorkspace({ id }: { id: string }) {
                 <div>
                   <p className="text-xs font-medium text-neutral-300">
                     Visual check:{" "}
-                    <span className={review.matches ? "text-emerald-400" : "text-amber-400"}>
-                      {review.matches ? "looks right" : "possible mismatch"}
+                    <span className={review.matches ? "text-neutral-200" : "text-amber-400"}>
+                      {review.matches ? "visible features appear consistent" : "possible mismatch"}
                     </span>
                     <span className="ml-1 text-neutral-500">
                       ({review.confidence} confidence)
@@ -835,14 +887,12 @@ function ProjectWorkspace({ id }: { id: string }) {
           )}
           </div>
         </section>
+        )}
 
         <section className="flex min-w-0 h-[min(700px,85dvh)] min-h-[440px] lg:h-[calc(100dvh-220px)] flex-col rounded-xl border border-border bg-surface lg:sticky lg:top-4">
           <div ref={scrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-4">
-            {messages.length === 0 && (
-              <p className="text-sm text-neutral-500">
-                Describe the part you want — e.g. &ldquo;a 40mm cable clip for a 6mm
-                cable&rdquo; — or attach a photo to reconstruct one.
-              </p>
+            {messages.length === 0 && !referenceSets.length && (
+              <p className="text-sm text-neutral-400">Describe your idea or attach a photo.</p>
             )}
             {messages.map((m) => (
               <div
@@ -916,12 +966,30 @@ function ProjectWorkspace({ id }: { id: string }) {
                 );
               })}
 
-            {busy && <div className="text-xs text-neutral-500">{working ? "Request queued or running. You can leave this page and return." : "Submitting…"}{tasks[0] && <RequestTiming createdAt={tasks[0].created_at} updatedAt={tasks[0].updated_at} />}</div>}
+            {busy && <div role="status" className="text-sm text-neutral-300">
+              {activeTask ? <>
+                {activeTask.status === "queued" ? "Queued" : "Processing"} · You can leave and return
+                <RequestTiming createdAt={activeTask.created_at} />
+              </> : "Submitting…"}
+            </div>}
             {!working && tasks[0]?.status === "error" && (
               <p role="alert" className="text-sm text-red-400">{tasks[0].error}</p>
             )}
             {error && <div className="text-xs text-red-400">{error}</div>}
           </div>
+
+          {showDraft && draft && (
+            <section aria-label="Review image brief" className="space-y-2 border-t border-border p-3 text-sm">
+              <p className="max-h-32 overflow-auto whitespace-pre-wrap break-words text-neutral-300">{draft}</p>
+              <div className="flex flex-wrap items-center gap-3">
+                <button type="button" disabled={busy || !canGenerate || activeJobs.length > 0}
+                  onClick={() => void generateImages(draft, lastTask.id)}
+                  className="rounded-lg bg-accent px-3 py-2 text-white disabled:opacity-50">Generate 3 paid images</button>
+                <button type="button" disabled={busy} onClick={() => dismissDraft(lastTask.id)}>Dismiss</button>
+                {!canGenerate && <span>Image generation unavailable</span>}
+              </div>
+            </section>
+          )}
 
           {pendingImage && (
             <div className="space-y-2 border-t border-border bg-surface-2/50 p-3">
@@ -932,24 +1000,13 @@ function ProjectWorkspace({ id }: { id: string }) {
                 </span>
               </p>
               <div className="flex flex-wrap items-center gap-2">
-                <label className="text-xs text-neutral-400">Build as</label>
-                <select
-                  value={imageMode}
-                  onChange={(e) =>
-                    setImageMode(e.target.value as "auto" | "trellis")
-                  }
-                  className="min-w-0 max-w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-xs outline-none focus:border-accent"
-                >
-                  <option value="auto">Image → 3D (default)</option>
-                  <option value="trellis">Reconstruct — TRELLIS mesh</option>
-                </select>
                 <button
                   type="button"
-                  onClick={() => void uploadImage(pendingImage, imageMode)}
+                  onClick={() => void uploadImage(pendingImage, "auto")}
                   disabled={busy}
                   className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 >
-                  Build
+                  Build from image
                 </button>
                 <button
                   type="button"
@@ -963,38 +1020,27 @@ function ProjectWorkspace({ id }: { id: string }) {
                   Cancel
                 </button>
               </div>
-              <p className="text-[11px] text-neutral-500">
-                Reconstruction runs on a single shared GPU and takes minutes; it is queued as a job.
-              </p>
+
             </div>
           )}
 
-          {/* Build another version of the same brief by a different method. */}
-          <div className="border-t border-border px-3 pt-3">
-            <p className="text-[11px] text-neutral-500">
-              {untried.length > 0
-                ? "Try this same brief another way:"
-                : "Every method has been tried on this brief. Run one again:"}
-            </p>
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              {(untried.length > 0 ? untried : methods.filter((m) => m.available)).map((m) => (
-                <button
-                  key={m.value}
-                  type="button"
-                  onClick={() => void runMethod(m.value)}
-                  disabled={busy || !project?.brief}
-                  title={
-                    project?.brief
-                      ? `${m.tagline}${m.note ? ` · ${m.note}` : ""}`
-                      : "This model has no brief yet — send a message first."
-                  }
-                  className="rounded-lg border border-border bg-surface-2 px-2 py-1 text-[11px] text-neutral-300 hover:border-accent disabled:opacity-40"
-                >
-                  {retrying === m.value ? "Starting…" : m.label}
+          <div className="flex flex-wrap items-start gap-3 border-t border-border p-3 text-xs">
+            {project && (
+              <details className="min-w-0 flex-1">
+                <summary className="cursor-pointer text-neutral-300">Chat model</summary>
+                <div className="mt-2">
+                  <ModelSelector models={models} value={project.model} onChange={(value) => void changeModel(value)} disabled={busy} />
+                </div>
+              </details>
+            )}
+            {!showDraft && !referenceSets.length && canGenerate && project?.brief && (
+              <div className="w-full space-y-2">
+                <p className="max-h-24 overflow-auto whitespace-pre-wrap break-words text-sm text-neutral-300">Current brief · {project.brief}</p>
+                <button type="button" disabled={busy || activeJobs.length > 0} className="text-accent disabled:opacity-50" onClick={() => void generateImages(project.brief ?? "")}>
+                  Generate 3 paid images
                 </button>
-              ))}
-
-            </div>
+              </div>
+            )}
           </div>
 
           <form

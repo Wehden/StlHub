@@ -207,15 +207,15 @@ test('precise-looking uploaded images do not silently switch to SCAD',async()=>{
 });
 
 
-test('retrying a project without a model uses mesh and retains earlier requirements', async () => {
+test('chat retry prepares a draft without paying and retains earlier requirements', async () => {
   const p = project('A Gothic trap');
   q.addMessage(p.id, 'user', 'The doorway must be 75 mm wide.');
   const before = designs;
   meshRoute = 'generate-mesh';
   try {
     const response = await route('chat').POST(req(JSON.stringify({ message: 'Try again please' })), ctx(p));
-    assert.equal(response.status, 202);
-    assert.equal((await response.json()).method, 'generated-image');
+    assert.equal(response.status, 200);
+    assert.match((await response.json()).proposedBrief, /Try again please/);
     assert.equal(designs, before);
     assert.ok(q.getMessages(p.id).some(m => m.content.includes('75 mm')));
   } finally { meshRoute = 'discussion'; }
@@ -276,7 +276,7 @@ test('existing successful and failed SCAD versions cannot regenerate SCAD throug
   }
 });
 
-test('failed legacy versions allow explicit image rebuilds, latest or selected', async () => {
+test('failed legacy versions offer image rebuilds without initiating payment', async () => {
   const p = project('A spacer with a 6 mm bore');
   const failed = q.addGeneration(p.id,'cube(',false,false,'compile error');
   const before = {designs, jobs, drawings};
@@ -284,12 +284,12 @@ test('failed legacy versions allow explicit image rebuilds, latest or selected',
   try {
     for (const generationId of [undefined, failed.id]) {
       const response = await route('chat').POST(req(JSON.stringify({message:'Rebuild using image-to-3D',generationId})),ctx(p));
-      assert.equal(response.status,202);
-      assert.equal((await response.json()).method,'generated-image');
+      assert.equal(response.status,200);
+      assert.match((await response.json()).proposedBrief,/Rebuild using image-to-3D/);
     }
     assert.equal(designs,before.designs);
     assert.equal(jobs,before.jobs);
-    assert.equal(drawings,before.drawings+6);
+    assert.equal(drawings,before.drawings);
     assert.equal(q.getLatestGeneration(p.id).id,failed.id);
   } finally {meshRoute='discussion';}
 });

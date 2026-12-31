@@ -1,0 +1,145 @@
+import { useEffect, useRef, useState } from "react";
+import type { BufferGeometry } from "three";
+import { probeSection, scanTriangles, sectionAxes, sectionBuffer, type SectionBuffer } from "@/lib/stlSection";
+
+const axes = ["X", "Y", "Z"];
+const field = "rounded border border-border bg-background px-2 py-1 text-sm";
+const mm = (n: number) => Number(n.toPrecision(8));
+type Source = { vertices: Float32Array; min: number[]; max: number[] };
+
+export function SectionInspector({ geometry }: { geometry: BufferGeometry }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
+  const box = geometry.boundingBox;
+  const vertices = geometry.getAttribute("position").array;
+  if (!box || !(vertices instanceof Float32Array) || geometry.index || vertices.length > 9_000_000) return null;
+  const min = box.min.toArray(), max = box.max.toArray();
+  const initial = [2, 1, 0].find(i => max[i] > min[i]);
+  if (initial === undefined) return null;
+  return <>
+    <button type="button" aria-haspopup="dialog" aria-expanded={open} className={field}
+      onClick={() => { dialog.current?.showModal(); setOpen(true); }}>Cross-section</button>
+    <dialog ref={dialog} aria-label="Saved STL cross-section" onClose={() => setOpen(false)}
+      className="m-auto max-h-[94dvh] w-[min(94vw,42rem)] overflow-auto rounded-xl border border-border bg-surface p-4 text-sm text-neutral-200 backdrop:bg-black/70">
+      <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-medium">Saved STL cross-section</h2>
+        <button type="button" className={field} onClick={() => dialog.current?.close()}>Close</button>
+      </header>
+      {open && <Inspector source={{ vertices, min, max }} initial={initial} />}
+    </dialog>
+  </>;
+}
+
+function Inspector({ source, initial }: { source: Source; initial: number }) {
+  const [axis, setAxis] = useState(initial);
+  return <>
+    <label>Cut axis <select className={field} value={axis} onChange={e => setAxis(Number(e.target.value))}>
+      {axes.map((name, i) => <option key={name} value={i} disabled={source.min[i] === source.max[i]}>{name}</option>)}
+    </select></label>
+    <Plane key={axis} {...source} axis={axis} />
+    <p className="mt-3 text-xs text-neutral-400">Millimetres assumed. Lines show surfaces. Gaps may be air or material. Check nearby cuts and your slicer layers before printing.</p>
+  </>;
+}
+
+function Plane({ vertices, min, max, axis }: Source & { axis: number }) {
+  const [u, v] = sectionAxes(axis);
+  const [cut, setCut] = useState(String((min[axis] + max[axis]) / 2));
+  const [row, setRow] = useState(String((min[v] + max[v]) / 2));
+  const valid = (value: string, i: number) => value !== "" && +value >= min[i] && +value <= max[i];
+  const position = valid(cut, axis) ? Number(cut) : null;
+  const probe = valid(row, v) ? Number(row) : null;
+  if (min[u] === max[u] || min[v] === max[v]) return <p>Section unavailable for a flat projection.</p>;
+  return <div className="mt-2 space-y-2">
+    <div className="flex flex-wrap gap-3">
+      <label>Cut {axes[axis]} (mm) <input type="number" className={field + " w-28"} step="any" min={min[axis]} max={max[axis]}
+        value={cut} aria-invalid={position === null} onChange={e => setCut(e.target.value)} /></label>
+      <label>Probe {axes[v]} (mm) <input type="number" className={field + " w-28"} step="any" min={min[v]} max={max[v]}
+        value={row} aria-invalid={probe === null} onChange={e => setRow(e.target.value)} /></label>
+    </div>
+    <div className="flex items-center gap-2 text-xs">
+      <span>{mm(min[axis])}</span>
+      <input type="range" className="min-w-0 flex-1" aria-label="Cut position" min={0} max={1000}
+        value={position === null ? 500 : Math.round((position - min[axis]) * 1000 / (max[axis] - min[axis]))}
+        aria-valuetext={position === null ? "Enter a valid position" : mm(position) + " mm"}
+        onChange={e => setCut(String(min[axis] + (max[axis] - min[axis]) * Number(e.target.value) / 1000))} />
+      <span>{mm(max[axis])}</span>
+    </div>
+    <p className="text-xs">{axes[u]} → {mm(min[u])} to {mm(max[u])} mm · {axes[v]} ↑ {mm(min[v])} to {mm(max[v])} mm</p>
+    {probe === null && <p role="alert">Choose a probe row within the displayed vertical range.</p>}
+    {position === null ? <p role="alert">Choose a cut between {mm(min[axis])} and {mm(max[axis])} mm.</p> :
+      <Plot key={position} vertices={vertices} axis={axis} position={position} probe={probe}
+        width={max[u] - min[u]} height={max[v] - min[v]} left={min[u]} top={max[v]} />}
+  </div>;
+}
+
+// Fixed drawing coordinates scale together in CSS. Keep the frame independent of
+// the cut so the size of an opening can be compared across neighboring planes.
+function Plot({ vertices, axis, position, probe, width, height, left, top }: {
+  vertices: Float32Array; axis: number; position: number; probe: number | null;
+  width: number; height: number; left: number; top: number;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [result, setResult] = useState<SectionBuffer | string | null>(null);
+  const scale = Math.min(1120 / width, 640 / height);
+  const x0 = (1200 - width * scale) / 2, y0 = (720 - height * scale) / 2;
+  const bar = 10 ** Math.floor(Math.log10(240 / scale));
+  useEffect(() => {
+    let frame: number, face = 0, line = 0;
+    const faces = vertices.length / 9;
+    const out = sectionBuffer(faces);
+    const ctx = canvas.current?.getContext("2d");
+    function draw() {
+      if (!ctx) { setResult("Drawing unavailable."); return; }
+      const end = performance.now() + 4;
+      try {
+        while (face < faces) {
+          const next = Math.min(face + 512, faces);
+          scanTriangles(vertices, axis, position, face, next, out);
+          face = next;
+          if (performance.now() >= end) { frame = requestAnimationFrame(draw); return; }
+        }
+        ctx.strokeStyle = "#9de3ff";
+        ctx.lineWidth = 2;
+        const s = out.segments;
+        while (line < out.count) {
+          ctx.beginPath();
+          const until = Math.min(out.count, line + 2048);
+          for (; line < until; line++) {
+            const i = 4 * line;
+            ctx.moveTo(x0 + (s[i] - left) * scale, y0 + (top - s[i + 1]) * scale);
+            ctx.lineTo(x0 + (s[i + 2] - left) * scale, y0 + (top - s[i + 3]) * scale);
+          }
+          ctx.stroke();
+          if (performance.now() >= end) { frame = requestAnimationFrame(draw); return; }
+        }
+        setResult(out);
+      } catch (error) {
+        setResult(error instanceof Error ? error.message : "Section unavailable.");
+      }
+    }
+    frame = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(frame);
+  }, [vertices, axis, position, left, top, x0, y0, scale]);
+
+  const [u] = sectionAxes(axis);
+  const ready = result && typeof result !== "string" ? result : null;
+  const hits = ready && probe !== null ? probeSection(ready, probe) : null;
+  return <>
+    <div className="relative rounded bg-[#101722]">
+      <canvas ref={canvas} width={1200} height={720} role="img" aria-label={`Saved STL cut at ${axes[axis]} ${mm(position)} mm`}
+        className={ready ? "block w-full" : "invisible block w-full"} />
+      {ready && probe !== null && <div aria-hidden="true" className="absolute inset-x-0 border-t border-dashed border-amber-300"
+        style={{ top: ((y0 + (top - probe) * scale) / 720) * 100 + "%" }} />}
+      {ready && <span className="absolute bottom-1 left-2 whitespace-nowrap border-b-2 text-xs"
+        style={{ width: bar * scale / 12 + "%" }}>{mm(bar)} mm</span>}
+    </div>
+    <div role="status" className="space-y-1 break-words text-xs">
+      {!ready ? result && typeof result === "string" ? result : "Calculating section…" :
+        !ready.count ? "No crossing segments at this cut." :
+        hits && <p>{axes[u]} crossings along the dashed line ({hits.total}){hits.total > 12 && " · first 12"}
+          {hits.total > 0 && " · " + hits.positions.map(mm).join(", ") + " mm"}</p>}
+      {Boolean(ready?.contacts || hits?.ambiguous) &&
+        <p>Vertices or overlapping edges can make this reading ambiguous. Coplanar faces are skipped. Try a nearby cut or probe row.</p>}
+    </div>
+  </>;
+}

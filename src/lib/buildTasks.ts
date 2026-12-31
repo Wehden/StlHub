@@ -6,6 +6,7 @@ import { isModelChoice } from "./modelChoices";
 import { safeFailure } from "./providerErrors";
 
 export type BuildTask = {
+  candidateId?: string | null;
   id: string; project_id: string; kind: "generate" | "chat" | "image" | "review";
   status: "queued" | "running" | "done" | "error";
   error: string | null; result: string | null; created_at: number; updated_at: number;
@@ -14,7 +15,17 @@ type StoredTask = BuildTask & { body: string };
 const LEASE_MS = 10 * 60_000;
 
 export function listBuildTasks(projectId: string): BuildTask[] {
-  return db.prepare("SELECT id, project_id, kind, status, error, result, created_at, updated_at FROM build_tasks WHERE project_id = ? ORDER BY created_at DESC LIMIT 20").all(projectId) as BuildTask[];
+  // Never return the stored body. A pending selection is the only input needed
+  // to restore the chosen card while the worker is still processing other tasks.
+  return db.prepare(`
+    SELECT t.id, t.project_id, t.kind, t.status, t.error, t.result, t.created_at, t.updated_at,
+      CASE WHEN t.kind = 'generate' AND t.status IN ('queued','running') AND json_valid(t.body)
+        THEN (SELECT c.id FROM reference_candidates c JOIN reference_sets s ON s.id = c.set_id
+              WHERE c.id = json_extract(t.body, '$.candidateId') AND s.project_id = t.project_id)
+      END AS candidateId
+    FROM build_tasks t WHERE t.project_id = ?
+    ORDER BY t.created_at DESC, t.rowid DESC LIMIT 20
+  `).all(projectId) as BuildTask[];
 }
 
 export function expireBuildTasks(now = Date.now()) {
@@ -134,7 +145,8 @@ export async function enqueueBuildRequest(request: Request, projectId: string, k
     if (kind !== "generate") body.model = project.model;
     else body.model ??= project.model;
   }
-  const task = db.transaction(() => {
+  const staleDraft = Symbol("stale-draft");
+  const task = db.transaction((): StoredTask | typeof staleDraft | null => {
     if (retryKey) {
       const existing = db.prepare("SELECT * FROM build_tasks WHERE retry_key = ? AND project_id = ?").get(retryKey, projectId) as StoredTask | undefined;
       if (existing) return existing;
@@ -148,11 +160,26 @@ export async function enqueueBuildRequest(request: Request, projectId: string, k
       }
       return active;
     }
+    // Confirm a paid chat proposal against the latest durable state under the
+    // same write lock as enqueue. An exact outstanding duplicate already returned.
+    if (kind === "generate" && body.draftTaskId !== undefined) {
+      const draft = typeof body.draftTaskId === "string" && typeof body.message === "string" &&
+        body.message.trim() && body.candidateId === undefined && db.prepare(`
+          SELECT 1 FROM build_tasks t
+          WHERE t.project_id = ? AND t.id = ? AND t.kind = 'chat' AND t.status = 'done'
+            AND t.rowid = (SELECT rowid FROM build_tasks WHERE project_id = t.project_id
+                           ORDER BY created_at DESC, rowid DESC LIMIT 1)
+            AND NOT EXISTS (SELECT 1 FROM generations g WHERE g.project_id = t.project_id AND g.created_at > t.created_at)
+            AND json_extract(t.result, '$.proposedBrief') = ?
+        `).get(projectId, body.draftTaskId, body.message);
+      if (!draft) return staleDraft;
+    }
     const id = randomUUID(), now = Date.now();
     db.prepare("INSERT INTO build_tasks(id, project_id, kind, body, created_at, updated_at, retry_key) VALUES (?, ?, ?, ?, ?, ?, ?)")
       .run(id, projectId, kind, JSON.stringify(body), now, now, retryKey ?? null);
     return db.prepare("SELECT * FROM build_tasks WHERE id = ?").get(id) as StoredTask;
   }).immediate();
+  if (task === staleDraft) return privateJson({ error: "This draft is out of date. Review the latest project before requesting images." }, { status: 409 });
   if (!task) return privateJson({ error: "A build is already queued or running for this model. Wait for it to finish before submitting another." }, { status: 409 });
   ensureBuildWorker();
   const { body: _body, ...publicTask } = task;

@@ -1,14 +1,12 @@
 # Learning journey and usability review
 
-Reconciled on 2026-11-03 against main at `9b32394`. This records shipped source
-behavior and proposed work. It is not a new live test or a user study.
+This records the source workflow. Live acceptance and user studies are separate.
 
 ## Available today
 
 `/getting-started` teaches choosing a project, building, inspecting, refining,
-and exporting. The guided start offers a character/sculpture from a description
-or a photo/sketch upload. It passes a bounded draft through session storage to
-`/app`, consumes it once, and waits for the user to select **Design it**.
+and exporting. The guided start offers an editable practical or creative example, a custom description, or a photo/sketch upload. It passes a bounded draft through session storage to
+`/app`, consumes it once, and waits for the user to select **Generate 3 images** (paid) or **Build from image**. Enter adds a line to the brief.
 It uses the same provider availability and ownership checks as the workspace.
 
 The workspace now offers **Generate an image** and **Upload an image**. Both
@@ -23,14 +21,11 @@ paid engineering review records version-specific findings and provenance.
 These tools do not certify printability. Camera orbit does not rotate saved
 geometry; a watertight surface does not prove a sound physical print.
 
-## Next increment
+## Guided inspection
 
-Implement the optional [in-project guided inspection flow](guided-inspection.md).
-Start with Inspect, Refine, and Export for an existing STL-backed version, including
-imports. Reuse the current tools and selected-version state. Brief and Build
-remain the existing guide and workspace; a complete project wizard is later work.
+The optional [in-project guided inspection flow](guided-inspection.md) covers Inspect, Refine and Export for a selected STL version, including imports.
 
-| Remaining friction | Next increment response |
+| Friction | Guided inspection response |
 |---|---|
 | Feedback is spread across the project page. | Group measured facts, AI observations, and user checks around the selected version. |
 | Version changes can make an earlier check misleading. | Show the version beside actions; keep checks scoped to that version and reset them for a saved child version. |

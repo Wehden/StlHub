@@ -210,7 +210,7 @@ test('release collection acknowledges recorded safe errors and persists retry pr
   q.updateJob(j.id,{status:'error',remote_job_id:j.id});
   const originalFetch=global.fetch, acknowledgements=[];
   try {
-    global.fetch=async(url,init)=>{
+    global.fetch=async(url)=>{
       if(String(url).endsWith('/activity')) return Response.json({active:0,uncollected:0,recovery_held:false});
       if(String(url).endsWith('/ack')) {
         assert.equal(init.method, 'POST');
