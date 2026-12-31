@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim
+FROM node:26-bookworm-slim
 WORKDIR /welcome
 COPY welcome/server.mjs welcome/index.html welcome/unavailable.html ./
 ENV NODE_ENV=production PORT=8080
