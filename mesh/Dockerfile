@@ -4,7 +4,7 @@
 # manifold3d, pymeshfix) are manylinux builds and would otherwise compile from
 # source against musl.
 
-FROM python:3.12-slim-bookworm AS base
+FROM python:3.15-slim-bookworm AS base
 
 # GRADIO_ANALYTICS_ENABLED / HF_HUB_DISABLE_TELEMETRY / DO_NOT_TRACK: gradio_client
 # and huggingface_hub otherwise make outbound telemetry calls from this pod, which
